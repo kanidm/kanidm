@@ -48,7 +48,6 @@ use std::{
     path::{Path, PathBuf},
     str::FromStr,
 };
-use time::OffsetDateTime;
 use tracing::{error, info, instrument, trace};
 use uuid::Uuid;
 
@@ -1044,7 +1043,7 @@ impl QueryServerReadV1 {
         skip_all,
         fields(uuid = ?eventid)
     )]
-    pub async fn handle_user_session_retrieval(
+    pub async fn handle_user_oauth2_session_retrieval(
         &self,
         client_auth_info: ClientAuthInfo,
         eventid: Uuid,
@@ -1065,10 +1064,12 @@ impl QueryServerReadV1 {
             e
         })?;
 
-        let mut sessions = idms_prox_read
+        let sessions = idms_prox_read
             .account_list_user_oauth2_sessions(&ListUserOAuth2SessionsEvent {
                 ident: ident.clone(),
                 target,
+                active_only: !include_inactive,
+                ct,
             })
             .map_err(|e| {
                 error!("Failed to retrieve user oauth2 sessions {:?}", e);
@@ -1077,12 +1078,6 @@ impl QueryServerReadV1 {
 
         if sessions.is_empty() {
             return Ok(Vec::with_capacity(0));
-        }
-
-        // Filter out all expired sessions
-        if !include_inactive {
-            sessions.retain(|(_, s)| s.state.revoked().is_none()
-                && !matches!(s.state.expires(), Some(odt) if odt < OffsetDateTime::UNIX_EPOCH + ct ));
         }
 
         let rs_servers: BTreeSet<_> = sessions.iter().map(|s| s.1.rs_uuid).collect();
@@ -1122,7 +1117,7 @@ impl QueryServerReadV1 {
                 parent: s.parent,
                 oauth_client: rs_entries
                     .get(&s.rs_uuid)
-                    .map(|v| v.clone())
+                    .cloned()
                     .unwrap_or_else(|| s.rs_uuid.to_string()),
             })
             .collect())

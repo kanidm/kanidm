@@ -2247,7 +2247,7 @@ pub async fn person_id_oauth2_sessions_get(
     let include_inactive = query.include_inactive.unwrap_or(false);
     state
         .qe_r_ref
-        .handle_user_session_retrieval(client_auth_info, kopid.eventid, id, include_inactive)
+        .handle_user_oauth2_session_retrieval(client_auth_info, kopid.eventid, id, include_inactive)
         .await
         .map(Json::from)
         .map_err(WebError::from)

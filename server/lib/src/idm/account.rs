@@ -1083,6 +1083,8 @@ pub struct ListUserOAuth2SessionsEvent {
     pub ident: Identity,
     // Who is it targeting?
     pub target: Uuid,
+    pub active_only: bool,
+    pub ct: Duration,
 }
 
 impl IdmServerProxyReadTransaction<'_> {
@@ -1170,9 +1172,26 @@ impl IdmServerProxyReadTransaction<'_> {
         let mut entries = self.qs_read.search_ext(&srch)?;
         let entry = entries.pop().ok_or(OperationError::InvalidEntryId)?;
 
+        let now = OffsetDateTime::UNIX_EPOCH + lse.ct;
+
+        let filter_session = |(_, session): &(&Uuid, &OAuth2Session)| -> bool {
+            !lse.active_only
+                || match session.state {
+                    SessionState::ExpiresAt(exp) => exp > now,
+                    SessionState::NeverExpires => true,
+                    SessionState::RevokedAt(_) => false,
+                }
+        };
+
         Ok(entry
             .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
-            .map(|session_map| session_map.iter().map(|(a, b)| (*a, b.clone())).collect())
+            .map(|session_map| {
+                session_map
+                    .iter()
+                    .filter(filter_session)
+                    .map(|(a, b)| (*a, b.clone()))
+                    .collect()
+            })
             .unwrap_or_else(|| Vec::with_capacity(0)))
     }
 }
