@@ -15,12 +15,15 @@ use crate::{
     modify::{ModifyInvalid, ModifyList},
     prelude::*,
     schema::SchemaTransaction,
-    value::{IntentTokenState, OAuth2Session, PartialValue, SessionState, Value},
+    value::{IntentTokenState, PartialValue, SessionState, Value},
 };
 use kanidm_lib_crypto::CryptoPolicy;
 use kanidm_proto::{
     internal::{CredentialStatus, UatPurpose, UiHint, UserAuthToken},
-    v1::{UatStatus, UatStatusState, UnixGroupToken, UnixUserToken},
+    v1::{
+        OAuth2Session as ProtoOAuth2Session, UatStatus, UatStatusState, UnixGroupToken,
+        UnixUserToken,
+    },
 };
 use sshkey_attest::proto::PublicKey as SshPublicKey;
 use std::{
@@ -1078,15 +1081,6 @@ pub struct ListUserAuthTokenEvent {
     pub target: Uuid,
 }
 
-pub struct ListUserOAuth2SessionsEvent {
-    // Who initiated this?
-    pub ident: Identity,
-    // Who is it targeting?
-    pub target: Uuid,
-    pub active_only: bool,
-    pub ct: Duration,
-}
-
 impl IdmServerProxyReadTransaction<'_> {
     pub fn account_list_user_auth_tokens(
         &mut self,
@@ -1151,48 +1145,90 @@ impl IdmServerProxyReadTransaction<'_> {
             Err(e) => Err(e),
         }
     }
+}
 
+pub struct ListUserOAuth2SessionsEvent {
+    // Who initiated this?
+    pub ident: Identity,
+    // Who is it targeting?
+    pub target: Uuid,
+    pub active_only: bool,
+    pub ct: Duration,
+}
+
+impl IdmServerProxyReadTransaction<'_> {
     pub fn account_list_user_oauth2_sessions(
         &mut self,
         lse: &ListUserOAuth2SessionsEvent,
-    ) -> Result<Vec<(Uuid, OAuth2Session)>, OperationError> {
-        // Make an event from the request
-        let srch = match SearchEvent::from_target_uuid_request(
-            lse.ident.clone(),
-            lse.target,
-            &self.qs_read,
-        ) {
-            Ok(s) => s,
-            Err(e) => {
-                admin_error!("Failed to begin account list user auth tokens: {:?}", e);
-                return Err(e);
-            }
-        };
-
-        let mut entries = self.qs_read.search_ext(&srch)?;
-        let entry = entries.pop().ok_or(OperationError::InvalidEntryId)?;
+    ) -> Result<Vec<ProtoOAuth2Session>, OperationError> {
+        let entry = self
+            .qs_read
+            .impersonate_search_ext_uuid(lse.target, &lse.ident)?;
 
         let now = OffsetDateTime::UNIX_EPOCH + lse.ct;
 
-        let filter_session = |(_, session): &(&Uuid, &OAuth2Session)| -> bool {
-            !lse.active_only
-                || match session.state {
-                    SessionState::ExpiresAt(exp) => exp > now,
-                    SessionState::NeverExpires => true,
-                    SessionState::RevokedAt(_) => false,
-                }
-        };
-
-        Ok(entry
+        let sessions = entry
             .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
             .map(|session_map| {
                 session_map
                     .iter()
-                    .filter(filter_session)
-                    .map(|(a, b)| (*a, b.clone()))
+                    .filter(|(_, session)| {
+                        !lse.active_only
+                            || match session.state {
+                                SessionState::ExpiresAt(exp) => exp > now,
+                                SessionState::NeverExpires => true,
+                                SessionState::RevokedAt(_) => false,
+                            }
+                    })
                     .collect()
             })
-            .unwrap_or_else(|| Vec::with_capacity(0)))
+            .unwrap_or_else(|| Vec::with_capacity(0));
+
+        if sessions.is_empty() {
+            return Ok(Vec::with_capacity(0));
+        }
+
+        let rs_server_uuids: BTreeSet<_> = sessions.iter().map(|s| s.1.rs_uuid).collect();
+
+        let rs_query = filter_all!(f_and(vec![
+            f_eq(Attribute::Class, EntryClass::OAuth2ResourceServer.into()),
+            f_or(
+                rs_server_uuids
+                    .iter()
+                    .map(|id| f_eq(Attribute::Uuid, id.into()))
+                    .collect::<Vec<_>>()
+            )
+        ]));
+
+        let rs_entries = self
+            .qs_read
+            .ident_search(&lse.ident, rs_query)
+            .map(|val| {
+                val.iter()
+                    .flat_map(|rs| {
+                        Some((
+                            rs.get_ava_single_uuid(Attribute::Uuid)?,
+                            rs.get_ava_single_proto_string(Attribute::Name)?,
+                        ))
+                    })
+                    .collect::<BTreeMap<_, _>>()
+            })
+            .unwrap_or(BTreeMap::default());
+
+        Ok(sessions
+            .into_iter()
+            .map(|(id, s)| ProtoOAuth2Session {
+                id: *id,
+                expires: s.state.expires(),
+                revoked: s.state.revoked_odt(),
+                issued_at: s.issued_at,
+                parent: s.parent,
+                oauth_client: rs_entries
+                    .get(&s.rs_uuid)
+                    .cloned()
+                    .unwrap_or_else(|| s.rs_uuid.to_string()),
+            })
+            .collect())
     }
 }
 

@@ -41,7 +41,6 @@ use kanidmd_lib::{
 use ldap3_proto::simple::*;
 use regex::Regex;
 use std::{
-    collections::{BTreeMap, BTreeSet},
     convert::TryFrom,
     fs,
     net::IpAddr,
@@ -1064,7 +1063,7 @@ impl QueryServerReadV1 {
             e
         })?;
 
-        let sessions = idms_prox_read
+        idms_prox_read
             .account_list_user_oauth2_sessions(&ListUserOAuth2SessionsEvent {
                 ident: ident.clone(),
                 target,
@@ -1074,53 +1073,7 @@ impl QueryServerReadV1 {
             .map_err(|e| {
                 error!("Failed to retrieve user oauth2 sessions {:?}", e);
                 e
-            })?;
-
-        if sessions.is_empty() {
-            return Ok(Vec::with_capacity(0));
-        }
-
-        let rs_servers: BTreeSet<_> = sessions.iter().map(|s| s.1.rs_uuid).collect();
-
-        let rs_query = filter!(f_and(vec![
-            f_eq(Attribute::Class, EntryClass::OAuth2ResourceServer.into()),
-            f_inc(
-                rs_servers
-                    .iter()
-                    .map(|id| f_eq(Attribute::Uuid, id.into()))
-                    .collect::<Vec<_>>()
-            )
-        ]));
-
-        let rs_entries = idms_prox_read
-            .qs_read
-            .ident_search(&ident, rs_query)
-            .map(|val| {
-                val.iter()
-                    .flat_map(|rs| {
-                        Some((
-                            rs.get_ava_single_uuid(Attribute::Uuid)?,
-                            rs.get_ava_single_proto_string(Attribute::Name)?,
-                        ))
-                    })
-                    .collect::<BTreeMap<_, _>>()
             })
-            .unwrap_or(BTreeMap::default());
-
-        Ok(sessions
-            .into_iter()
-            .map(|(id, s)| OAuth2Session {
-                id,
-                expires: s.state.expires(),
-                revoked: s.state.revoked_odt(),
-                issued_at: s.issued_at,
-                parent: s.parent,
-                oauth_client: rs_entries
-                    .get(&s.rs_uuid)
-                    .cloned()
-                    .unwrap_or_else(|| s.rs_uuid.to_string()),
-            })
-            .collect())
     }
 
     #[instrument(
