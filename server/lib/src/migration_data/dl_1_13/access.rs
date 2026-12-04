@@ -591,6 +591,7 @@ pub static IDM_ACP_OAUTH2_MANAGE: LazyLock<BuiltinAcp> = LazyLock::new(|| Builti
         Attribute::OAuth2RsClaimMap,
         Attribute::OAuth2RFC9068Tokens,
         Attribute::OAuth2LegacyJwtTyp,
+        Attribute::OAuth2UsernameClaimSource,
         Attribute::Image,
         Attribute::OAuth2StrictRedirectUri,
         Attribute::OAuth2DeviceFlowEnable,
@@ -614,6 +615,7 @@ pub static IDM_ACP_OAUTH2_MANAGE: LazyLock<BuiltinAcp> = LazyLock::new(|| Builti
         Attribute::OAuth2RsClaimMap,
         Attribute::OAuth2RFC9068Tokens,
         Attribute::OAuth2LegacyJwtTyp,
+        Attribute::OAuth2UsernameClaimSource,
         Attribute::Image,
         Attribute::OAuth2StrictRedirectUri,
         Attribute::OAuth2DeviceFlowEnable,
@@ -636,6 +638,7 @@ pub static IDM_ACP_OAUTH2_MANAGE: LazyLock<BuiltinAcp> = LazyLock::new(|| Builti
         Attribute::OAuth2RsClaimMap,
         Attribute::OAuth2RFC9068Tokens,
         Attribute::OAuth2LegacyJwtTyp,
+        Attribute::OAuth2UsernameClaimSource,
         Attribute::Image,
         Attribute::OAuth2StrictRedirectUri,
         Attribute::OAuth2DeviceFlowEnable,
@@ -659,6 +662,7 @@ pub static IDM_ACP_OAUTH2_MANAGE: LazyLock<BuiltinAcp> = LazyLock::new(|| Builti
         Attribute::OAuth2AllowLocalhostRedirect,
         Attribute::OAuth2RsClaimMap,
         Attribute::OAuth2LegacyJwtTyp,
+        Attribute::OAuth2UsernameClaimSource,
         Attribute::Image,
         Attribute::OAuth2StrictRedirectUri,
         Attribute::OAuth2DeviceFlowEnable,
@@ -978,6 +982,7 @@ pub static IDM_ACP_SELF_READ_DL8: LazyLock<BuiltinAcp> = LazyLock::new(|| Builti
         Attribute::LastModifiedCid,
         Attribute::PasswordChangedTime,
         Attribute::OAuth2Session,
+        Attribute::OAuth2PreferredUsername,
     ],
     ..Default::default()
 });
@@ -1037,11 +1042,13 @@ pub static IDM_ACP_SELF_NAME_WRITE_DL7: LazyLock<BuiltinAcp> = LazyLock::new(|| 
             Attribute::Name,
             Attribute::DisplayName,
             Attribute::LegalName,
+            Attribute::OAuth2PreferredUsername,
         ],
         modify_present_attrs: vec![
             Attribute::Name,
             Attribute::DisplayName,
             Attribute::LegalName,
+            Attribute::OAuth2PreferredUsername,
         ],
         ..Default::default()
 }
@@ -1385,12 +1392,14 @@ pub static IDM_ACP_PEOPLE_PII_MANAGE_V1: LazyLock<BuiltinAcp> = LazyLock::new(||
         Attribute::DisplayName,
         Attribute::LegalName,
         Attribute::Mail,
+        Attribute::OAuth2PreferredUsername,
     ],
     modify_present_attrs: vec![
         Attribute::Name,
         Attribute::DisplayName,
         Attribute::LegalName,
         Attribute::Mail,
+        Attribute::OAuth2PreferredUsername,
     ],
     ..Default::default()
 });
@@ -1479,6 +1488,7 @@ pub static IDM_ACP_PEOPLE_READ_V1: LazyLock<BuiltinAcp> = LazyLock::new(|| Built
         Attribute::AccountExpire,
         Attribute::AccountValidFrom,
         Attribute::OAuth2Session,
+        Attribute::OAuth2PreferredUsername,
     ],
     ..Default::default()
 });

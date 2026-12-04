@@ -473,6 +473,27 @@ pub static SCHEMA_ATTR_OAUTH2_LEGACY_JWT_TYP: LazyLock<SchemaAttribute> =
         ..Default::default()
     });
 
+pub static SCHEMA_ATTR_OAUTH2_USERNAME_CLAIM_SOURCE: LazyLock<SchemaAttribute> =
+    LazyLock::new(|| SchemaAttribute {
+        uuid: UUID_SCHEMA_ATTR_OAUTH2_USERNAME_CLAIM_SOURCE,
+        name: Attribute::OAuth2UsernameClaimSource,
+        description:
+            "Account attribute used as the preferred_username claim for this OAuth2 client."
+                .to_string(),
+        syntax: SyntaxType::Utf8String,
+        ..Default::default()
+    });
+
+pub static SCHEMA_ATTR_OAUTH2_PREFERRED_USERNAME: LazyLock<SchemaAttribute> =
+    LazyLock::new(|| SchemaAttribute {
+        uuid: UUID_SCHEMA_ATTR_OAUTH2_PREFERRED_USERNAME,
+        name: Attribute::OAuth2PreferredUsername,
+        description: "Per-user override for the preferred_username claim.".to_string(),
+        syntax: SyntaxType::Utf8String,
+        sync_allowed: true,
+        ..Default::default()
+    });
+
 pub static SCHEMA_ATTR_ES256_PRIVATE_KEY_DER: LazyLock<SchemaAttribute> =
     LazyLock::new(|| SchemaAttribute {
         uuid: UUID_SCHEMA_ATTR_ES256_PRIVATE_KEY_DER,
@@ -1125,6 +1146,7 @@ pub static SCHEMA_CLASS_PERSON_DL14: LazyLock<SchemaClass> = LazyLock::new(|| Sc
         Attribute::LegalName,
         Attribute::ApplicationPassword,
         Attribute::PasswordChangedTime,
+        Attribute::OAuth2PreferredUsername,
     ],
     systemmust: vec![Attribute::Name],
     systemexcludes: vec![
@@ -1350,6 +1372,7 @@ pub static SCHEMA_CLASS_OAUTH2_RS_DL9: LazyLock<SchemaClass> = LazyLock::new(|| 
         Attribute::OAuth2StrictRedirectUri,
         Attribute::OAuth2RFC9068Tokens,
         Attribute::OAuth2LegacyJwtTyp,
+        Attribute::OAuth2UsernameClaimSource,
         Attribute::OAuth2DeviceFlowEnable,
         Attribute::OAuth2ConsentPromptEnable,
         // Deprecated

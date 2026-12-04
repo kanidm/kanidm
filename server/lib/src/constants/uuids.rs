@@ -410,6 +410,10 @@ pub const UUID_SCHEMA_ATTR_OAUTH2_RFC9068_TOKENS: Uuid =
 // v4 UUID is used so that it cannot collide with upstream's sequential ranges.
 pub const UUID_SCHEMA_ATTR_OAUTH2_LEGACY_JWT_TYP: Uuid =
     uuid!("eb1b581c-af57-4487-bd42-5da5beaeebe8");
+pub const UUID_SCHEMA_ATTR_OAUTH2_USERNAME_CLAIM_SOURCE: Uuid =
+    uuid!("f8b671db-9cb8-4344-bfaa-8c7d651a0409");
+pub const UUID_SCHEMA_ATTR_OAUTH2_PREFERRED_USERNAME: Uuid =
+    uuid!("8feb1d75-ae41-4186-8884-81aa617698af");
 
 // =====
 // Incorrectly name spaced.

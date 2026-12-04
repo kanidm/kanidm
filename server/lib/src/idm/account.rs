@@ -66,6 +66,8 @@ pub struct Account {
     name: Option<String>,
     pub displayname: String,
     pub uuid: Uuid,
+    /// Optional per-user override for the OAuth2 `preferred_username` claim.
+    pub oauth2_preferred_username: Option<String>,
     pub sync_parent_uuid: Option<Uuid>,
     pub groups: Vec<Group<()>>,
     pub primary: Option<Credential>,
@@ -253,6 +255,10 @@ macro_rules! try_from_entry {
             _ => None,
         };
 
+        let oauth2_preferred_username = $value
+            .get_ava_single_utf8(Attribute::OAuth2PreferredUsername)
+            .map(str::to_string);
+
         let updated_at: Option<Cid> = $value
             .get_ava_set(Attribute::LastModifiedCid)
             .cloned()
@@ -263,6 +269,7 @@ macro_rules! try_from_entry {
             name,
             sync_parent_uuid,
             displayname,
+            oauth2_preferred_username,
             groups,
             primary,
             passkeys,

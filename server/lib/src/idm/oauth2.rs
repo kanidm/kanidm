@@ -544,6 +544,33 @@ enum SignatureAlgo {
     Rs256,
 }
 
+/// Selects which account attribute supplies the `preferred_username` claim for
+/// a client. `None` means the standard `name`/`spn` behaviour selected by
+/// `oauth2_prefer_short_username`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UsernameClaimSource {
+    Name,
+    Spn,
+    DisplayName,
+    Mail,
+    PreferredUsername,
+    Uuid,
+}
+
+impl UsernameClaimSource {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "name" => Some(Self::Name),
+            "spn" => Some(Self::Spn),
+            "displayname" => Some(Self::DisplayName),
+            "mail" => Some(Self::Mail),
+            "oauth2_preferred_username" => Some(Self::PreferredUsername),
+            "uuid" => Some(Self::Uuid),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Oauth2RS {
     name: String,
@@ -587,6 +614,9 @@ pub struct Oauth2RS {
     /// This also forces JWT issuance (rather than an opaque JWE) for this
     /// client, since those legacy clients parse the access token directly.
     legacy_jwt_typ: bool,
+    /// Optional per-client override selecting the account attribute used for
+    /// the `preferred_username` claim (and the injected access token claims).
+    username_claim_source: Option<UsernameClaimSource>,
 
     device_authorization_endpoint: Option<Url>,
 }
@@ -1010,6 +1040,10 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
                     .get_ava_single_bool(Attribute::OAuth2LegacyJwtTyp)
                     .unwrap_or(false);
 
+                let username_claim_source = ent
+                    .get_ava_single_utf8(Attribute::OAuth2UsernameClaimSource)
+                    .and_then(UsernameClaimSource::parse);
+
                 let has_custom_image = ent.get_ava_single_image(Attribute::Image).is_some();
 
                 let refresh_token_expiry = ent
@@ -1094,6 +1128,7 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
                     device_authorization_endpoint,
                     rfc9068_access_tokens,
                     legacy_jwt_typ,
+                    username_claim_source,
                 };
 
                 Ok((client_id, rscfg))
@@ -2100,6 +2135,19 @@ impl IdmServerProxyWriteTransaction<'_> {
         let auth_time = session_ctx.auth_time;
 
         let openid_client = scopes.contains(OAUTH2_SCOPE_OPENID);
+        let legacy_jwt_typ = o2rs.legacy_jwt_typ;
+        let username_claim_source = o2rs.username_claim_source;
+
+        // Load the account once when any of the tokens we issue needs identity
+        // claims (id_token, userinfo or the legacy access token claims).
+        let account = if openid_client || legacy_jwt_typ || username_claim_source.is_some() {
+            Some(
+                Account::try_from_entry_rw(&entry, &mut self.qs_write)
+                    .map_err(Oauth2Error::ServerError)?,
+            )
+        } else {
+            None
+        };
 
         let id_token = if openid_client {
             // TODO: Scopes map to claims:
@@ -2119,13 +2167,12 @@ impl IdmServerProxyWriteTransaction<'_> {
             // since there is no standard for what it should look like wrt to cred strength.
             let amr = None;
 
-            let account = match Account::try_from_entry_rw(&entry, &mut self.qs_write) {
-                Ok(account) => account,
-                Err(err) => return Err(Oauth2Error::ServerError(err)),
-            };
+            let account = account
+                .as_ref()
+                .ok_or(Oauth2Error::ServerError(OperationError::InvalidState))?;
 
-            let s_claims = s_claims_for_account(o2rs, &account, &scopes);
-            let extra_claims = extra_claims_for_account(&account, &o2rs.claim_map, &scopes);
+            let s_claims = s_claims_for_account(o2rs, account, &scopes);
+            let extra_claims = extra_claims_for_account(account, &o2rs.claim_map, &scopes);
 
             let oidc = OidcToken {
                 iss: iss.clone(),
@@ -2173,8 +2220,6 @@ impl IdmServerProxyWriteTransaction<'_> {
         // Legacy clients must always receive a signed JWT access token. On newer
         // domain levels OIDC clients otherwise receive an encrypted opaque JWE,
         // which these clients cannot parse at all.
-        let legacy_jwt_typ = o2rs.legacy_jwt_typ;
-
         let access_token = if legacy_jwt_typ
             || (!openid_client && o2rs.rfc9068_access_tokens)
             || domain_level < DOMAIN_LEVEL_1_12
@@ -2207,7 +2252,37 @@ impl IdmServerProxyWriteTransaction<'_> {
                 Some("at+jwt")
             };
 
-            let access_token_data = JwsBuilder::into_json(&access_token_data)
+            // RFC 9068 access tokens only carry a UUID in `sub`. Older clients
+            // parse the access token as an identity token and look for
+            // `preferred_username` (or `username`), falling back to `sub` when
+            // it is absent - which is why they report a UUID as the login name.
+            // Inject the resolved username for legacy clients, and for any
+            // client that explicitly selected a claim source.
+            let mut access_token_value =
+                serde_json::to_value(&access_token_data).map_err(|err| {
+                    error!(?err, "Unable to encode access token data");
+                    Oauth2Error::ServerError(OperationError::SerdeJsonError)
+                })?;
+
+            if legacy_jwt_typ || username_claim_source.is_some() {
+                if let Some(username) = account.as_ref().and_then(|account| {
+                    preferred_username_for_account(
+                        o2rs.prefer_short_username,
+                        username_claim_source,
+                        account,
+                    )
+                }) {
+                    if let Some(claims) = access_token_value.as_object_mut() {
+                        claims.insert(
+                            "preferred_username".to_string(),
+                            serde_json::Value::String(username.clone()),
+                        );
+                        claims.insert("username".to_string(), serde_json::Value::String(username));
+                    }
+                }
+            }
+
+            let access_token_data = JwsBuilder::into_json(&access_token_value)
                 .map(|builder| builder.set_typ(token_typ).build())
                 .map_err(|err| {
                     error!(?err, "Unable to encode access token data");
@@ -2984,9 +3059,10 @@ impl IdmServerProxyReadTransaction<'_> {
             return Ok(AccessTokenIntrospectResponse::inactive(jti));
         }
 
-        let prefer_short_username = o2rs.prefer_short_username;
         let client_id = o2rs.name.clone();
         let iss = o2rs.iss.to_string();
+        let prefer_short_username = o2rs.prefer_short_username;
+        let username_claim_source = o2rs.username_claim_source;
 
         // Is the user expired, or the OAuth2 session invalid?
         let valid = self
@@ -3010,11 +3086,8 @@ impl IdmServerProxyReadTransaction<'_> {
 
         let scope = scopes.clone();
 
-        let preferred_username = if prefer_short_username {
-            Some(account.name().into())
-        } else {
-            Some(account.spn().into())
-        };
+        let preferred_username =
+            preferred_username_for_account(prefer_short_username, username_claim_source, &account);
 
         let token_type = Some(AccessTokenType::Bearer);
         Ok(AccessTokenIntrospectResponse {
@@ -3665,16 +3738,46 @@ fn parse_basic_authz(client_authz: &str) -> Result<ClientAuth, Oauth2Error> {
     Ok((client_id.as_str(), Some(secret)).into())
 }
 
+/// Resolve the human readable username for this client. By default Kanidm uses
+/// either `name` or `spn` for `preferred_username`. A client may select a
+/// different account attribute so that legacy applications receive the value
+/// matching their own account provisioning. A missing selected value falls
+/// back to the default, so a partially populated directory can never produce
+/// an empty username.
+fn preferred_username_for_account(
+    prefer_short_username: bool,
+    username_claim_source: Option<UsernameClaimSource>,
+    account: &Account,
+) -> Option<String> {
+    let default = if prefer_short_username {
+        account.name().to_string()
+    } else {
+        account.spn().to_string()
+    };
+
+    let selected = match username_claim_source {
+        None => Some(default.clone()),
+        Some(UsernameClaimSource::Name) => Some(account.name().to_string()),
+        Some(UsernameClaimSource::Spn) => Some(account.spn().to_string()),
+        Some(UsernameClaimSource::DisplayName) => Some(account.displayname.clone()),
+        Some(UsernameClaimSource::Mail) => account.mail_primary.clone(),
+        Some(UsernameClaimSource::PreferredUsername) => account.oauth2_preferred_username.clone(),
+        Some(UsernameClaimSource::Uuid) => Some(account.uuid.to_string()),
+    };
+
+    Some(selected.unwrap_or(default))
+}
+
 fn s_claims_for_account(
     o2rs: &Oauth2RS,
     account: &Account,
     scopes: &BTreeSet<String>,
 ) -> OidcClaims {
-    let preferred_username = if o2rs.prefer_short_username {
-        Some(account.name().into())
-    } else {
-        Some(account.spn().into())
-    };
+    let preferred_username = preferred_username_for_account(
+        o2rs.prefer_short_username,
+        o2rs.username_claim_source,
+        account,
+    );
 
     let (email, email_verified) = if scopes.contains(OAUTH2_SCOPE_EMAIL) {
         if let Some(mp) = &account.mail_primary {
@@ -6774,6 +6877,16 @@ mod tests {
         assert!(idms_prox_write.commit().is_ok());
     }
 
+    /// Decode the (unverified) claims of a compact JWS for assertions. The
+    /// signature is verified separately by the real token validation code.
+    fn decode_access_token_claims(token: &str) -> serde_json::Value {
+        let payload_b64 = token.split('.').nth(1).expect("Invalid JWS compact form");
+        let payload = general_purpose::URL_SAFE_NO_PAD
+            .decode(payload_b64)
+            .expect("Invalid base64url payload");
+        serde_json::from_slice(&payload).expect("Invalid JWT payload")
+    }
+
     /// RFC 9068 access tokens carry the `at+jwt` typ header by default.
     #[idm_test]
     async fn test_idm_oauth2_access_token_default_typ(
@@ -6797,6 +6910,12 @@ mod tests {
         let jwsc = JwsCompact::from_str(&token_response.access_token)
             .expect("Default access token must be a signed JWS");
         assert_eq!(jwsc.header().typ.as_deref(), Some("at+jwt"));
+
+        // Standards compliant clients keep the RFC 9068 claim set - no extra
+        // identity claims are injected.
+        let payload = decode_access_token_claims(&token_response.access_token);
+        assert!(payload.get("preferred_username").is_none());
+        assert!(payload.get("username").is_none());
     }
 
     /// Legacy clients receive typ: JWT and must not be given an opaque JWE.
@@ -6807,7 +6926,7 @@ mod tests {
     ) {
         let ct = Duration::from_secs(TEST_CURRENT_TIME);
         let (secret, _uat, ident, oauth2_client_uuid) =
-            setup_oauth2_resource_server_basic(idms, ct, true, false, false).await;
+            setup_oauth2_resource_server_basic(idms, ct, true, false, true).await;
 
         let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
         let modlist =
@@ -6832,6 +6951,65 @@ mod tests {
         let jwsc = JwsCompact::from_str(&token_response.access_token)
             .expect("Legacy client must receive a signed JWT access token, not a JWE");
         assert_eq!(jwsc.header().typ.as_deref(), Some("JWT"));
+
+        // These clients parse the access token as an identity token, so it must
+        // carry a human readable username instead of only the UUID in `sub`.
+        let payload = decode_access_token_claims(&token_response.access_token);
+        assert_eq!(payload["preferred_username"].as_str(), Some("testperson1"));
+        assert_eq!(payload["username"].as_str(), Some("testperson1"));
+        assert_ne!(payload["sub"], payload["preferred_username"]);
+    }
+
+    /// A client can select which account attribute supplies the username, and
+    /// every user can set a dedicated override for that attribute.
+    #[idm_test]
+    async fn test_idm_oauth2_access_token_username_claim_source(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let (secret, _uat, ident, oauth2_client_uuid) =
+            setup_oauth2_resource_server_basic(idms, ct, true, false, false).await;
+
+        let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+        let modlist = ModifyList::new_purge_and_set(
+            Attribute::OAuth2UsernameClaimSource,
+            Value::new_utf8s("oauth2_preferred_username"),
+        );
+        idms_prox_write
+            .qs_write
+            .internal_modify_uuid(oauth2_client_uuid, &modlist)
+            .expect("Failed to set username claim source");
+
+        let modlist = ModifyList::new_purge_and_set(
+            Attribute::OAuth2PreferredUsername,
+            Value::new_utf8s("ecosys_user"),
+        );
+        idms_prox_write
+            .qs_write
+            .internal_modify_uuid(UUID_TESTPERSON_1, &modlist)
+            .expect("Failed to set the per-user preferred username");
+        idms_prox_write.commit().expect("failed to commit");
+
+        // A non-openid flow still receives a standards compliant RFC 9068 JWT,
+        // but with the resolved username claims injected.
+        let token_response = perform_oauth2_exchange(
+            idms,
+            &ident,
+            ct,
+            ClientAuthInfo::encode_basic("test_resource_server", secret.as_str()),
+            OAUTH2_SCOPE_GROUPS.to_string(),
+        )
+        .await;
+
+        let jwsc = JwsCompact::from_str(&token_response.access_token)
+            .expect("Access token must be a signed JWS");
+        assert_eq!(jwsc.header().typ.as_deref(), Some("at+jwt"));
+
+        let payload = decode_access_token_claims(&token_response.access_token);
+        assert_eq!(payload["preferred_username"].as_str(), Some("ecosys_user"));
+        assert_eq!(payload["username"].as_str(), Some("ecosys_user"));
+        assert_ne!(payload["sub"], payload["preferred_username"]);
     }
 
     #[idm_test]

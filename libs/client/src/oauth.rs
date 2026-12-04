@@ -7,7 +7,7 @@ use kanidm_proto::{
         ATTR_OAUTH2_CONSENT_PROMPT_ENABLE, ATTR_OAUTH2_JWT_LEGACY_CRYPTO_ENABLE,
         ATTR_OAUTH2_LEGACY_JWT_TYP, ATTR_OAUTH2_PREFER_SHORT_USERNAME, ATTR_OAUTH2_RFC9068_TOKENS,
         ATTR_OAUTH2_RS_BASIC_SECRET, ATTR_OAUTH2_RS_ORIGIN, ATTR_OAUTH2_RS_ORIGIN_LANDING,
-        ATTR_OAUTH2_STRICT_REDIRECT_URI,
+        ATTR_OAUTH2_STRICT_REDIRECT_URI, ATTR_OAUTH2_USERNAME_CLAIM_SOURCE,
     },
     internal::{ImageValue, Oauth2ClaimMapJoin},
     v1::Entry,
@@ -441,6 +441,40 @@ impl KanidmClient {
             ATTR_OAUTH2_LEGACY_JWT_TYP.to_string(),
             vec!["false".to_string()],
         );
+        self.perform_patch_request(format!("/v1/oauth2/{id}").as_str(), update_oauth2_rs)
+            .await
+    }
+
+    /// Select which account attribute supplies the `preferred_username` claim
+    /// for this client. Valid values are `name`, `spn`, `displayname`, `mail`,
+    /// `oauth2_preferred_username` and `uuid`.
+    pub async fn idm_oauth2_rs_set_username_claim_source(
+        &self,
+        id: &str,
+        source: &str,
+    ) -> Result<(), ClientError> {
+        let mut update_oauth2_rs = Entry {
+            attrs: BTreeMap::new(),
+        };
+        update_oauth2_rs.attrs.insert(
+            ATTR_OAUTH2_USERNAME_CLAIM_SOURCE.to_string(),
+            vec![source.to_string()],
+        );
+        self.perform_patch_request(format!("/v1/oauth2/{id}").as_str(), update_oauth2_rs)
+            .await
+    }
+
+    /// Restore the default `preferred_username` behaviour for this client.
+    pub async fn idm_oauth2_rs_remove_username_claim_source(
+        &self,
+        id: &str,
+    ) -> Result<(), ClientError> {
+        let mut update_oauth2_rs = Entry {
+            attrs: BTreeMap::new(),
+        };
+        update_oauth2_rs
+            .attrs
+            .insert(ATTR_OAUTH2_USERNAME_CLAIM_SOURCE.to_string(), vec![]);
         self.perform_patch_request(format!("/v1/oauth2/{id}").as_str(), update_oauth2_rs)
             .await
     }

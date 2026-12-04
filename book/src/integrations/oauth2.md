@@ -435,6 +435,41 @@ kanidm system oauth2 disable-legacy-jwt-typ <client name>
 Because this weakens explicit typing (RFC 8725), create a dedicated OAuth2 client for the legacy application instead
 of enabling it on clients shared with modern applications.
 
+### Legacy username claims
+
+Some older applications parse the **access token** as an identity token and read `preferred_username`. RFC 9068 access
+tokens only carry `sub` (the account UUID), so these applications fall back to the UUID and report the user as "not
+provisioned". When `warning-enable-legacy-jwt-typ` is enabled, Kanidm additionally injects `preferred_username` and
+`username` into the signed JWT access token, using the same `name` / `spn` choice as `prefer-short-username`. No extra
+configuration is needed for that case.
+
+You can also select, **per client**, which account attribute supplies the claim:
+
+```bash
+kanidm system oauth2 set-username-claim-source <client name> name
+kanidm system oauth2 set-username-claim-source <client name> spn
+kanidm system oauth2 set-username-claim-source <client name> displayname
+kanidm system oauth2 set-username-claim-source <client name> mail
+kanidm system oauth2 set-username-claim-source <client name> oauth2_preferred_username
+kanidm system oauth2 set-username-claim-source <client name> uuid
+kanidm system oauth2 remove-username-claim-source <client name>
+```
+
+The chosen source also overrides `preferred_username` in the id token, userinfo and introspection responses for that
+client, so every token reports the same username. If the selected attribute is empty for a user, Kanidm falls back to
+`name` or `spn` rather than issuing an empty username.
+
+`oauth2_preferred_username` is a dedicated optional **per-user** attribute. It lets every account carry the exact
+login name the legacy application expects, without changing the user's Kanidm `name`:
+
+```bash
+kanidm person update <user> --oauth2-preferred-username 'ecosys_user'
+kanidm person update <user> --oauth2-preferred-username ''    # clear the override
+```
+
+Users in the `idm_people_self_name_write` group may also set their own value. By default (no source selected and
+legacy typ disabled) access tokens remain unchanged and standards compliant.
+
 ## Resetting a Basic Client Secret
 
 In the case of disclosure of the basic secret or some other security event where you may wish to invalidate the basic

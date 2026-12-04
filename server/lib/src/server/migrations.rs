@@ -248,9 +248,9 @@ impl QueryServer {
         }
 
         // Schema attributes are rebuilt in memory on every start, but access
-        // control profiles live in the database. Re-apply the OAuth2 management
-        // ACP so that databases created before oauth2_legacy_jwt_typ existed
-        // still allow administrators to set the flag.
+        // control profiles live in the database. Re-apply the builtin ACPs so
+        // that databases created before the local OAuth2 compatibility
+        // attributes existed still allow them to be read and written.
         write_txn.internal_migrate_or_create_batch(
             "oauth2 legacy jwt typ acp",
             migration_data::dl_1_13::phase_7_oauth2_legacy_jwt_typ_acp(),

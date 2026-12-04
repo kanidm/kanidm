@@ -546,6 +546,9 @@ pub struct PersonUpdateOpt {
         help = "Set the mail address, can be set multiple times for multiple addresses. The first listed mail address is the 'primary'"
     )]
     mail: Option<Vec<String>>,
+    #[clap(long, help = "Set the per-user preferred_username override used by OAuth2 clients. Giving an empty string clears the attribute.",
+    value_parser = clap::builder::StringValueParser::new())]
+    oauth2_preferred_username: Option<String>,
 }
 
 #[derive(Debug, Subcommand, Clone)]
@@ -1208,6 +1211,16 @@ pub enum Oauth2Opt {
     /// Restore RFC 9068 at+jwt access tokens for this client. This is the default.
     #[clap(name = "disable-legacy-jwt-typ")]
     DisableLegacyJwtTyp(Named),
+
+    /// Select the account attribute that supplies the preferred_username claim
+    /// for this client: name, spn, displayname, mail, oauth2_preferred_username
+    /// or uuid.
+    #[clap(name = "set-username-claim-source")]
+    SetUsernameClaimSource { name: String, source: String },
+    /// Restore the default preferred_username behaviour (name or spn, depending
+    /// on prefer-short-username).
+    #[clap(name = "remove-username-claim-source")]
+    RemoveUsernameClaimSource(Named),
 }
 
 #[derive(Args, Debug, Clone)]

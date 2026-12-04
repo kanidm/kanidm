@@ -280,7 +280,7 @@ impl PersonOpt {
             }
             PersonOpt::Update(aopt) => {
                 let client = opt.to_client(OpType::Write).await;
-                match client
+                let res = client
                     .idm_person_account_update(
                         aopt.aopts.account_id.as_str(),
                         aopt.newname.as_deref(),
@@ -288,8 +288,21 @@ impl PersonOpt {
                         aopt.legalname.as_deref(),
                         aopt.mail.as_deref(),
                     )
-                    .await
-                {
+                    .await;
+
+                let res = match res {
+                    Ok(()) if aopt.oauth2_preferred_username.is_some() => {
+                        client
+                            .idm_person_account_set_oauth2_preferred_username(
+                                aopt.aopts.account_id.as_str(),
+                                aopt.oauth2_preferred_username.as_deref(),
+                            )
+                            .await
+                    }
+                    other => other,
+                };
+
+                match res {
                     Ok(()) => println!("Success"),
                     Err(e) => handle_client_error(e, opt.output_mode),
                 }

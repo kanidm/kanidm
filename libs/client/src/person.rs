@@ -82,6 +82,26 @@ impl KanidmClient {
             .await
     }
 
+    /// Set (or clear) the per-user `preferred_username` override used by OAuth2
+    /// clients. `None` or an empty string purges the attribute so the client
+    /// falls back to its configured source attribute.
+    pub async fn idm_person_account_set_oauth2_preferred_username(
+        &self,
+        id: &str,
+        preferred_username: Option<&str>,
+    ) -> Result<(), ClientError> {
+        match preferred_username {
+            Some(value) if !value.is_empty() => {
+                self.idm_person_account_set_attr(id, ATTR_OAUTH2_PREFERRED_USERNAME, &[value])
+                    .await
+            }
+            _ => {
+                self.idm_person_account_purge_attr(id, ATTR_OAUTH2_PREFERRED_USERNAME)
+                    .await
+            }
+        }
+    }
+
     pub async fn idm_person_account_delete(&self, id: &str) -> Result<(), ClientError> {
         self.perform_delete_request(format!("/v1/person/{id}").as_str())
             .await

@@ -133,6 +133,10 @@ pub enum Attribute {
     OAuth2JwtLegacyCryptoEnable,
     /// Issue legacy-compatible JWT access tokens (`typ: JWT`) for this client.
     OAuth2LegacyJwtTyp,
+    /// Select which account attribute supplies the `preferred_username` claim.
+    OAuth2UsernameClaimSource,
+    /// Per-user override for the `preferred_username` claim.
+    OAuth2PreferredUsername,
     OAuth2PreferShortUsername,
     OAuth2RefreshTokenExpiry,
     OAuth2RequestScopes,
@@ -414,6 +418,8 @@ impl Attribute {
             Attribute::OAuth2DeviceFlowEnable => ATTR_OAUTH2_DEVICE_FLOW_ENABLE,
             Attribute::OAuth2JwtLegacyCryptoEnable => ATTR_OAUTH2_JWT_LEGACY_CRYPTO_ENABLE,
             Attribute::OAuth2LegacyJwtTyp => ATTR_OAUTH2_LEGACY_JWT_TYP,
+            Attribute::OAuth2UsernameClaimSource => ATTR_OAUTH2_USERNAME_CLAIM_SOURCE,
+            Attribute::OAuth2PreferredUsername => ATTR_OAUTH2_PREFERRED_USERNAME,
             Attribute::OAuth2PreferShortUsername => ATTR_OAUTH2_PREFER_SHORT_USERNAME,
             Attribute::OAuth2RefreshTokenExpiry => ATTR_OAUTH2_REFRESH_TOKEN_EXPIRY,
             Attribute::OAuth2RequestScopes => ATTR_OAUTH2_REQUEST_SCOPES,
@@ -642,6 +648,8 @@ impl Attribute {
             ATTR_OAUTH2_DEVICE_FLOW_ENABLE => Attribute::OAuth2DeviceFlowEnable,
             ATTR_OAUTH2_JWT_LEGACY_CRYPTO_ENABLE => Attribute::OAuth2JwtLegacyCryptoEnable,
             ATTR_OAUTH2_LEGACY_JWT_TYP => Attribute::OAuth2LegacyJwtTyp,
+            ATTR_OAUTH2_USERNAME_CLAIM_SOURCE => Attribute::OAuth2UsernameClaimSource,
+            ATTR_OAUTH2_PREFERRED_USERNAME => Attribute::OAuth2PreferredUsername,
             ATTR_OAUTH2_PREFER_SHORT_USERNAME => Attribute::OAuth2PreferShortUsername,
             ATTR_OAUTH2_REFRESH_TOKEN_EXPIRY => Attribute::OAuth2RefreshTokenExpiry,
             ATTR_OAUTH2_REQUEST_SCOPES => Attribute::OAuth2RequestScopes,

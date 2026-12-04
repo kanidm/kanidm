@@ -179,6 +179,11 @@ pub const ATTR_OAUTH2_JWT_LEGACY_CRYPTO_ENABLE: &str = "oauth2_jwt_legacy_crypto
 /// `typ: JWT` instead of the RFC 9068 `typ: at+jwt`. This is required by older
 /// JOSE libraries that reject unknown `typ` values.
 pub const ATTR_OAUTH2_LEGACY_JWT_TYP: &str = "oauth2_legacy_jwt_typ";
+/// Per-client selector naming the account attribute that supplies the
+/// `preferred_username` claim for legacy clients.
+pub const ATTR_OAUTH2_USERNAME_CLAIM_SOURCE: &str = "oauth2_username_claim_source";
+/// Optional per-user override for the `preferred_username` claim.
+pub const ATTR_OAUTH2_PREFERRED_USERNAME: &str = "oauth2_preferred_username";
 pub const ATTR_OAUTH2_PREFER_SHORT_USERNAME: &str = "oauth2_prefer_short_username";
 pub const ATTR_OAUTH2_REFRESH_TOKEN_EXPIRY: &str = "oauth2_refresh_token_expiry";
 pub const ATTR_OAUTH2_REQUEST_SCOPES: &str = "oauth2_request_scopes";
