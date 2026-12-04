@@ -3948,8 +3948,8 @@ mod tests {
     };
     use base64::{engine::general_purpose, Engine as _};
     use compact_jwt::{
-        compact::JwkUse, crypto::JwsRs256Verifier, JwaAlg, JweCompact, Jwk, JwsEs256Verifier,
-        JwsVerifier, OidcSubject, OidcToken, OidcUnverified,
+        compact::JwkUse, crypto::JwsRs256Verifier, JwaAlg, JweCompact, Jwk, JwsCompact,
+        JwsEs256Verifier, JwsVerifier, OidcSubject, OidcToken, OidcUnverified,
     };
     use kanidm_lib_crypto::CryptoPolicy;
     use kanidm_proto::{
