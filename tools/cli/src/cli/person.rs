@@ -280,15 +280,28 @@ impl PersonOpt {
             }
             PersonOpt::Update(aopt) => {
                 let client = opt.to_client(OpType::Write).await;
-                let res = client
-                    .idm_person_account_update(
-                        aopt.aopts.account_id.as_str(),
-                        aopt.newname.as_deref(),
-                        aopt.displayname.as_deref(),
-                        aopt.legalname.as_deref(),
-                        aopt.mail.as_deref(),
-                    )
-                    .await;
+                // Only send the standard PATCH when at least one of its own
+                // fields was supplied. Otherwise it carries an empty entry and
+                // the server rejects it with 400 EmptyRequest. This is the
+                // common case when just setting --oauth2-preferred-username.
+                let has_standard_update = aopt.newname.is_some()
+                    || aopt.displayname.is_some()
+                    || aopt.legalname.is_some()
+                    || aopt.mail.is_some();
+
+                let res = if has_standard_update {
+                    client
+                        .idm_person_account_update(
+                            aopt.aopts.account_id.as_str(),
+                            aopt.newname.as_deref(),
+                            aopt.displayname.as_deref(),
+                            aopt.legalname.as_deref(),
+                            aopt.mail.as_deref(),
+                        )
+                        .await
+                } else {
+                    Ok(())
+                };
 
                 let res = match res {
                     Ok(()) if aopt.oauth2_preferred_username.is_some() => {
