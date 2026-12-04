@@ -582,6 +582,11 @@ pub struct Oauth2RS {
     has_custom_image: bool,
     /// If the access token is rfc9068 or not.
     rfc9068_access_tokens: bool,
+    /// Issue access tokens as legacy JWTs with `typ: JWT` instead of the
+    /// RFC 9068 `typ: at+jwt`. Older JOSE libraries reject unknown typ values.
+    /// This also forces JWT issuance (rather than an opaque JWE) for this
+    /// client, since those legacy clients parse the access token directly.
+    legacy_jwt_typ: bool,
 
     device_authorization_endpoint: Option<Url>,
 }
@@ -998,6 +1003,13 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
                     .get_ava_single_bool(Attribute::OAuth2RFC9068Tokens)
                     .unwrap_or(domain_level <= DOMAIN_LEVEL_1_13);
 
+                // Defaults to false: standards-compliant clients keep the RFC 9068
+                // at+jwt typ (or the opaque JWE token). Only clients explicitly
+                // marked as legacy receive typ: JWT.
+                let legacy_jwt_typ = ent
+                    .get_ava_single_bool(Attribute::OAuth2LegacyJwtTyp)
+                    .unwrap_or(false);
+
                 let has_custom_image = ent.get_ava_single_image(Attribute::Image).is_some();
 
                 let refresh_token_expiry = ent
@@ -1081,6 +1093,7 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
                     has_custom_image,
                     device_authorization_endpoint,
                     rfc9068_access_tokens,
+                    legacy_jwt_typ,
                 };
 
                 Ok((client_id, rscfg))
@@ -2157,76 +2170,91 @@ impl IdmServerProxyWriteTransaction<'_> {
 
         let domain_level = self.qs_write.get_domain_version();
 
-        let access_token =
-            if (!openid_client && o2rs.rfc9068_access_tokens) || domain_level < DOMAIN_LEVEL_1_12 {
-                let access_token_data = OAuth2RFC9068Token {
-                    iss: iss.to_string(),
-                    sub: session_ctx.account_uuid,
-                    aud,
-                    exp,
-                    nbf: iat,
-                    iat,
-                    jti: session_id,
-                    client_id,
-                    extensions: OAuth2RFC9068TokenExtensions {
-                        auth_time: auth_time.map(|at| at.unix_timestamp()),
-                        acr: None,
-                        amr: None,
-                        scope: scopes.clone(),
-                        nonce: session_ctx.nonce.clone(),
-                        session_id,
-                        parent_session_id,
-                    },
-                };
+        // Legacy clients must always receive a signed JWT access token. On newer
+        // domain levels OIDC clients otherwise receive an encrypted opaque JWE,
+        // which these clients cannot parse at all.
+        let legacy_jwt_typ = o2rs.legacy_jwt_typ;
 
-                let access_token_data = JwsBuilder::into_json(&access_token_data)
-                    .map(|builder| builder.set_typ(Some("at+jwt")).build())
-                    .map_err(|err| {
-                        error!(?err, "Unable to encode access token data");
-                        Oauth2Error::ServerError(OperationError::InvalidState)
-                    })?;
+        let access_token = if legacy_jwt_typ
+            || (!openid_client && o2rs.rfc9068_access_tokens)
+            || domain_level < DOMAIN_LEVEL_1_12
+        {
+            let access_token_data = OAuth2RFC9068Token {
+                iss: iss.to_string(),
+                sub: session_ctx.account_uuid,
+                aud,
+                exp,
+                nbf: iat,
+                iat,
+                jti: session_id,
+                client_id,
+                extensions: OAuth2RFC9068TokenExtensions {
+                    auth_time: auth_time.map(|at| at.unix_timestamp()),
+                    acr: None,
+                    amr: None,
+                    scope: scopes.clone(),
+                    nonce: session_ctx.nonce.clone(),
+                    session_id,
+                    parent_session_id,
+                },
+            };
 
-                let access_token = match o2rs.sign_alg {
-                    SignatureAlgo::Es256 => o2rs.key_object.jws_es256_sign(&access_token_data, ct),
-                    SignatureAlgo::Rs256 => o2rs.key_object.jws_rs256_sign(&access_token_data, ct),
-                }
-                .map_err(|e| {
-                    admin_error!(err = ?e, "Unable to sign access token data");
+            // Legacy JOSE verifiers (e.g. Nimbus DefaultJOSEObjectTypeVerifier.JWT)
+            // only accept typ JWT or an absent typ, and reject RFC 9068 at+jwt.
+            let token_typ = if legacy_jwt_typ {
+                Some("JWT")
+            } else {
+                Some("at+jwt")
+            };
+
+            let access_token_data = JwsBuilder::into_json(&access_token_data)
+                .map(|builder| builder.set_typ(token_typ).build())
+                .map_err(|err| {
+                    error!(?err, "Unable to encode access token data");
                     Oauth2Error::ServerError(OperationError::InvalidState)
                 })?;
 
-                access_token.to_string()
-            } else {
-                let access_token_raw = Oauth2TokenType::Access {
-                    scopes: scopes.clone(),
-                    session_id,
-                    parent_session_id,
-                    uuid: session_ctx.account_uuid,
-                    exp,
-                    iat,
-                    nbf: iat,
-                    nonce: session_ctx.nonce.clone(),
-                    auth_time: auth_time.map(|at| at.unix_timestamp()),
-                };
+            let access_token = match o2rs.sign_alg {
+                SignatureAlgo::Es256 => o2rs.key_object.jws_es256_sign(&access_token_data, ct),
+                SignatureAlgo::Rs256 => o2rs.key_object.jws_rs256_sign(&access_token_data, ct),
+            }
+            .map_err(|e| {
+                admin_error!(err = ?e, "Unable to sign access token data");
+                Oauth2Error::ServerError(OperationError::InvalidState)
+            })?;
 
-                let access_token_data = JweBuilder::into_json(&access_token_raw)
-                    .map(|builder| builder.build())
-                    .map_err(|err| {
-                        error!(?err, "Unable to encode token data");
-                        Oauth2Error::ServerError(OperationError::SerdeJsonError)
-                    })?;
-
-                let access_token = o2rs
-                    .key_object
-                    .jwe_a256gcm_encrypt(&access_token_data, ct)
-                    .map(|jwe| jwe.to_string())
-                    .map_err(|err| {
-                        error!(?err, "Unable to encrypt token data");
-                        Oauth2Error::ServerError(OperationError::CryptographyError)
-                    })?;
-
-                access_token.to_string()
+            access_token.to_string()
+        } else {
+            let access_token_raw = Oauth2TokenType::Access {
+                scopes: scopes.clone(),
+                session_id,
+                parent_session_id,
+                uuid: session_ctx.account_uuid,
+                exp,
+                iat,
+                nbf: iat,
+                nonce: session_ctx.nonce.clone(),
+                auth_time: auth_time.map(|at| at.unix_timestamp()),
             };
+
+            let access_token_data = JweBuilder::into_json(&access_token_raw)
+                .map(|builder| builder.build())
+                .map_err(|err| {
+                    error!(?err, "Unable to encode token data");
+                    Oauth2Error::ServerError(OperationError::SerdeJsonError)
+                })?;
+
+            let access_token = o2rs
+                .key_object
+                .jwe_a256gcm_encrypt(&access_token_data, ct)
+                .map(|jwe| jwe.to_string())
+                .map_err(|err| {
+                    error!(?err, "Unable to encrypt token data");
+                    Oauth2Error::ServerError(OperationError::CryptographyError)
+                })?;
+
+            access_token.to_string()
+        };
 
         let refresh_token_raw = Oauth2TokenType::Refresh {
             scopes,
@@ -6744,6 +6772,66 @@ mod tests {
         assert_eq!(oidc.sub, OidcSubject::U(UUID_TESTPERSON_1));
 
         assert!(idms_prox_write.commit().is_ok());
+    }
+
+    /// RFC 9068 access tokens carry the `at+jwt` typ header by default.
+    #[idm_test]
+    async fn test_idm_oauth2_access_token_default_typ(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let (secret, _uat, ident, _) =
+            setup_oauth2_resource_server_basic(idms, ct, true, false, false).await;
+
+        // A non-openid scope still receives an RFC 9068 signed JWT.
+        let token_response = perform_oauth2_exchange(
+            idms,
+            &ident,
+            ct,
+            ClientAuthInfo::encode_basic("test_resource_server", secret.as_str()),
+            OAUTH2_SCOPE_GROUPS.to_string(),
+        )
+        .await;
+
+        let jwsc = JwsCompact::from_str(&token_response.access_token)
+            .expect("Default access token must be a signed JWS");
+        assert_eq!(jwsc.header().typ.as_deref(), Some("at+jwt"));
+    }
+
+    /// Legacy clients receive typ: JWT and must not be given an opaque JWE.
+    #[idm_test]
+    async fn test_idm_oauth2_access_token_legacy_jwt_typ(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let (secret, _uat, ident, oauth2_client_uuid) =
+            setup_oauth2_resource_server_basic(idms, ct, true, false, false).await;
+
+        let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+        let modlist =
+            ModifyList::new_purge_and_set(Attribute::OAuth2LegacyJwtTyp, Value::new_bool(true));
+        idms_prox_write
+            .qs_write
+            .internal_modify_uuid(oauth2_client_uuid, &modlist)
+            .expect("Failed to enable legacy jwt typ");
+        idms_prox_write.commit().expect("failed to commit");
+
+        // An openid scoped request would normally yield an encrypted opaque JWE.
+        // The flag must force a signed JWT whose typ older verifiers accept.
+        let token_response = perform_oauth2_exchange(
+            idms,
+            &ident,
+            ct,
+            ClientAuthInfo::encode_basic("test_resource_server", secret.as_str()),
+            OAUTH2_SCOPE_OPENID.to_string(),
+        )
+        .await;
+
+        let jwsc = JwsCompact::from_str(&token_response.access_token)
+            .expect("Legacy client must receive a signed JWT access token, not a JWE");
+        assert_eq!(jwsc.header().typ.as_deref(), Some("JWT"));
     }
 
     #[idm_test]

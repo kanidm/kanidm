@@ -406,6 +406,11 @@ pub const UUID_SCHEMA_CLASS_KEY_OBJECT_JWE_A256GCM: Uuid =
 pub const UUID_SCHEMA_ATTR_OAUTH2_RFC9068_TOKENS: Uuid =
     uuid!("00000000-0000-0000-0000-ffff00000230");
 
+// Local extension: legacy JWT typ compatibility for OAuth2 clients. A random
+// v4 UUID is used so that it cannot collide with upstream's sequential ranges.
+pub const UUID_SCHEMA_ATTR_OAUTH2_LEGACY_JWT_TYP: Uuid =
+    uuid!("eb1b581c-af57-4487-bd42-5da5beaeebe8");
+
 // =====
 // Incorrectly name spaced.
 pub const UUID_SCHEMA_ATTR_OAUTH2_DEVICE_FLOW_ENABLE: Uuid =

@@ -131,6 +131,7 @@ pub fn phase_1_schema_attrs() -> Vec<SchemaAttribute> {
         SCHEMA_ATTR_OAUTH2_TOKEN_INTROSPECT_ENDPOINT.clone(),
         // DL_1_13
         SCHEMA_ATTR_OAUTH2_RFC9068_TOKENS.clone(),
+        SCHEMA_ATTR_OAUTH2_LEGACY_JWT_TYP.clone(),
     ]
 }
 
@@ -327,6 +328,15 @@ pub fn phase_7_builtin_access_control_profiles() -> Vec<EntryInitNew> {
         // DL_1_12
         IDM_ACP_FEATURE_MANAGE.clone().into(),
     ]
+}
+
+/// Ensure the builtin OAuth2 management ACP grants access to the legacy JWT
+/// typ flag. This is re-applied on every startup so that databases created
+/// before this flag existed gain the permission without a domain level bump.
+///
+/// `internal_migrate_or_create` only adds missing values, so this is idempotent.
+pub fn phase_7_oauth2_legacy_jwt_typ_acp() -> Vec<EntryInitNew> {
+    vec![IDM_ACP_OAUTH2_MANAGE.clone().into()]
 }
 
 pub fn phase_8_delete_uuids() -> Vec<Uuid> {

@@ -414,6 +414,27 @@ kanidm system oauth2 warning-enable-legacy-crypto <client name>
 
 In this mode, Kanidm will not offer `ES256` support for the client at all.
 
+To support a client whose JOSE library rejects the RFC 9068 `at+jwt` header type (older Nimbus JOSE + JWT
+releases report `JOSE header typ (type) at+jwt not allowed`):
+
+```bash
+kanidm system oauth2 warning-enable-legacy-jwt-typ <client name>
+```
+
+With this enabled, Kanidm issues a **signed JWT** access token with `typ: JWT` for this client only. All other clients
+continue to receive RFC 9068 `at+jwt` tokens. On newer domain levels this also prevents the access token from being
+issued as an encrypted opaque JWE, which such clients cannot parse at all. The claims, signature and JWKS are
+unchanged — only the `typ` header differs.
+
+To restore the standard behaviour:
+
+```bash
+kanidm system oauth2 disable-legacy-jwt-typ <client name>
+```
+
+Because this weakens explicit typing (RFC 8725), create a dedicated OAuth2 client for the legacy application instead
+of enabling it on clients shared with modern applications.
+
 ## Resetting a Basic Client Secret
 
 In the case of disclosure of the basic secret or some other security event where you may wish to invalidate the basic

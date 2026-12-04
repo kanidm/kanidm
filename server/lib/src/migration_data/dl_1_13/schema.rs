@@ -462,6 +462,17 @@ pub static SCHEMA_ATTR_OAUTH2_RFC9068_TOKENS: LazyLock<SchemaAttribute> =
         ..Default::default()
     });
 
+pub static SCHEMA_ATTR_OAUTH2_LEGACY_JWT_TYP: LazyLock<SchemaAttribute> =
+    LazyLock::new(|| SchemaAttribute {
+        uuid: UUID_SCHEMA_ATTR_OAUTH2_LEGACY_JWT_TYP,
+        name: Attribute::OAuth2LegacyJwtTyp,
+        description:
+            "Issue access tokens with typ JWT instead of at+jwt for legacy JOSE libraries."
+                .to_string(),
+        syntax: SyntaxType::Boolean,
+        ..Default::default()
+    });
+
 pub static SCHEMA_ATTR_ES256_PRIVATE_KEY_DER: LazyLock<SchemaAttribute> =
     LazyLock::new(|| SchemaAttribute {
         uuid: UUID_SCHEMA_ATTR_ES256_PRIVATE_KEY_DER,
@@ -1338,6 +1349,7 @@ pub static SCHEMA_CLASS_OAUTH2_RS_DL9: LazyLock<SchemaClass> = LazyLock::new(|| 
         Attribute::OAuth2RsOrigin,
         Attribute::OAuth2StrictRedirectUri,
         Attribute::OAuth2RFC9068Tokens,
+        Attribute::OAuth2LegacyJwtTyp,
         Attribute::OAuth2DeviceFlowEnable,
         Attribute::OAuth2ConsentPromptEnable,
         // Deprecated

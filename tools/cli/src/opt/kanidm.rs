@@ -1198,6 +1198,16 @@ pub enum Oauth2Opt {
     #[clap(name = "disable-rfc9068-tokens")]
     /// Disable RFC9068 tokens. This will be the default from 1.15.0.
     DisableRfc9068(Named),
+
+    /// Issue JWT access tokens with typ: JWT instead of the RFC 9068 at+jwt.
+    /// Required by older JOSE libraries (e.g. Nimbus) that reject unknown typ
+    /// values. Also keeps the access token as a signed JWT rather than an
+    /// opaque JWE. Only enable this for clients that cannot be upgraded.
+    #[clap(name = "warning-enable-legacy-jwt-typ")]
+    EnableLegacyJwtTyp(Named),
+    /// Restore RFC 9068 at+jwt access tokens for this client. This is the default.
+    #[clap(name = "disable-legacy-jwt-typ")]
+    DisableLegacyJwtTyp(Named),
 }
 
 #[derive(Args, Debug, Clone)]
