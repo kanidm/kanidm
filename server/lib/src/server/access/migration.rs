@@ -89,6 +89,8 @@ pub fn migration_entry_attrs(
             Attribute::Description,
             Attribute::LoginShell,
             Attribute::GidNumber,
+            Attribute::AccountExpire,
+            Attribute::AccountValidFrom,
         ])
     }
 
@@ -105,6 +107,8 @@ pub fn migration_entry_attrs(
             Attribute::SshPublicKey,
             Attribute::Description,
             Attribute::EntryManagedBy,
+            Attribute::AccountExpire,
+            Attribute::AccountValidFrom,
         ])
     }
 
