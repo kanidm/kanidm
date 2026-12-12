@@ -168,6 +168,22 @@ replication system, developed based on enterprise LDAP server experience.
 
 </details>
 
+<details> <summary>Hydra</summary>
+
+[Hydra](https://github.com/ory/hydra) is an OAuth2 and OpenID Connect provider from Ory. It focuses on issuing OAuth2/OIDC tokens and does not manage user accounts itself, requiring an external identity system to authenticate users.
+
+Kanidm provides OAuth2/OIDC as part of a complete identity platform that also manages users, groups, WebAuthn passkeys, RADIUS, SSH key distribution, and Unix authentication. If you only need a dedicated OAuth2/OIDC token service and already have an identity backend, Hydra is a focused choice. But if you want a full IDM solution with built-in user management, Kanidm is the better option.
+
+</details>
+
+<details> <summary>Kratos</summary>
+
+[Kratos](https://github.com/ory/kratos) is an identity and user management system from Ory. It provides self-service user account flows such as registration, login, profile management, and password recovery, along with an identity store.
+
+Kanidm is a broader identity platform that includes user management plus OAuth2/OIDC, WebAuthn passkeys, RADIUS, SSH key distribution, LDAP gateways, and Linux/Unix integration. Kratos focuses on user account self-service and relies on other Ory services (such as Hydra) for OAuth2/OIDC. If you need a complete, integrated IDM with many built-in protocols, Kanidm is the better fit.
+
+</details>
+
 ## Developer Getting Started
 
 If you want to contribute to Kanidm there is a getting started [guide for developers]. IDM is a diverse topic and we
