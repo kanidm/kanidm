@@ -48,7 +48,7 @@ use std::{
 use uuid::Uuid;
 
 pub use sshkey_attest::proto::PublicKey as SshPublicKey;
-pub use sshkeys::KeyType;
+pub use sshkey_attest::sshkeys::KeyType;
 
 #[derive(Template, WebTemplate)]
 #[template(path = "user_settings.html")]
