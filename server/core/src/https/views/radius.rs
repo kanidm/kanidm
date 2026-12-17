@@ -10,9 +10,12 @@ use crate::https::{
     views::{
         errors::HtmxError,
         login::ReauthPurpose,
-        reauth::{render_readonly, render_reauth, uat_privilege_decision, PrivilegeDecision},
+        reauth::{render_readonly, render_reauth},
     },
     ServerState,
+};
+use kanidmd_lib_bindings::session::{
+    PrivilegeDecision
 };
 use askama::Template;
 use askama_web::WebTemplate;
@@ -45,11 +48,11 @@ pub(crate) async fn view_radius_get(
     DomainInfo(domain_info): DomainInfo,
     jar: CookieJar,
 ) -> axum::response::Result<Response> {
-    let uat: &UserAuthToken = client_auth_info
-        .pre_validated_uat()
+    let session_md = client_auth_info
+        .pre_validated_session_metadata()
         .map_err(|op_err| HtmxError::new(&kopid, op_err, domain_info.clone()))?;
 
-    match uat_privilege_decision(uat) {
+    match session_md.privilege_decision() {
         PrivilegeDecision::Proceed => {}
         PrivilegeDecision::ReauthRequired => {
             return render_reauth(
@@ -63,17 +66,17 @@ pub(crate) async fn view_radius_get(
             )
             .await
         }
-        PrivilegeDecision::ReadOnly => return render_readonly(domain_info, uat, kopid).await,
+        PrivilegeDecision::ReadOnly => return render_readonly(domain_info, session_md, kopid).await,
     };
 
     let radius_password = state
         .qe_r_ref
-        .handle_internalradiusread(client_auth_info.clone(), uat.spn.clone(), kopid.eventid)
+        .handle_internalradiusread(client_auth_info.clone(), session_md.spn.clone(), kopid.eventid)
         .await
         .map_err(|op_err| HtmxError::new(&kopid, op_err, domain_info.clone()))?;
 
     Ok(ProfileView {
-        navbar_ctx: NavbarCtx::new(domain_info, &uat.ui_hints),
+        navbar_ctx: NavbarCtx::new(domain_info, &session_md.ui_hints),
         profile_partial: RadiusPartialView {
             menu_active_item: ProfileMenuItems::Radius,
             radius_password,

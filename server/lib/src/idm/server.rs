@@ -48,7 +48,10 @@ use kanidm_proto::{
     },
     v1::{UnixGroupToken, UnixUserToken},
 };
-use kanidmd_lib_bindings::session::AuthenticatedSessionMetadata;
+use kanidmd_lib_bindings::session::{
+    AuthenticatedSessionMetadata,
+    PrivilegesActive
+};
 use rand::prelude::*;
 use std::{convert::TryFrom, sync::Arc, time::Duration};
 use time::OffsetDateTime;
@@ -510,10 +513,22 @@ pub trait IdmServerTransaction<'a> {
         let (result, status) = match uat_result {
             Ok(uat) => {
                 // For now get it from session_info, as UAT is getting phased out.
+                let odt_ct = OffsetDateTime::UNIX_EPOCH + ct;
+                let privileges = match uat.purpose {
+                    UatPurpose::ReadWrite { expiry: Some(exp) } if odt_ct < exp => PrivilegesActive::True,
+                    // The privileges have expired, or are not yet activated on this session.
+                    UatPurpose::ReadWrite { expiry: Some(_) } | UatPurpose::ReadWrite { expiry: None } => {
+                        PrivilegesActive::ReauthRequired
+                    }
+                    UatPurpose::ReadOnly => PrivilegesActive::False,
+                };
+
                 let session_info = AuthenticatedSessionMetadata {
                     session_id: uat.session_id,
                     uuid: uat.uuid,
+                    spn: uat.spn.clone(),
                     ui_hints: uat.ui_hints.clone(),
+                    privileges
                 };
 
                 (

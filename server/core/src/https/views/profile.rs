@@ -10,7 +10,6 @@ use crate::https::{
     extractors::{DomainInfo, VerifiedClientInformation},
     middleware::KOpId,
     views::{
-        reauth::{uat_privileges_active, uat_privileges_possible},
         KanidmHxEventName,
     },
     ServerState,
@@ -124,19 +123,19 @@ pub(crate) async fn view_profile_get(
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
     DomainInfo(domain_info): DomainInfo,
 ) -> Result<Response, WebError> {
-    let uat: &UserAuthToken = client_auth_info.pre_validated_uat()?;
+    let session_md = client_auth_info.pre_validated_session_metadata()?;
 
     let (scim_person, scim_effective_access) =
         crate::https::views::admin::persons::get_person_info(
-            uat.uuid,
+            session_md.uuid,
             state,
             &kopid,
             client_auth_info.clone(),
         )
         .await?;
 
-    let rw_active = uat_privileges_active(uat);
-    let rw_possible = uat_privileges_possible(uat);
+    let rw_active = session_md.privileges_active();
+    let rw_possible = session_md.privileges_possible();
 
     let rehook_email_removal_buttons =
         HxResponseTrigger::after_swap([HxEvent::from(KanidmHxEventName::AddEmailSwapped)]);
@@ -144,7 +143,7 @@ pub(crate) async fn view_profile_get(
         rehook_email_removal_buttons,
         HxPushUrl("/ui/profile".to_string()),
         ProfileView {
-            navbar_ctx: NavbarCtx::new(domain_info, &uat.ui_hints),
+            navbar_ctx: NavbarCtx::new(domain_info, &session_md.ui_hints),
             profile_partial: ProfilePartialView {
                 menu_active_item: ProfileMenuItems::UserProfile,
                 rw_active,
@@ -165,14 +164,14 @@ pub(crate) async fn view_profile_diff_start_save_post(
     // Form must be the last parameter because it consumes the request body
     Form(query): Form<SaveProfileQuery>,
 ) -> axum::response::Result<Response> {
-    let uat: &UserAuthToken = client_auth_info
-        .pre_validated_uat()
+    let session_md = client_auth_info
+        .pre_validated_session_metadata()
         .map_err(|op_err| HtmxError::new(&kopid, op_err, domain_info.clone()))?;
 
-    let can_rw = uat_privileges_active(uat);
+    let can_rw = session_md.privileges_active();
 
     let (scim_person, _) = crate::https::views::admin::persons::get_person_info(
-        uat.uuid,
+        session_md.uuid,
         state,
         &kopid,
         client_auth_info.clone(),
