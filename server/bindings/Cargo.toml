@@ -14,3 +14,6 @@ repository = { workspace = true }
 test = true
 doctest = false
 
+[dependencies]
+uuid = { workspace = true }
+kanidm_proto = { workspace = true }

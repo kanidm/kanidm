@@ -192,14 +192,11 @@ pub async fn whoami(
     operation_id="whoami_uat"
 )]
 pub async fn whoami_uat(
-    State(state): State<ServerState>,
-    Extension(kopid): Extension<KOpId>,
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
 ) -> Result<Json<UserAuthToken>, WebError> {
-    state
-        .qe_r_ref
-        .handle_whoami_uat(&client_auth_info, kopid.eventid)
-        .await
+    client_auth_info
+        .pre_validated_uat()
+        .cloned()
         .map(Json::from)
         .map_err(WebError::from)
 }

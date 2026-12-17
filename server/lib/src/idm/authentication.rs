@@ -15,6 +15,7 @@ use kanidm_proto::{
         AuthStep as ProtoAuthStep,
     },
 };
+use kanidmd_lib_bindings::session::AuthenticatedSessionMetadata;
 use std::fmt;
 use webauthn_rs::prelude::PublicKeyCredential;
 
@@ -179,6 +180,7 @@ pub(crate) enum PreValidationStatus {
     None,
     Valid {
         uat: Box<UserAuthToken>,
+        session_info: Box<AuthenticatedSessionMetadata>,
     },
     NotAuthenticated,
     SessionExpired,
@@ -222,8 +224,19 @@ impl ClientAuthInfo {
 
     pub fn pre_validated_uat(&self) -> Result<&UserAuthToken, OperationError> {
         match &self.pre_validated_token {
-            PreValidationStatus::Valid { uat } => Ok(uat),
+            PreValidationStatus::Valid { uat, .. } => Ok(uat),
             PreValidationStatus::None => Err(OperationError::AU0008ClientAuthInfoPrevalidation),
+            PreValidationStatus::NotAuthenticated => Err(OperationError::NotAuthenticated),
+            PreValidationStatus::SessionExpired => Err(OperationError::SessionExpired),
+        }
+    }
+
+    pub fn pre_validated_session_metadata(
+        &self,
+    ) -> Result<&AuthenticatedSessionMetadata, OperationError> {
+        match &self.pre_validated_token {
+            PreValidationStatus::Valid { session_info, .. } => Ok(session_info),
+            PreValidationStatus::None => Err(OperationError::AU0009ClientAuthInfoPrevalidation),
             PreValidationStatus::NotAuthenticated => Err(OperationError::NotAuthenticated),
             PreValidationStatus::SessionExpired => Err(OperationError::SessionExpired),
         }
