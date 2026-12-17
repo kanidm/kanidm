@@ -7,8 +7,10 @@ use kanidm_proto::{
         ATTR_OAUTH2_CONSENT_PROMPT_ENABLE, ATTR_OAUTH2_JWT_LEGACY_CRYPTO_ENABLE,
         ATTR_OAUTH2_PREFER_SHORT_USERNAME, ATTR_OAUTH2_RFC9068_TOKENS, ATTR_OAUTH2_RS_BASIC_SECRET,
         ATTR_OAUTH2_RS_ORIGIN, ATTR_OAUTH2_RS_ORIGIN_LANDING, ATTR_OAUTH2_STRICT_REDIRECT_URI,
+        ATTR_TAG,
     },
     internal::{ImageValue, Oauth2ClaimMapJoin},
+    scim_v1::{client::ScimOAuth2ServicePut, ScimAsymmetricAlg, ScimEntryGeneric},
     v1::Entry,
 };
 use reqwest::multipart;
@@ -563,6 +565,41 @@ impl KanidmClient {
             vec!["false".to_string()],
         );
         self.perform_patch_request(format!("/v1/oauth2/{}", id).as_str(), update_oauth2_rs)
+            .await
+    }
+
+    pub async fn idm_oauth2_rs_set_tags(
+        &self,
+        id: &str,
+        tags: Vec<String>,
+    ) -> Result<(), ClientError> {
+        let mut update_oauth2_rs = Entry {
+            attrs: BTreeMap::new(),
+        };
+        update_oauth2_rs.attrs.insert(ATTR_TAG.to_string(), tags);
+        self.perform_patch_request(format!("/v1/oauth2/{id}").as_str(), update_oauth2_rs)
+            .await
+    }
+
+    pub async fn oauth2_set_asymmetric_alg(
+        &self,
+        id: &str,
+        alg: Option<ScimAsymmetricAlg>,
+    ) -> Result<ScimEntryGeneric, ClientError> {
+        let entry = ScimOAuth2ServicePut {
+            oauth2_id_token_algorithm: alg.into(),
+            ..Default::default()
+        };
+
+        self.oauth2_scim_put(id, entry).await
+    }
+
+    async fn oauth2_scim_put(
+        &self,
+        id: &str,
+        entry: ScimOAuth2ServicePut,
+    ) -> Result<ScimEntryGeneric, ClientError> {
+        self.perform_put_request(format!("/scim/v1/OAuth2Service/{id}").as_str(), entry)
             .await
     }
 }
