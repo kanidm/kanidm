@@ -222,15 +222,6 @@ impl ClientAuthInfo {
         self.bearer_token_jwe.as_ref()
     }
 
-    pub fn pre_validated_uat(&self) -> Result<&UserAuthToken, OperationError> {
-        match &self.pre_validated_token {
-            PreValidationStatus::Valid { uat, .. } => Ok(uat),
-            PreValidationStatus::None => Err(OperationError::AU0008ClientAuthInfoPrevalidation),
-            PreValidationStatus::NotAuthenticated => Err(OperationError::NotAuthenticated),
-            PreValidationStatus::SessionExpired => Err(OperationError::SessionExpired),
-        }
-    }
-
     pub fn pre_validated_session_metadata(
         &self,
     ) -> Result<&AuthenticatedSessionMetadata, OperationError> {
