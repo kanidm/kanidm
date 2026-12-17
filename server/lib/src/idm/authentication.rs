@@ -174,10 +174,12 @@ pub enum ReauthRequest {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) enum PreValidatedTokenStatus {
+pub(crate) enum PreValidationStatus {
     #[default]
     None,
-    Valid(Box<UserAuthToken>),
+    Valid {
+        uat: Box<UserAuthToken>,
+    },
     NotAuthenticated,
     SessionExpired,
 }
@@ -189,7 +191,7 @@ pub struct ClientAuthInfo {
     pub(crate) bearer_token_jws: Option<JwsCompact>,
     pub(crate) bearer_token_jwe: Option<JweCompact>,
     pub(crate) basic_authz: Option<String>,
-    pub(crate) pre_validated_token: PreValidatedTokenStatus,
+    pub(crate) pre_validated_token: PreValidationStatus,
 }
 
 impl ClientAuthInfo {
@@ -220,14 +222,14 @@ impl ClientAuthInfo {
 
     pub fn pre_validated_uat(&self) -> Result<&UserAuthToken, OperationError> {
         match &self.pre_validated_token {
-            PreValidatedTokenStatus::Valid(uat) => Ok(uat),
-            PreValidatedTokenStatus::None => Err(OperationError::AU0008ClientAuthInfoPrevalidation),
-            PreValidatedTokenStatus::NotAuthenticated => Err(OperationError::NotAuthenticated),
-            PreValidatedTokenStatus::SessionExpired => Err(OperationError::SessionExpired),
+            PreValidationStatus::Valid { uat } => Ok(uat),
+            PreValidationStatus::None => Err(OperationError::AU0008ClientAuthInfoPrevalidation),
+            PreValidationStatus::NotAuthenticated => Err(OperationError::NotAuthenticated),
+            PreValidationStatus::SessionExpired => Err(OperationError::SessionExpired),
         }
     }
 
-    pub(crate) fn set_pre_validated_uat(&mut self, status: PreValidatedTokenStatus) {
+    pub(crate) fn set_pre_validated_uat(&mut self, status: PreValidationStatus) {
         self.pre_validated_token = status
     }
 }

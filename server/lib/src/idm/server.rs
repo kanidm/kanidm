@@ -7,7 +7,7 @@ use crate::{
             LdapApplications, LdapApplicationsReadTransaction, LdapApplicationsWriteTransaction,
         },
         audit::AuditEvent,
-        authentication::{AuthState, PreValidatedTokenStatus},
+        authentication::{AuthState, PreValidationStatus},
         authsession::{AuthSession, AuthSessionData},
         credupdatesession::CredentialUpdateSessionMutex,
         delayed::{
@@ -434,11 +434,11 @@ pub trait IdmServerTransaction<'a> {
         // for the web-ui where operations will make a number of api calls, and we don't
         // want to do redundant work.
         match pre_validated_token {
-            PreValidatedTokenStatus::Valid(uat) => {
+            PreValidationStatus::Valid { uat } => {
                 return self.process_uat_to_identity(&uat, ct, source)
             }
-            PreValidatedTokenStatus::SessionExpired => return Err(OperationError::SessionExpired),
-            PreValidatedTokenStatus::NotAuthenticated | PreValidatedTokenStatus::None => {
+            PreValidationStatus::SessionExpired => return Err(OperationError::SessionExpired),
+            PreValidationStatus::NotAuthenticated | PreValidationStatus::None => {
                 // Fall through and verify the credential details.
                 //
                 // TODO: Currently pre-validation only applies to UAT, not certificate
@@ -478,14 +478,12 @@ pub trait IdmServerTransaction<'a> {
         ct: Duration,
     ) -> Result<(), OperationError> {
         let (result, status) = match self.validate_client_auth_info_to_uat(client_auth_info, ct) {
-            Ok(uat) => (Ok(()), PreValidatedTokenStatus::Valid(Box::new(uat))),
+            Ok(uat) => (Ok(()), PreValidationStatus::Valid { uat: Box::new(uat) }),
             Err(OperationError::NotAuthenticated) => {
-                (Ok(()), PreValidatedTokenStatus::NotAuthenticated)
+                (Ok(()), PreValidationStatus::NotAuthenticated)
             }
-            Err(OperationError::SessionExpired) => {
-                (Ok(()), PreValidatedTokenStatus::SessionExpired)
-            }
-            Err(err) => (Err(err), PreValidatedTokenStatus::None),
+            Err(OperationError::SessionExpired) => (Ok(()), PreValidationStatus::SessionExpired),
+            Err(err) => (Err(err), PreValidationStatus::None),
         };
 
         client_auth_info.set_pre_validated_uat(status);
@@ -503,7 +501,14 @@ pub trait IdmServerTransaction<'a> {
         client_auth_info: &ClientAuthInfo,
         ct: Duration,
     ) -> Result<UserAuthToken, OperationError> {
-        // Future - if there is a pre-validated UAT, use that.
+        // If there is a pre-validated UAT, use that.
+        match &client_auth_info.pre_validated_token {
+            PreValidationStatus::Valid { uat } => return Ok(*uat.clone()),
+            PreValidationStatus::SessionExpired => return Err(OperationError::SessionExpired),
+            PreValidationStatus::NotAuthenticated | PreValidationStatus::None => {
+                // Fall through and verify the credential details.
+            }
+        }
 
         match (
             client_auth_info.client_cert.as_ref(),
