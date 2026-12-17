@@ -12,9 +12,6 @@ use crate::https::{
     },
     ServerState,
 };
-use kanidmd_lib_bindings::session::{
-    PrivilegeDecision,
-};
 use askama::Template;
 use askama_web::WebTemplate;
 use axum::{
@@ -23,6 +20,7 @@ use axum::{
     Extension,
 };
 use axum_extra::extract::CookieJar;
+use kanidmd_lib_bindings::session::PrivilegeDecision;
 use qrcode::{render::svg, QrCode};
 use std::time::Duration;
 use url::Url;
@@ -68,7 +66,9 @@ pub(crate) async fn view_enrol_get(
             )
             .await
         }
-        PrivilegeDecision::ReadOnly => return render_readonly(domain_info, session_md, kopid).await,
+        PrivilegeDecision::ReadOnly => {
+            return render_readonly(domain_info, session_md, kopid).await
+        }
     };
 
     let spn = session_md.spn.clone();

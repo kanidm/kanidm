@@ -19,7 +19,6 @@ pub struct AuthenticatedSessionMetadata {
     pub ui_hints: BTreeSet<UiHint>,
     // pub limit_search_max_results: Option<u64>,
     // pub limit_search_max_filter_test: Option<u64>,
-
     pub privileges: PrivilegesActive,
 }
 
@@ -34,35 +33,34 @@ pub enum PrivilegesActive {
 }
 
 impl AuthenticatedSessionMetadata {
-/// Test if the current session *could* have read-write permissions granted. This indicates
-/// the session is either read-write *now* or *could* become read-write after a re-authentication
-/// process.
-pub fn privileges_possible(&self) -> bool {
-    match self.privileges {
-        PrivilegesActive::True | PrivilegesActive::ReauthRequired => true,
-        PrivilegesActive::False => false,
+    /// Test if the current session *could* have read-write permissions granted. This indicates
+    /// the session is either read-write *now* or *could* become read-write after a re-authentication
+    /// process.
+    pub fn privileges_possible(&self) -> bool {
+        match self.privileges {
+            PrivilegesActive::True | PrivilegesActive::ReauthRequired => true,
+            PrivilegesActive::False => false,
+        }
     }
-}
 
-/// Test if the current session has read-write permissions *now*. This does not inform you
-/// if the session *could* become read-write.
-pub fn privileges_active(&self) -> bool {
-    match &self.privileges {
-        PrivilegesActive::True => true,
-        PrivilegesActive::ReauthRequired | PrivilegesActive::False => false,
+    /// Test if the current session has read-write permissions *now*. This does not inform you
+    /// if the session *could* become read-write.
+    pub fn privileges_active(&self) -> bool {
+        match &self.privileges {
+            PrivilegesActive::True => true,
+            PrivilegesActive::ReauthRequired | PrivilegesActive::False => false,
+        }
     }
-}
 
-/// Determine the current state of privileges in the session, and if re-authentication would be
-/// required or not.
-pub fn privilege_decision(&self) -> PrivilegeDecision {
-    match &self.privileges {
-        PrivilegesActive::True => PrivilegeDecision::Proceed,
-        PrivilegesActive::ReauthRequired => PrivilegeDecision::ReauthRequired,
-        PrivilegesActive::False => PrivilegeDecision::ReadOnly,
+    /// Determine the current state of privileges in the session, and if re-authentication would be
+    /// required or not.
+    pub fn privilege_decision(&self) -> PrivilegeDecision {
+        match &self.privileges {
+            PrivilegesActive::True => PrivilegeDecision::Proceed,
+            PrivilegesActive::ReauthRequired => PrivilegeDecision::ReauthRequired,
+            PrivilegesActive::False => PrivilegeDecision::ReadOnly,
+        }
     }
-}
-
 }
 
 #[must_use]
@@ -72,5 +70,3 @@ pub enum PrivilegeDecision {
     ReauthRequired,
     ReadOnly,
 }
-
-

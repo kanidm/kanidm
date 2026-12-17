@@ -1,5 +1,12 @@
 #![allow(clippy::result_large_err)]
 
+use super::{constants::Urls, navbar::NavbarCtx};
+use crate::https::{
+    extractors::{DomainInfo, VerifiedClientInformation},
+    middleware::KOpId,
+    views::errors::HtmxError,
+    ServerState,
+};
 use askama::Template;
 use askama_web::WebTemplate;
 use axum::{
@@ -8,15 +15,8 @@ use axum::{
     Extension,
 };
 use axum_htmx::{HxPushUrl, HxTarget};
-use serde::Deserialize;
 use kanidm_proto::internal::AppLink;
-use super::{constants::Urls, navbar::NavbarCtx};
-use crate::https::{
-    extractors::{DomainInfo, VerifiedClientInformation},
-    middleware::KOpId,
-    views::errors::HtmxError,
-    ServerState,
-};
+use serde::Deserialize;
 
 #[derive(Template, WebTemplate)]
 #[template(path = "apps.html")]

@@ -13,13 +13,11 @@ use askama::Template;
 use askama_web::WebTemplate;
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::CookieJar;
-use kanidmd_lib_bindings::session::{
-    AuthenticatedSessionMetadata
-};
 use kanidmd_lib::{
     idm::{authentication::ReauthRequest, server::DomainInfoRead},
     prelude::ClientAuthInfo,
 };
+use kanidmd_lib_bindings::session::AuthenticatedSessionMetadata;
 use uuid::Uuid;
 
 pub(crate) async fn render_reauth(

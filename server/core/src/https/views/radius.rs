@@ -14,9 +14,6 @@ use crate::https::{
     },
     ServerState,
 };
-use kanidmd_lib_bindings::session::{
-    PrivilegeDecision
-};
 use askama::Template;
 use askama_web::WebTemplate;
 use axum::{
@@ -25,7 +22,7 @@ use axum::{
     Extension,
 };
 use axum_extra::extract::CookieJar;
-use kanidm_proto::internal::UserAuthToken;
+use kanidmd_lib_bindings::session::PrivilegeDecision;
 
 #[derive(Template, WebTemplate)]
 #[template(path = "user_settings.html")]
@@ -66,12 +63,18 @@ pub(crate) async fn view_radius_get(
             )
             .await
         }
-        PrivilegeDecision::ReadOnly => return render_readonly(domain_info, session_md, kopid).await,
+        PrivilegeDecision::ReadOnly => {
+            return render_readonly(domain_info, session_md, kopid).await
+        }
     };
 
     let radius_password = state
         .qe_r_ref
-        .handle_internalradiusread(client_auth_info.clone(), session_md.spn.clone(), kopid.eventid)
+        .handle_internalradiusread(
+            client_auth_info.clone(),
+            session_md.spn.clone(),
+            kopid.eventid,
+        )
         .await
         .map_err(|op_err| HtmxError::new(&kopid, op_err, domain_info.clone()))?;
 
@@ -91,14 +94,15 @@ pub(crate) async fn view_radius_post(
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
     DomainInfo(domain_info): DomainInfo,
 ) -> axum::response::Result<Response> {
-    let uat_client_auth_info = client_auth_info.clone();
-    let uat: &UserAuthToken = uat_client_auth_info
-        .pre_validated_uat()
+    let session_md = client_auth_info
+        .pre_validated_session_metadata()
         .map_err(|op_err| HtmxError::new(&kopid, op_err, domain_info.clone()))?;
+
+    let session_uuid = session_md.uuid;
 
     let radius_password = state
         .qe_w_ref
-        .handle_regenerateradius(client_auth_info, uat.uuid.to_string(), kopid.eventid)
+        .handle_regenerateradius(client_auth_info, session_uuid.to_string(), kopid.eventid)
         .await
         .map_err(|op_err| HtmxError::new(&kopid, op_err, domain_info.clone()))?;
 

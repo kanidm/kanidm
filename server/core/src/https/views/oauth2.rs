@@ -22,7 +22,7 @@ use axum::{
 };
 use axum_extra::extract::cookie::{CookieJar, SameSite};
 use axum_htmx::HX_REDIRECT;
-use kanidm_proto::internal::{COOKIE_OAUTH2_REQ};
+use kanidm_proto::internal::COOKIE_OAUTH2_REQ;
 use kanidmd_lib::{
     idm::oauth2::{
         AuthorisationRequest, AuthorisationRequestContext, AuthoriseResponse, Oauth2Error,

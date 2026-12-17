@@ -9,9 +9,7 @@ use crate::https::{
     errors::WebError,
     extractors::{DomainInfo, VerifiedClientInformation},
     middleware::KOpId,
-    views::{
-        KanidmHxEventName,
-    },
+    views::KanidmHxEventName,
     ServerState,
 };
 use askama::Template;
@@ -26,7 +24,7 @@ use axum_htmx::{HxEvent, HxPushUrl, HxResponseTrigger};
 use futures_util::TryFutureExt;
 use kanidm_proto::{
     attribute::Attribute,
-    internal::{OperationError, UserAuthToken},
+    internal::OperationError,
     scim_v1::{
         client::ScimEntryPutKanidm,
         server::{ScimEffectiveAccess, ScimPerson, ScimValueKanidm},
@@ -238,8 +236,8 @@ pub(crate) async fn view_profile_diff_confirm_save_post(
     // Form must be the last parameter because it consumes the request body
     Form(query): Form<CommitSaveProfileQuery>,
 ) -> axum::response::Result<Response> {
-    let uat: &UserAuthToken = client_auth_info
-        .pre_validated_uat()
+    let session_md = client_auth_info
+        .pre_validated_session_metadata()
         .map_err(|op_err| HtmxError::new(&kopid, op_err, domain_info.clone()))?;
 
     let mut attrs = BTreeMap::<Attribute, Option<ScimValueKanidm>>::new();
@@ -286,7 +284,7 @@ pub(crate) async fn view_profile_diff_confirm_save_post(
     }
 
     let generic = ScimEntryPutKanidm {
-        id: uat.uuid,
+        id: session_md.uuid,
         attrs,
     }
     .try_into()

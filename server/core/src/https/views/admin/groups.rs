@@ -4,10 +4,7 @@ use crate::https::{
     errors::WebError,
     extractors::{DomainInfo, VerifiedClientInformation},
     middleware::KOpId,
-    views::{
-        errors::HtmxError, navbar::NavbarCtx, ErrorToastPartial,
-        Urls,
-    },
+    views::{errors::HtmxError, navbar::NavbarCtx, ErrorToastPartial, Urls},
     ServerState,
 };
 use askama::Template;

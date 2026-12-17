@@ -35,10 +35,8 @@ use kanidm_proto::internal::{
     CredentialDetail, OperationError, PasskeyDetail, PasswordFeedback, TotpAlgo, UiHint,
     COOKIE_CU_SESSION_TOKEN,
 };
-use kanidmd_lib_bindings::session::{
-    PrivilegeDecision
-};
 use kanidmd_lib::prelude::ClientAuthInfo;
+use kanidmd_lib_bindings::session::PrivilegeDecision;
 use qrcode::{render::svg, QrCode};
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
@@ -904,7 +902,9 @@ pub(crate) async fn view_self_reset_get(
             )
             .await
         }
-        PrivilegeDecision::ReadOnly => return render_readonly(domain_info, &session_md, kopid).await,
+        PrivilegeDecision::ReadOnly => {
+            return render_readonly(domain_info, session_md, kopid).await
+        }
     };
 
     let (cu_session_token, cu_status) = state
