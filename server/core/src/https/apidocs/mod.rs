@@ -101,7 +101,6 @@ impl Modify for SecurityAddon {
 
         super::v1::schema_get,
         super::v1::whoami,
-        super::v1::whoami_uat,
         super::v1::applinks_get,
         super::v1::schema_attributetype_get,
         super::v1::schema_attributetype_get_id,
@@ -141,6 +140,7 @@ impl Modify for SecurityAddon {
         super::v1::person_id_radius_post,
         super::v1::person_id_radius_delete,
         super::v1::person_id_radius_token_get,
+        super::v1::person_id_oauth2_sessions_get,
 
         super::v1::account_id_ssh_pubkeys_get,
         // super::v1::account_id_radius_token_post,

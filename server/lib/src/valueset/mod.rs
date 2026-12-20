@@ -6,7 +6,7 @@ use crate::{
     schema::SchemaAttribute,
     server::keys::KeyId,
     value::{
-        Address, ApiToken, CredentialType, IntentTokenState, Oauth2Session, OauthClaimMapJoin,
+        Address, ApiToken, CredentialType, IntentTokenState, OAuth2Session, OauthClaimMapJoin,
         Session,
     },
 };
@@ -32,6 +32,7 @@ use webauthn_rs::prelude::{
 
 pub use self::{
     address::{ValueSetAddress, ValueSetEmailAddress},
+    algorithms::{AsymmetricAlg, ValueSetAsymmetricAlg},
     auditlogstring::{ValueSetAuditLogString, AUDIT_LOG_STRING_CAPACITY},
     binary::{ValueSetPrivateBinary, ValueSetPublicBinary},
     bool::ValueSetBool,
@@ -70,6 +71,7 @@ pub use self::{
 use self::{apppwd::ValueSetApplicationPassword, image::ValueSetImage};
 
 mod address;
+mod algorithms;
 mod apppwd;
 mod auditlogstring;
 mod binary;
@@ -616,7 +618,7 @@ pub trait ValueSetT: std::fmt::Debug + DynClone {
         None
     }
 
-    fn as_oauth2session_map(&self) -> Option<&BTreeMap<Uuid, Oauth2Session>> {
+    fn as_oauth2session_map(&self) -> Option<&BTreeMap<Uuid, OAuth2Session>> {
         debug_assert!(false);
         None
     }
@@ -697,6 +699,11 @@ pub trait ValueSetT: std::fmt::Debug + DynClone {
     }
 
     fn as_s256_set_mut(&mut self) -> Option<&mut BTreeSet<Sha256Output>> {
+        debug_assert!(false);
+        None
+    }
+
+    fn to_asymmetric_alg_single(&self) -> Option<AsymmetricAlg> {
         debug_assert!(false);
         None
     }
@@ -916,7 +923,7 @@ pub fn from_result_value_iter(
         | Value::TotpSecret(_, _)
         | Value::Session(_, _)
         | Value::ApiToken(_, _)
-        | Value::Oauth2Session(_, _)
+        | Value::OAuth2Session(_, _)
         | Value::OauthClaimMap(_, _)
         | Value::OauthClaimValue(_, _, _)
         | Value::JwsKeyEs256(_)
@@ -982,7 +989,7 @@ pub fn from_value_iter(mut iter: impl Iterator<Item = Value>) -> Result<ValueSet
         Value::JwsKeyRs256(k) => ValueSetJwsKeyRs256::new(k),
         Value::Session(u, m) => ValueSetSession::new(u, m),
         Value::ApiToken(u, m) => ValueSetApiTokenSet::new(u, m),
-        Value::Oauth2Session(u, m) => ValueSetOauth2Session::new(u, m),
+        Value::OAuth2Session(u, m) => ValueSetOauth2Session::new(u, m),
         Value::UiHint(u) => ValueSetUiHint::new(u),
         Value::TotpSecret(l, t) => ValueSetTotpSecret::new(l, t),
         Value::AuditLogString(c, s) => ValueSetAuditLogString::new((c, s)),
@@ -1089,6 +1096,8 @@ pub fn from_db_valueset_v2(dbvs: DbValueSetV2) -> Result<ValueSet, OperationErro
         DbValueSetV2::Json(object) => Ok(ValueSetJson::new(object)),
         DbValueSetV2::Sha256(set) => ValueSetSha256::from_dbvs2(set),
         DbValueSetV2::Message(object) => Ok(ValueSetMessage::new(object)),
+        DbValueSetV2::AsymmetricAlg(data) => ValueSetAsymmetricAlg::from_dbvs2(data),
+
         DbValueSetV2::EcKeyPrivate(_) | DbValueSetV2::RestrictedString(_) => {
             error!("Use of a deprecated database type");
             debug_assert!(false);

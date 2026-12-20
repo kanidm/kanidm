@@ -10,11 +10,12 @@
 #[cfg(all(target_family = "unix", feature = "selinux"))]
 use crate::selinux_util;
 use crate::{constants::*, unix_passwd::UnixIntegrationError};
+use kanidm_utils::read_secrets_file;
 use serde::Deserialize;
 use std::{
     env,
     fmt::{Display, Formatter},
-    fs::{read_to_string, File},
+    fs::File,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
@@ -112,6 +113,7 @@ enum HomeStrategyV2 {
 /// This is the version 2 of the JSON configuration specification for the unixd suite.
 struct ConfigV2 {
     cache_db_path: Option<String>,
+    db_path: Option<String>,
     sock_path: Option<String>,
     task_sock_path: Option<String>,
 
@@ -129,7 +131,7 @@ struct ConfigV2 {
     gid_attr_map: Option<String>,
     selinux: Option<bool>,
 
-    hsm_pin_path: Option<String>,
+    hsm_pin_path: Option<PathBuf>,
     hsm_type: Option<String>,
     tpm_tcti_name: Option<String>,
 
@@ -174,7 +176,7 @@ struct ConfigInt {
     #[serde(default)]
     allow_local_account_override: Vec<String>,
 
-    hsm_pin_path: Option<String>,
+    hsm_pin_path: Option<PathBuf>,
     hsm_type: Option<String>,
     tpm_tcti_name: Option<String>,
 
@@ -211,6 +213,7 @@ pub enum HomeStrategy {
 /// This is the parsed configuration for the Unixd resolver.
 pub struct UnixdConfig {
     pub cache_db_path: String,
+    pub db_path: String,
     pub sock_path: String,
     pub task_sock_path: String,
     pub cache_timeout: u64,
@@ -226,7 +229,7 @@ pub struct UnixdConfig {
     pub gid_attr_map: UidAttr,
     pub selinux: bool,
     pub hsm_type: HsmType,
-    pub hsm_pin_path: String,
+    pub hsm_pin_path: PathBuf,
     pub tpm_tcti_name: String,
     pub kanidm_config: Option<KanidmConfig>,
 }
@@ -288,13 +291,20 @@ impl UnixdConfig {
             Ok(val) => val,
             Err(_) => DEFAULT_CACHE_DB_PATH.into(),
         };
+        let db_path = match env::var("KANIDM_DB_PATH") {
+            Ok(val) => val,
+            Err(_) => DEFAULT_PERSISTENT_DB_PATH.into(),
+        };
         let hsm_pin_path = match env::var("KANIDM_HSM_PIN_PATH") {
             Ok(val) => val,
             Err(_) => DEFAULT_HSM_PIN_PATH.into(),
         };
 
+        let hsm_pin_path = PathBuf::from(hsm_pin_path);
+
         UnixdConfig {
             cache_db_path,
+            db_path,
             sock_path: DEFAULT_SOCK_PATH.to_string(),
             task_sock_path: DEFAULT_TASK_SOCK_PATH.to_string(),
             unix_sock_timeout: DEFAULT_CONN_TIMEOUT * 2,
@@ -396,6 +406,7 @@ impl UnixdConfig {
 
         // Now map the values into our config.
         Ok(UnixdConfig {
+            db_path: self.db_path,
             cache_db_path: config.db_path.unwrap_or(self.cache_db_path),
             sock_path: config.sock_path.unwrap_or(self.sock_path),
             task_sock_path: config.task_sock_path.unwrap_or(self.task_sock_path),
@@ -494,27 +505,15 @@ impl UnixdConfig {
                 .unwrap_or(service_account_token_path_env);
 
             let service_account_token = if service_account_token_path.exists() {
-                let token_string = read_to_string(&service_account_token_path).map_err(|err| {
-                    error!(
-                        ?err,
-                        "Unable to open and read service account token file '{}'",
-                        service_account_token_path.display()
-                    );
-                    UnixIntegrationError
-                })?;
-
                 let token_string =
-                    token_string
-                        .lines()
-                        .next()
-                        .map(String::from)
-                        .ok_or_else(|| {
-                            error!(
-                                "Service account token file '{}' does not contain an api token",
-                                service_account_token_path.display()
-                            );
-                            UnixIntegrationError
-                        })?;
+                    read_secrets_file(&service_account_token_path).map_err(|err| {
+                        error!(
+                            ?err,
+                            "Unable to open and read service account token file '{}'",
+                            service_account_token_path.display()
+                        );
+                        UnixIntegrationError
+                    })?;
 
                 Some(token_string)
             } else {
@@ -539,6 +538,7 @@ impl UnixdConfig {
         // Now map the values into our config.
         Ok(UnixdConfig {
             cache_db_path: config.cache_db_path.unwrap_or(self.cache_db_path),
+            db_path: config.db_path.unwrap_or(self.db_path),
             sock_path: config.sock_path.unwrap_or(self.sock_path),
             task_sock_path: config.task_sock_path.unwrap_or(self.task_sock_path),
             unix_sock_timeout: DEFAULT_CONN_TIMEOUT * 2,

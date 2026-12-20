@@ -287,6 +287,10 @@ impl SchemaAttribute {
                 matches!(v, PartialValue::Uuid(_)) || matches!(v, PartialValue::Refer(_))
             }
             SyntaxType::Sha256 => matches!(v, PartialValue::Sha256(_)),
+
+            // Can look up by str
+            SyntaxType::AsymmetricAlg => matches!(v, PartialValue::Iutf8(_)),
+
             // SyntaxType::Json => matches!(v, PartialValue::Json),
             // Should not be queried
             SyntaxType::Json | SyntaxType::Message => false,
@@ -361,7 +365,7 @@ impl SchemaAttribute {
                 SyntaxType::AttestedPasskey => matches!(v, Value::AttestedPasskey(_, _, _)),
                 SyntaxType::Session => matches!(v, Value::Session(_, _)),
                 SyntaxType::ApiToken => matches!(v, Value::ApiToken(_, _)),
-                SyntaxType::Oauth2Session => matches!(v, Value::Oauth2Session(_, _)),
+                SyntaxType::Oauth2Session => matches!(v, Value::OAuth2Session(_, _)),
                 SyntaxType::JwsKeyEs256 => matches!(v, Value::JwsKeyEs256(_)),
                 SyntaxType::JwsKeyRs256 => matches!(v, Value::JwsKeyRs256(_)),
                 SyntaxType::UiHint => matches!(v, Value::UiHint(_)),
@@ -379,7 +383,7 @@ impl SchemaAttribute {
                 SyntaxType::Json => matches!(v, Value::Json(_)),
                 SyntaxType::Sha256 => matches!(v, Value::Sha256(_)),
                 SyntaxType::EcKeyPrivate => matches!(v, Value::SecretValue(_)),
-                SyntaxType::UuidN | SyntaxType::Message => false,
+                SyntaxType::AsymmetricAlg | SyntaxType::UuidN | SyntaxType::Message => false,
             };
         if r {
             Ok(())

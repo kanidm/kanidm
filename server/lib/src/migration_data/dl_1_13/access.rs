@@ -574,9 +574,11 @@ pub static IDM_ACP_OAUTH2_MANAGE: LazyLock<BuiltinAcp> = LazyLock::new(|| Builti
         Attribute::Class,
         Attribute::Description,
         Attribute::DisplayName,
+        Attribute::Image,
         Attribute::Name,
-        Attribute::Uuid,
         Attribute::Spn,
+        Attribute::Tag,
+        Attribute::Uuid,
         Attribute::OAuth2Session,
         Attribute::OAuth2RsOrigin,
         Attribute::OAuth2RsOriginLanding,
@@ -589,15 +591,18 @@ pub static IDM_ACP_OAUTH2_MANAGE: LazyLock<BuiltinAcp> = LazyLock::new(|| Builti
         Attribute::OAuth2RefreshTokenExpiry,
         Attribute::OAuth2AllowLocalhostRedirect,
         Attribute::OAuth2RsClaimMap,
-        Attribute::Image,
+        Attribute::OAuth2RFC9068Tokens,
         Attribute::OAuth2StrictRedirectUri,
         Attribute::OAuth2DeviceFlowEnable,
+        Attribute::OAuth2IdTokenAlgorithm,
         Attribute::KeyInternalData,
     ],
     modify_removed_attrs: vec![
         Attribute::Description,
         Attribute::DisplayName,
+        Attribute::Image,
         Attribute::Name,
+        Attribute::Tag,
         Attribute::OAuth2Session,
         Attribute::OAuth2RsOrigin,
         Attribute::OAuth2RsOriginLanding,
@@ -610,16 +615,19 @@ pub static IDM_ACP_OAUTH2_MANAGE: LazyLock<BuiltinAcp> = LazyLock::new(|| Builti
         Attribute::OAuth2RefreshTokenExpiry,
         Attribute::OAuth2AllowLocalhostRedirect,
         Attribute::OAuth2RsClaimMap,
-        Attribute::Image,
+        Attribute::OAuth2RFC9068Tokens,
         Attribute::OAuth2StrictRedirectUri,
         Attribute::OAuth2DeviceFlowEnable,
+        Attribute::OAuth2IdTokenAlgorithm,
         Attribute::KeyActionRevoke,
         Attribute::KeyActionRotate,
     ],
     modify_present_attrs: vec![
         Attribute::Description,
         Attribute::DisplayName,
+        Attribute::Image,
         Attribute::Name,
+        Attribute::Tag,
         Attribute::OAuth2RsOrigin,
         Attribute::OAuth2RsOriginLanding,
         Attribute::OAuth2RsSupScopeMap,
@@ -630,18 +638,20 @@ pub static IDM_ACP_OAUTH2_MANAGE: LazyLock<BuiltinAcp> = LazyLock::new(|| Builti
         Attribute::OAuth2RefreshTokenExpiry,
         Attribute::OAuth2AllowLocalhostRedirect,
         Attribute::OAuth2RsClaimMap,
-        Attribute::Image,
+        Attribute::OAuth2RFC9068Tokens,
         Attribute::OAuth2StrictRedirectUri,
         Attribute::OAuth2DeviceFlowEnable,
+        Attribute::OAuth2IdTokenAlgorithm,
         Attribute::KeyActionRevoke,
         Attribute::KeyActionRotate,
     ],
     create_attrs: vec![
         Attribute::Class,
         Attribute::Description,
-        Attribute::Name,
         Attribute::DisplayName,
-        Attribute::OAuth2RsName,
+        Attribute::Image,
+        Attribute::Name,
+        Attribute::Tag,
         Attribute::OAuth2RsOrigin,
         Attribute::OAuth2RsOriginLanding,
         Attribute::OAuth2RsSupScopeMap,
@@ -652,9 +662,10 @@ pub static IDM_ACP_OAUTH2_MANAGE: LazyLock<BuiltinAcp> = LazyLock::new(|| Builti
         Attribute::OAuth2RefreshTokenExpiry,
         Attribute::OAuth2AllowLocalhostRedirect,
         Attribute::OAuth2RsClaimMap,
-        Attribute::Image,
+        Attribute::OAuth2RFC9068Tokens,
         Attribute::OAuth2StrictRedirectUri,
         Attribute::OAuth2DeviceFlowEnable,
+        Attribute::OAuth2IdTokenAlgorithm,
     ],
     create_classes: vec![
         EntryClass::Object,
@@ -970,6 +981,7 @@ pub static IDM_ACP_SELF_READ_DL8: LazyLock<BuiltinAcp> = LazyLock::new(|| Builti
         Attribute::UnixPassword,
         Attribute::LastModifiedCid,
         Attribute::PasswordChangedTime,
+        Attribute::OAuth2Session,
     ],
     ..Default::default()
 });
@@ -1027,11 +1039,35 @@ pub static IDM_ACP_SELF_NAME_WRITE_DL7: LazyLock<BuiltinAcp> = LazyLock::new(|| 
         ])),
         modify_removed_attrs: vec![
             Attribute::Name,
+        ],
+        modify_present_attrs: vec![
+            Attribute::Name,
+        ],
+        ..Default::default()
+}
+});
+
+pub static IDM_ACP_SELF_DISPLAY_NAME_WRITE: LazyLock<BuiltinAcp> = LazyLock::new(|| {
+    BuiltinAcp{
+        name: "idm_acp_self_display_name_write",
+        uuid: UUID_IDM_ACP_SELF_DISPLAY_NAME_WRITE,
+        classes: vec![
+            EntryClass::Object,
+            EntryClass::AccessControlProfile,
+            EntryClass::AccessControlModify,
+            ],
+        description: "Builtin IDM Control for self write of name - required for people to update their own identities in line with best practices.",
+        receiver: BuiltinAcpReceiver::Group ( vec![UUID_IDM_PEOPLE_SELF_DISPLAY_NAME_WRITE] ),
+        target: BuiltinAcpTarget::Filter(ProtoFilter::And(vec![
+            ProtoFilter::SelfUuid,
+            match_class_filter!(EntryClass::Person).clone(),
+            FILTER_ANDNOT_TOMBSTONE_OR_RECYCLED.clone(),
+        ])),
+        modify_removed_attrs: vec![
             Attribute::DisplayName,
             Attribute::LegalName,
         ],
         modify_present_attrs: vec![
-            Attribute::Name,
             Attribute::DisplayName,
             Attribute::LegalName,
         ],
@@ -1430,7 +1466,11 @@ pub static IDM_ACP_PEOPLE_MANAGE_V1: LazyLock<BuiltinAcp> = LazyLock::new(|| Bui
         match_class_filter!(EntryClass::Account),
         FILTER_ANDNOT_HP_OR_RECYCLED_OR_TOMBSTONE.clone(),
     ])),
-    modify_removed_attrs: vec![Attribute::AccountExpire, Attribute::AccountValidFrom],
+    modify_removed_attrs: vec![
+        Attribute::AccountExpire,
+        Attribute::AccountValidFrom,
+        Attribute::OAuth2Session,
+    ],
     modify_present_attrs: vec![Attribute::AccountExpire, Attribute::AccountValidFrom],
     ..Default::default()
 });
@@ -1466,6 +1506,7 @@ pub static IDM_ACP_PEOPLE_READ_V1: LazyLock<BuiltinAcp> = LazyLock::new(|| Built
         Attribute::Uuid,
         Attribute::AccountExpire,
         Attribute::AccountValidFrom,
+        Attribute::OAuth2Session,
     ],
     ..Default::default()
 });
@@ -2014,6 +2055,7 @@ pub static IDM_ACP_MESSAGE_MANAGE: LazyLock<BuiltinAcp> = LazyLock::new(|| Built
         Attribute::SendAfter,
         Attribute::DeleteAfter,
         Attribute::MailDestination,
+        Attribute::Uuid,
     ],
     create_classes: vec![EntryClass::Object, EntryClass::OutboundMessage],
     ..Default::default()

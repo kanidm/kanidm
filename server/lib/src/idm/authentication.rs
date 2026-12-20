@@ -2,7 +2,7 @@ use crate::{
     prelude::{OperationError, Url},
     server::identity::Source,
 };
-use compact_jwt::JwsCompact;
+use compact_jwt::{JweCompact, JwsCompact};
 use crypto_glue::{s256::Sha256Output, x509::Certificate};
 use kanidm_proto::{
     internal::UserAuthToken,
@@ -15,6 +15,7 @@ use kanidm_proto::{
         AuthStep as ProtoAuthStep,
     },
 };
+use kanidmd_lib_bindings::session::AuthenticatedSessionMetadata;
 use std::fmt;
 use webauthn_rs::prelude::PublicKeyCredential;
 
@@ -174,10 +175,13 @@ pub enum ReauthRequest {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) enum PreValidatedTokenStatus {
+pub(crate) enum PreValidationStatus {
     #[default]
     None,
-    Valid(Box<UserAuthToken>),
+    Valid {
+        uat: Box<UserAuthToken>,
+        session_info: Box<AuthenticatedSessionMetadata>,
+    },
     NotAuthenticated,
     SessionExpired,
 }
@@ -186,41 +190,50 @@ pub(crate) enum PreValidatedTokenStatus {
 pub struct ClientAuthInfo {
     pub(crate) source: Source,
     pub(crate) client_cert: Option<ClientCertInfo>,
-    pub(crate) bearer_token: Option<JwsCompact>,
+    pub(crate) bearer_token_jws: Option<JwsCompact>,
+    pub(crate) bearer_token_jwe: Option<JweCompact>,
     pub(crate) basic_authz: Option<String>,
-    pub(crate) pre_validated_token: PreValidatedTokenStatus,
+    pub(crate) pre_validated_token: PreValidationStatus,
 }
 
 impl ClientAuthInfo {
     pub fn new(
         source: Source,
         client_cert: Option<ClientCertInfo>,
-        bearer_token: Option<JwsCompact>,
+        bearer_token_jws: Option<JwsCompact>,
+        bearer_token_jwe: Option<JweCompact>,
         basic_authz: Option<String>,
     ) -> Self {
         Self {
             source,
             client_cert,
-            bearer_token,
+            bearer_token_jws,
+            bearer_token_jwe,
             basic_authz,
             pre_validated_token: Default::default(),
         }
     }
 
-    pub fn bearer_token(&self) -> Option<&JwsCompact> {
-        self.bearer_token.as_ref()
+    pub fn bearer_token_jws(&self) -> Option<&JwsCompact> {
+        self.bearer_token_jws.as_ref()
     }
 
-    pub fn pre_validated_uat(&self) -> Result<&UserAuthToken, OperationError> {
+    pub fn bearer_token_jwe(&self) -> Option<&JweCompact> {
+        self.bearer_token_jwe.as_ref()
+    }
+
+    pub fn pre_validated_session_metadata(
+        &self,
+    ) -> Result<&AuthenticatedSessionMetadata, OperationError> {
         match &self.pre_validated_token {
-            PreValidatedTokenStatus::Valid(uat) => Ok(uat),
-            PreValidatedTokenStatus::None => Err(OperationError::AU0008ClientAuthInfoPrevalidation),
-            PreValidatedTokenStatus::NotAuthenticated => Err(OperationError::NotAuthenticated),
-            PreValidatedTokenStatus::SessionExpired => Err(OperationError::SessionExpired),
+            PreValidationStatus::Valid { session_info, .. } => Ok(session_info),
+            PreValidationStatus::None => Err(OperationError::AU0009ClientAuthInfoPrevalidation),
+            PreValidationStatus::NotAuthenticated => Err(OperationError::NotAuthenticated),
+            PreValidationStatus::SessionExpired => Err(OperationError::SessionExpired),
         }
     }
 
-    pub(crate) fn set_pre_validated_uat(&mut self, status: PreValidatedTokenStatus) {
+    pub(crate) fn set_pre_validated_uat(&mut self, status: PreValidationStatus) {
         self.pre_validated_token = status
     }
 }
@@ -237,7 +250,8 @@ impl ClientAuthInfo {
         ClientAuthInfo {
             source: Source::Internal,
             client_cert: None,
-            bearer_token: None,
+            bearer_token_jws: None,
+            bearer_token_jwe: None,
             basic_authz: None,
             pre_validated_token: Default::default(),
         }
@@ -250,7 +264,8 @@ impl From<Source> for ClientAuthInfo {
         ClientAuthInfo {
             source: value,
             client_cert: None,
-            bearer_token: None,
+            bearer_token_jws: None,
+            bearer_token_jwe: None,
             basic_authz: None,
             pre_validated_token: Default::default(),
         }
@@ -263,7 +278,22 @@ impl From<JwsCompact> for ClientAuthInfo {
         ClientAuthInfo {
             source: Source::Internal,
             client_cert: None,
-            bearer_token: Some(value),
+            bearer_token_jws: Some(value),
+            bearer_token_jwe: None,
+            basic_authz: None,
+            pre_validated_token: Default::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<JweCompact> for ClientAuthInfo {
+    fn from(value: JweCompact) -> ClientAuthInfo {
+        ClientAuthInfo {
+            source: Source::Internal,
+            client_cert: None,
+            bearer_token_jws: None,
+            bearer_token_jwe: Some(value),
             basic_authz: None,
             pre_validated_token: Default::default(),
         }
@@ -276,7 +306,8 @@ impl From<ClientCertInfo> for ClientAuthInfo {
         ClientAuthInfo {
             source: Source::Internal,
             client_cert: Some(value),
-            bearer_token: None,
+            bearer_token_jws: None,
+            bearer_token_jwe: None,
             basic_authz: None,
             pre_validated_token: Default::default(),
         }
@@ -289,7 +320,8 @@ impl From<&str> for ClientAuthInfo {
         ClientAuthInfo {
             source: Source::Internal,
             client_cert: None,
-            bearer_token: None,
+            bearer_token_jws: None,
+            bearer_token_jwe: None,
             basic_authz: Some(value.to_string()),
             pre_validated_token: Default::default(),
         }
@@ -305,7 +337,8 @@ impl ClientAuthInfo {
         ClientAuthInfo {
             source: Source::Internal,
             client_cert: None,
-            bearer_token: None,
+            bearer_token_jws: None,
+            bearer_token_jwe: None,
             basic_authz: Some(value),
             pre_validated_token: Default::default(),
         }

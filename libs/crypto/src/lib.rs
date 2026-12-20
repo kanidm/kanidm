@@ -489,7 +489,7 @@ impl TryFrom<DbPasswordV1> for Password {
                 material: Kdf::CRYPT_SHA256 { h },
             }),
             DbPasswordV1::CRYPT_SHA512 { h } => Ok(Password {
-                material: Kdf::CRYPT_SHA256 { h },
+                material: Kdf::CRYPT_SHA512 { h },
             }),
         }
     }
@@ -683,17 +683,10 @@ fn parse_argon(hash_value: &str) -> Result<Password, PasswordError> {
                 PasswordError::ParsingFailed
             })?;
 
-            let salt = salt
-                .and_then(|s| {
-                    let mut salt_arr = [0u8; 64];
-                    s.decode_b64(&mut salt_arr)
-                        .ok()
-                        .map(|salt_bytes| salt_bytes.to_owned())
-                })
-                .ok_or_else(|| {
-                    error!("Failed to access salt");
-                    PasswordError::ParsingFailed
-                })?;
+            let salt = salt.map(|s| s.to_vec()).ok_or_else(|| {
+                error!("Failed to access salt");
+                PasswordError::ParsingFailed
+            })?;
 
             let key = hash.map(|h| h.as_bytes().into()).ok_or_else(|| {
                 error!("Failed to access key");
@@ -1438,12 +1431,6 @@ mod tests {
         assert!(r.verify(password).unwrap_or(false));
     }
 
-    /*
-     * wbrown - 20221104 - I tried to programmatically enable the legacy provider, but
-     * it consistently "did nothing at all", meaning we have to rely on users to enable
-     * this for this test.
-     */
-
     #[test]
     fn test_password_from_ipa_nt_hash() {
         sketching::test_init();
@@ -1558,5 +1545,17 @@ mod tests {
         assert!(c.verify_ctx("password", Some((ctx, &key))).unwrap());
         assert!(!c.verify_ctx("password1", Some((ctx, &key))).unwrap());
         assert!(!c.verify_ctx("Password1", Some((ctx, &key))).unwrap());
+    }
+
+    #[test]
+    fn test_db_password_crypt_sha512_try_from() {
+        let hash = "{crypt}$6$aXn8azL8DXUyuMvj$9aJJC/KEUwygIpf2MTqjQa.f0MEXNg2cGFc62Fet8XpuDVDedM05CweAlxW6GWxnmHqp14CRf6zU7OQoE/bCu0".to_string();
+        let dbpass = DbPasswordV1::CRYPT_SHA512 { h: hash.clone() };
+        let pass = Password::try_from(dbpass).expect("failed to parse");
+
+        match pass.material {
+            Kdf::CRYPT_SHA512 { h } => assert_eq!(h, hash),
+            _ => assert!(false),
+        }
     }
 }

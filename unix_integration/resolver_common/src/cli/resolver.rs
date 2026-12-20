@@ -1,6 +1,6 @@
 use crate::{
     check::check_nsswitch_has_module,
-    db::{Cache, Db},
+    db::{Cache, CacheWriteTxn, Db},
     idprovider::{interface::IdProvider, kanidm::KanidmProvider, system::SystemProvider},
     resolver::{AuthSession, Resolver},
     SparkleFlavour,
@@ -14,6 +14,7 @@ use kanidm_hsm_crypto::{
 };
 use kanidm_lib_file_permissions::diagnose_path;
 use kanidm_proto::{constants::DEFAULT_CLIENT_CONFIG_PATH, internal::OperationError};
+use kanidm_utils::{read_secrets_file, write_secrets_file};
 use kanidm_utils_users::{get_current_gid, get_current_uid, get_effective_gid, get_effective_uid};
 use libc::umask;
 use lru::LruCache;
@@ -42,9 +43,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use time::OffsetDateTime;
-use tokio::io::AsyncReadExt; // for read_to_end()
 use tokio::{
-    fs::File,
     net::{UnixListener, UnixStream},
     sync::{
         broadcast,
@@ -450,36 +449,6 @@ async fn handle_client(
     }
 }
 
-async fn read_hsm_pin(hsm_pin_path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-    if !PathBuf::from_str(hsm_pin_path)?.exists() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("HSM PIN file '{hsm_pin_path}' not found"),
-        )
-        .into());
-    }
-
-    let mut file = File::open(hsm_pin_path).await?;
-    let mut contents = vec![];
-    file.read_to_end(&mut contents).await?;
-    Ok(contents)
-}
-
-async fn write_hsm_pin(hsm_pin_path: &str) -> Result<(), Box<dyn Error>> {
-    if !PathBuf::from_str(hsm_pin_path)?.exists() {
-        let new_pin = AuthValue::generate().map_err(|hsm_err| {
-            error!(?hsm_err, "Unable to generate new pin");
-            std::io::Error::other("Unable to generate new pin")
-        })?;
-
-        std::fs::write(hsm_pin_path, new_pin)?;
-
-        info!("Generated new HSM pin");
-    }
-
-    Ok(())
-}
-
 #[cfg(feature = "tpm")]
 fn open_tpm(tcti_name: &str) -> Option<BoxedDynTpm> {
     use kanidm_hsm_crypto::provider::TssTpm;
@@ -523,6 +492,87 @@ fn open_tpm_if_possible(tcti_name: &str) -> BoxedDynTpm {
 fn open_tpm_if_possible(_tcti_name: &str) -> BoxedDynTpm {
     debug!("opened soft tpm");
     BoxedDynTpm::new(SoftTpm::default())
+}
+
+async fn setup_db(db_path: &str) -> Result<Db, ()> {
+    // Check the db path will be okay.
+    let db_path = PathBuf::from(db_path);
+    // We only need to check the parent folder path permissions as the db itself may not exist yet.
+    if let Some(db_parent_path) = db_path.parent() {
+        if !db_parent_path.exists() {
+            error!(
+                "Refusing to run, DB folder {} does not exist",
+                db_parent_path
+                    .to_str()
+                    .unwrap_or("<db_parent_path invalid>")
+            );
+            let diag = diagnose_path(db_path.as_ref());
+            info!(%diag);
+            return Err(());
+        }
+
+        let db_par_path_buf = db_parent_path.to_path_buf();
+
+        let i_meta = metadata(&db_par_path_buf).map_err(|err| {
+            error!(
+                ?err,
+                "Unable to read metadata for {}",
+                db_par_path_buf.display()
+            );
+        })?;
+
+        if !i_meta.is_dir() {
+            error!(
+                "Refusing to run - DB folder {} may not be a directory",
+                db_par_path_buf.display()
+            );
+            return Err(());
+        }
+
+        if kanidm_lib_file_permissions::readonly(&i_meta) {
+            warn!("WARNING: DB folder permissions on {} indicate it may not be RW. This could cause the server start up to fail!", db_par_path_buf.display());
+        }
+
+        if i_meta.mode() & 0o007 != 0 {
+            warn!("WARNING: DB folder {} has 'everyone' permission bits in the mode. This could be a security risk ...", db_par_path_buf.display());
+        }
+    }
+
+    // check to see if the db's already there
+    if db_path.exists() {
+        if !db_path.is_file() {
+            error!(
+                "Refusing to run - DB path {} already exists and is not a file.",
+                db_path.to_str().unwrap_or("<db_path invalid>")
+            );
+            let diag = diagnose_path(db_path.as_ref());
+            info!(%diag);
+            return Err(());
+        };
+
+        let _d_meta = metadata(&db_path).map_err(|err| {
+            error!(?err, "Unable to read metadata for {}", db_path.display());
+            let diag = diagnose_path(db_path.as_ref());
+            info!(%diag);
+        })?;
+    };
+
+    let db = match Db::new(db_path) {
+        Ok(db) => db,
+        Err(_err) => {
+            error!("Failed to create database");
+            return Err(());
+        }
+    };
+
+    // perform any db migrations.
+    let mut dbtxn = db.write().await;
+    if dbtxn.migrate().and_then(|_| dbtxn.commit()).is_err() {
+        error!("Failed to migrate database");
+        return Err(());
+    }
+
+    Ok(db)
 }
 
 async fn main_inner<F: SparkleFlavour>(clap_args: clap::ArgMatches, flavour: F) -> ExitCode {
@@ -666,118 +716,38 @@ async fn main_inner<F: SparkleFlavour>(clap_args: clap::ArgMatches, flavour: F) 
     rm_if_exist(&cfg.task_sock_path);
 
     // Check the db path will be okay.
-    if !cfg.cache_db_path.is_empty() {
-        let cache_db_path = PathBuf::from(cfg.cache_db_path.as_str());
-        // We only need to check the parent folder path permissions as the db itself may not exist yet.
-        if let Some(db_parent_path) = cache_db_path.parent() {
-            if !db_parent_path.exists() {
-                error!(
-                    "Refusing to run, DB folder {} does not exist",
-                    db_parent_path
-                        .to_str()
-                        .unwrap_or("<db_parent_path invalid>")
-                );
-                let diag = diagnose_path(cache_db_path.as_ref());
-                info!(%diag);
-                return ExitCode::FAILURE;
-            }
-
-            let db_par_path_buf = db_parent_path.to_path_buf();
-
-            let i_meta = match metadata(&db_par_path_buf) {
-                Ok(v) => v,
-                Err(e) => {
-                    error!(
-                        "Unable to read metadata for {} - {:?}",
-                        db_par_path_buf
-                            .to_str()
-                            .unwrap_or("<db_par_path_buf invalid>"),
-                        e
-                    );
-                    return ExitCode::FAILURE;
-                }
-            };
-
-            if !i_meta.is_dir() {
-                error!(
-                    "Refusing to run - DB folder {} may not be a directory",
-                    db_par_path_buf
-                        .to_str()
-                        .unwrap_or("<db_par_path_buf invalid>")
-                );
-                return ExitCode::FAILURE;
-            }
-            if kanidm_lib_file_permissions::readonly(&i_meta) {
-                warn!("WARNING: DB folder permissions on {} indicate it may not be RW. This could cause the server start up to fail!", db_par_path_buf.to_str()
-                        .unwrap_or("<db_par_path_buf invalid>")
-                        );
-            }
-
-            if i_meta.mode() & 0o007 != 0 {
-                warn!("WARNING: DB folder {} has 'everyone' permission bits in the mode. This could be a security risk ...", db_par_path_buf.to_str()
-                        .unwrap_or("<db_par_path_buf invalid>")
-                        );
-            }
-        }
-
-        // check to see if the db's already there
-        if cache_db_path.exists() {
-            if !cache_db_path.is_file() {
-                error!(
-                    "Refusing to run - DB path {} already exists and is not a file.",
-                    cache_db_path.to_str().unwrap_or("<cache_db_path invalid>")
-                );
-                let diag = diagnose_path(cache_db_path.as_ref());
-                info!(%diag);
-                return ExitCode::FAILURE;
-            };
-
-            match metadata(&cache_db_path) {
-                Ok(v) => v,
-                Err(e) => {
-                    error!(
-                        "Unable to read metadata for {} - {:?}",
-                        cache_db_path.to_str().unwrap_or("<cache_db_path invalid>"),
-                        e
-                    );
-                    let diag = diagnose_path(cache_db_path.as_ref());
-                    info!(%diag);
-                    return ExitCode::FAILURE;
-                }
-            };
-            // TODO: permissions dance to enumerate the user's ability to write to the file? ref #456 - r2d2 will happily keep trying to do things without bailing.
-        };
-    }
-
-    let db = match Db::new(cfg.cache_db_path.as_str()) {
+    let db = match setup_db(cfg.cache_db_path.as_str()).await {
         Ok(db) => db,
-        Err(_e) => {
+        Err(()) => {
             error!("Failed to create database");
             return ExitCode::FAILURE;
         }
     };
 
-    // perform any db migrations.
-    let mut dbtxn = db.write().await;
-    if dbtxn.migrate().and_then(|_| dbtxn.commit()).is_err() {
-        error!("Failed to migrate database");
-        return ExitCode::FAILURE;
+    // Check for and create the hsm pin if required.
+    if !cfg.hsm_pin_path.exists() {
+        let new_pin = match AuthValue::generate() {
+            Ok(np) => np,
+            Err(hsm_err) => {
+                error!(?hsm_err, "Unable to generate new pin");
+                return ExitCode::FAILURE;
+            }
+        };
+
+        if let Err(err) = write_secrets_file(&cfg.hsm_pin_path, &new_pin, "unixd TPM pin") {
+            let diag = diagnose_path(cfg.hsm_pin_path.as_ref());
+            info!(%diag);
+            error!(
+                ?err,
+                "Failed to create HSM PIN into {}",
+                cfg.hsm_pin_path.display()
+            );
+            return ExitCode::FAILURE;
+        };
     }
 
-    // Check for and create the hsm pin if required.
-    if let Err(err) = write_hsm_pin(cfg.hsm_pin_path.as_str()).await {
-        let diag = diagnose_path(cfg.hsm_pin_path.as_ref());
-        info!(%diag);
-        error!(
-            ?err,
-            "Failed to create HSM PIN into {}",
-            cfg.hsm_pin_path.as_str()
-        );
-        return ExitCode::FAILURE;
-    };
-
     // read the hsm pin
-    let hsm_pin = match read_hsm_pin(cfg.hsm_pin_path.as_str()).await {
+    let hsm_pin = match read_secrets_file(&cfg.hsm_pin_path) {
         Ok(hp) => hp,
         Err(err) => {
             let diag = diagnose_path(cfg.hsm_pin_path.as_ref());
@@ -785,13 +755,13 @@ async fn main_inner<F: SparkleFlavour>(clap_args: clap::ArgMatches, flavour: F) 
             error!(
                 ?err,
                 "Failed to read HSM PIN from {}",
-                cfg.hsm_pin_path.as_str()
+                cfg.hsm_pin_path.display()
             );
             return ExitCode::FAILURE;
         }
     };
 
-    let auth_value = match AuthValue::try_from(hsm_pin.as_slice()) {
+    let auth_value = match AuthValue::try_from(hsm_pin.as_bytes()) {
         Ok(av) => av,
         Err(err) => {
             error!(?err, "invalid hsm pin");

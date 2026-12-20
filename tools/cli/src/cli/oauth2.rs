@@ -310,26 +310,15 @@ impl Oauth2Opt {
                     Err(e) => handle_client_error(e, opt.output_mode),
                 }
             }
-            Oauth2Opt::EnableLegacyCrypto(nopt) => {
+
+            Oauth2Opt::SetAsymmetricAlgorithm { name, alg } => {
                 let client = opt.to_client(OpType::Write).await;
-                match client
-                    .idm_oauth2_rs_enable_legacy_crypto(nopt.name.as_str())
-                    .await
-                {
+                match client.oauth2_set_asymmetric_alg(name.as_str(), *alg).await {
                     Ok(_) => opt.output_mode.print_message("Success"),
                     Err(e) => handle_client_error(e, opt.output_mode),
                 }
             }
-            Oauth2Opt::DisableLegacyCrypto(nopt) => {
-                let client = opt.to_client(OpType::Write).await;
-                match client
-                    .idm_oauth2_rs_disable_legacy_crypto(nopt.name.as_str())
-                    .await
-                {
-                    Ok(_) => opt.output_mode.print_message("Success"),
-                    Err(e) => handle_client_error(e, opt.output_mode),
-                }
-            }
+
             Oauth2Opt::PreferShortUsername(nopt) => {
                 let client = opt.to_client(OpType::Write).await;
                 match client
@@ -425,6 +414,17 @@ impl Oauth2Opt {
                 }
             }
 
+            Oauth2Opt::SetTags { name, tags } => {
+                let client = opt.to_client(OpType::Write).await;
+                match client
+                    .idm_oauth2_rs_set_tags(name.as_str(), tags.clone())
+                    .await
+                {
+                    Ok(_) => opt.output_mode.print_message("Success"),
+                    Err(e) => handle_client_error(e, opt.output_mode),
+                }
+            }
+
             Oauth2Opt::EnablePublicLocalhost { name } => {
                 let client = opt.to_client(OpType::Write).await;
                 match client
@@ -501,6 +501,26 @@ impl Oauth2Opt {
                 let client = opt.to_client(OpType::Write).await;
                 match client
                     .idm_oauth2_rs_enable_consent_prompt(nopt.name.as_str())
+                    .await
+                {
+                    Ok(_) => opt.output_mode.print_message("Success"),
+                    Err(e) => handle_client_error(e, opt.output_mode),
+                }
+            }
+            Oauth2Opt::EnableRfc9068(nopt) => {
+                let client = opt.to_client(OpType::Write).await;
+                match client
+                    .idm_oauth2_rs_enable_rfc9068(nopt.name.as_str())
+                    .await
+                {
+                    Ok(_) => opt.output_mode.print_message("Success"),
+                    Err(e) => handle_client_error(e, opt.output_mode),
+                }
+            }
+            Oauth2Opt::DisableRfc9068(nopt) => {
+                let client = opt.to_client(OpType::Write).await;
+                match client
+                    .idm_oauth2_rs_disable_rfc9068(nopt.name.as_str())
                     .await
                 {
                     Ok(_) => opt.output_mode.print_message("Success"),

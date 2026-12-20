@@ -291,6 +291,8 @@ pub enum SyntaxType {
     ReferenceUuidN = 49,
     Utf8StringInameN = 50,
     UrlN = 51,
+
+    AsymmetricAlg = 52,
 }
 
 impl TryFrom<&str> for SyntaxType {
@@ -353,6 +355,8 @@ impl TryFrom<&str> for SyntaxType {
             "UTF8STRING_INAME_MULTI" => Ok(SyntaxType::Utf8StringInameN),
             "URL_MULTI" => Ok(SyntaxType::UrlN),
 
+            "ASYMMETRIC_ALG" => Ok(SyntaxType::AsymmetricAlg),
+
             _ => Err(()),
         }
     }
@@ -414,6 +418,8 @@ impl fmt::Display for SyntaxType {
             SyntaxType::ReferenceUuidN => "REFERENCE_UUID_MULTI",
             SyntaxType::Utf8StringInameN => "UTF8STRING_INAME_MULTI",
             SyntaxType::UrlN => "URL_MULTI",
+
+            SyntaxType::AsymmetricAlg => "ASYMMETRIC_ALG",
         })
     }
 }
@@ -471,28 +477,29 @@ impl SyntaxType {
             SyntaxType::OauthClaimMap => &[IndexType::Equality],
             SyntaxType::ApplicationPassword => &[IndexType::Equality],
             SyntaxType::Sha256 => &[IndexType::Equality],
-            SyntaxType::SecretUtf8String => &[],
-            SyntaxType::UrlN => &[],
-            SyntaxType::Url => &[],
-            SyntaxType::OauthScope => &[],
-            SyntaxType::PrivateBinary => &[],
-            SyntaxType::JwsKeyEs256 => &[],
-            SyntaxType::JwsKeyRs256 => &[],
-            SyntaxType::UiHint => &[],
-            SyntaxType::TotpSecret => &[],
-            SyntaxType::AuditLogString => &[],
-            SyntaxType::EcKeyPrivate => &[],
-            SyntaxType::Image => &[],
-            SyntaxType::CredentialType => &[],
-            SyntaxType::WebauthnAttestationCaList => &[],
-            SyntaxType::KeyInternal => &[],
-            SyntaxType::HexString => &[],
-            SyntaxType::Certificate => &[],
-            SyntaxType::SyntaxId => &[],
-            SyntaxType::IndexId => &[],
-            SyntaxType::JsonFilter => &[],
-            SyntaxType::Json => &[],
-            SyntaxType::Message => &[],
+            SyntaxType::SecretUtf8String
+            | SyntaxType::UrlN
+            | SyntaxType::Url
+            | SyntaxType::OauthScope
+            | SyntaxType::PrivateBinary
+            | SyntaxType::JwsKeyEs256
+            | SyntaxType::JwsKeyRs256
+            | SyntaxType::UiHint
+            | SyntaxType::TotpSecret
+            | SyntaxType::AuditLogString
+            | SyntaxType::EcKeyPrivate
+            | SyntaxType::Image
+            | SyntaxType::CredentialType
+            | SyntaxType::WebauthnAttestationCaList
+            | SyntaxType::KeyInternal
+            | SyntaxType::HexString
+            | SyntaxType::Certificate
+            | SyntaxType::SyntaxId
+            | SyntaxType::IndexId
+            | SyntaxType::JsonFilter
+            | SyntaxType::Json
+            | SyntaxType::Message
+            | SyntaxType::AsymmetricAlg => &[],
         }
     }
 }
@@ -629,6 +636,16 @@ pub enum PartialValue {
     Uint64(u64),
 }
 
+impl<T> From<&T> for PartialValue
+where
+    T: Copy,
+    PartialValue: From<T>,
+{
+    fn from(t: &T) -> Self {
+        PartialValue::from(*t)
+    }
+}
+
 impl From<SyntaxType> for PartialValue {
     fn from(s: SyntaxType) -> Self {
         PartialValue::Syntax(s)
@@ -644,12 +661,6 @@ impl From<IndexType> for PartialValue {
 impl From<bool> for PartialValue {
     fn from(b: bool) -> Self {
         PartialValue::Bool(b)
-    }
-}
-
-impl From<&bool> for PartialValue {
-    fn from(b: &bool) -> Self {
-        PartialValue::Bool(*b)
     }
 }
 
@@ -674,6 +685,12 @@ impl From<OffsetDateTime> for PartialValue {
 impl From<Url> for PartialValue {
     fn from(i: Url) -> Self {
         PartialValue::Url(i)
+    }
+}
+
+impl From<Uuid> for PartialValue {
+    fn from(i: Uuid) -> Self {
+        PartialValue::Uuid(i)
     }
 }
 
@@ -1100,7 +1117,7 @@ impl TryInto<UatPurposeStatus> for SessionScope {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SessionState {
     // IMPORTANT - this order allows sorting by
     // lowest to highest, we always want to take
@@ -1139,6 +1156,29 @@ impl Ord for SessionState {
             (_, SessionState::ExpiresAt(_)) => Ordering::Less,
             // NeverExpires = least.
             (SessionState::NeverExpires, SessionState::NeverExpires) => Ordering::Equal,
+        }
+    }
+}
+
+impl SessionState {
+    pub fn expires(&self) -> Option<OffsetDateTime> {
+        match self {
+            Self::ExpiresAt(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn revoked(&self) -> Option<Cid> {
+        match self {
+            Self::RevokedAt(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn revoked_odt(&self) -> Option<OffsetDateTime> {
+        match self {
+            Self::RevokedAt(v) => Some(v.into()),
+            _ => None,
         }
     }
 }
@@ -1306,7 +1346,7 @@ impl From<OauthClaimMapJoin> for DbValueOauthClaimMapJoinV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Oauth2Session {
+pub struct OAuth2Session {
     pub parent: Option<Uuid>,
     pub state: SessionState,
     pub issued_at: OffsetDateTime,
@@ -1409,7 +1449,7 @@ pub enum Value {
 
     Session(Uuid, Session),
     ApiToken(Uuid, ApiToken),
-    Oauth2Session(Uuid, Oauth2Session),
+    OAuth2Session(Uuid, OAuth2Session),
 
     JwsKeyEs256(JwsEs256Signer),
     JwsKeyRs256(JwsRs256Signer),
@@ -2043,7 +2083,7 @@ impl Value {
             Value::Refer(u) | Value::ReferN(u) => Some(*u),
             Value::OauthScopeMap(u, _) => Some(*u),
             // We need to assert that our reference to our rs exists.
-            Value::Oauth2Session(_, m) => Some(m.rs_uuid),
+            Value::OAuth2Session(_, m) => Some(m.rs_uuid),
             _ => None,
         }
     }
@@ -2313,7 +2353,7 @@ impl Value {
             | Value::PrivateBinary(_)
             | Value::JwsKeyEs256(_)
             | Value::Session(_, _)
-            | Value::Oauth2Session(_, _)
+            | Value::OAuth2Session(_, _)
             | Value::JwsKeyRs256(_)
             | Value::UiHint(_)
             | Value::CredentialType(_)

@@ -153,6 +153,7 @@ pub enum OperationError {
     AU0006CredentialMayNotReauthenticate,
     AU0007UserAuthTokenInvalid,
     AU0008ClientAuthInfoPrevalidation,
+    AU0009ClientAuthInfoPrevalidation,
 
     // Kanidm Generic Errors
     KG001TaskTimeout,
@@ -240,6 +241,7 @@ pub enum OperationError {
     SC0032Uint64SyntaxInvalid,
     SC0033AssertionContainsDuplicateUuids,
     SC0034UuidSyntaxInvalid,
+    SC0035AsymmetricAlgSyntaxInvalid,
 
     // Migration
     MG0001InvalidReMigrationLevel,
@@ -476,7 +478,9 @@ impl OperationError {
             Self::AU0005DelayedProcessFailure => Some("Delaying processing failure, unable to proceed".into()),
             Self::AU0006CredentialMayNotReauthenticate => Some("Credential may not reauthenticate".into()),
             Self::AU0007UserAuthTokenInvalid => Some("User auth token was unable to be generated".into()),
-            Self::AU0008ClientAuthInfoPrevalidation => Some("Client Authentication Info prevalidation did not occur when expected".into()),
+            Self::AU0008ClientAuthInfoPrevalidation
+            | Self::AU0009ClientAuthInfoPrevalidation
+            => Some("Client Authentication Info prevalidation did not occur when expected".into()),
 
             Self::CU0001WebauthnAttestationNotTrusted => None,
             Self::CU0002WebauthnRegistrationError => None,
@@ -653,6 +657,7 @@ impl OperationError {
             Self::SC0032Uint64SyntaxInvalid => Some("A SCIM Uint64 contained invalid syntax".into()),
             Self::SC0033AssertionContainsDuplicateUuids => Some("SCIM assertion contains duplicate entry ids, unable to proceed.".into()),
             Self::SC0034UuidSyntaxInvalid => Some("A SCIM Uuid contained invalid syntax".into()),
+            Self::SC0035AsymmetricAlgSyntaxInvalid => Some("A SCIM Asymmetric Algorithm Identifier contained invalid syntax.".into()),
             Self::UI0001ChallengeSerialisation => Some("The WebAuthn challenge was unable to be serialised.".into()),
             Self::UI0002InvalidState => Some("The credential update process returned an invalid state transition.".into()),
             Self::UI0003InvalidOauth2Resume => Some("The server attempted to resume OAuth2, but no OAuth2 session is in progress.".into()),

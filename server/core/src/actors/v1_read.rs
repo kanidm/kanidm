@@ -1,15 +1,15 @@
-use compact_jwt::{JweCompact, Jwk, JwsCompact};
+use compact_jwt::{JweCompact, Jwk};
 use kanidm_proto::{
     backup::BackupCompression,
     internal::{
         ApiToken, AppLink, CURequest, CUSessionToken, CUStatus, CredentialStatus,
         IdentifyUserRequest, IdentifyUserResponse, ImageValue, OperationError, RadiusAuthToken,
-        SearchRequest, SearchResponse, UserAuthToken,
+        SearchRequest, SearchResponse,
     },
     oauth2::OidcWebfingerResponse,
     v1::{
-        AuthIssueSession, Entry as ProtoEntry, UatStatus, UnixGroupToken, UnixUserToken,
-        WhoamiResponse,
+        AuthIssueSession, Entry as ProtoEntry, OAuth2Session, UatStatus, UnixGroupToken,
+        UnixUserToken, WhoamiResponse,
     },
 };
 use kanidmd_lib::{
@@ -17,7 +17,7 @@ use kanidmd_lib::{
     event::{OnlineBackupEvent, SearchEvent, SearchResult, WhoamiResult},
     filter::{Filter, FilterInvalid},
     idm::{
-        account::ListUserAuthTokenEvent,
+        account::{ListUserAuthTokenEvent, ListUserOAuth2SessionsEvent},
         authentication::{AuthStep, ReauthRequest},
         credupdatesession::CredentialUpdateSessionToken,
         event::{
@@ -393,34 +393,6 @@ impl QueryServerReadV1 {
         let mut idms_prox_read = self.idms.proxy_read().await?;
         idms_prox_read
             .pre_validate_client_auth_info(client_auth_info, ct)
-            .map_err(|e| {
-                error!(?e, "Invalid identity");
-                e
-            })
-    }
-
-    #[instrument(
-        level = "info",
-        name = "whoami_uat",
-        skip_all,
-        fields(uuid = ?eventid)
-    )]
-    pub async fn handle_whoami_uat(
-        &self,
-        client_auth_info: &ClientAuthInfo,
-        eventid: Uuid,
-    ) -> Result<UserAuthToken, OperationError> {
-        let ct = duration_from_epoch_now();
-        let mut idms_prox_read = self.idms.proxy_read().await?;
-        // Make an event from the whoami request. This will process the event and
-        // generate a selfuuid search.
-        //
-        // This current handles the unauthenticated check, and will
-        // trigger the failure, but if we can manage to work out async
-        // then move this to core.rs, and don't allow Option<UAT> to get
-        // this far.
-        idms_prox_read
-            .validate_client_auth_info_to_uat(client_auth_info, ct)
             .map_err(|e| {
                 error!(?e, "Invalid identity");
                 e
@@ -1042,6 +1014,45 @@ impl QueryServerReadV1 {
         skip_all,
         fields(uuid = ?eventid)
     )]
+    pub async fn handle_user_oauth2_session_retrieval(
+        &self,
+        client_auth_info: ClientAuthInfo,
+        eventid: Uuid,
+        user_id: String,
+        include_inactive: bool,
+    ) -> Result<Vec<OAuth2Session>, OperationError> {
+        let ct = duration_from_epoch_now();
+        let mut idms_prox_read = self.idms.proxy_read().await?;
+        let ident = idms_prox_read
+            .validate_client_auth_info_to_ident(client_auth_info, ct)
+            .map_err(|e| {
+                error!("Invalid identity: {:?}", e);
+                e
+            })?;
+
+        let target = idms_prox_read.qs_read.name_to_uuid(&user_id).map_err(|e| {
+            error!("No user found with the provided ID: {:?}", e);
+            e
+        })?;
+
+        idms_prox_read
+            .account_list_user_oauth2_sessions(&ListUserOAuth2SessionsEvent {
+                ident: ident.clone(),
+                target,
+                active_only: !include_inactive,
+                ct,
+            })
+            .map_err(|e| {
+                error!("Failed to retrieve user oauth2 sessions {:?}", e);
+                e
+            })
+    }
+
+    #[instrument(
+        level = "info",
+        skip_all,
+        fields(uuid = ?eventid)
+    )]
     pub async fn handle_idmaccountunixauth(
         &self,
         client_auth_info: ClientAuthInfo,
@@ -1430,7 +1441,7 @@ impl QueryServerReadV1 {
     pub async fn handle_oauth2_openid_userinfo(
         &self,
         client_id: String,
-        token: &JwsCompact,
+        client_auth_info: &ClientAuthInfo,
         eventid: Uuid,
     ) -> Result<OidcToken, Oauth2Error> {
         let ct = duration_from_epoch_now();
@@ -1439,7 +1450,7 @@ impl QueryServerReadV1 {
             .proxy_read()
             .await
             .map_err(Oauth2Error::ServerError)?;
-        idms_prox_read.oauth2_openid_userinfo(&client_id, token, ct)
+        idms_prox_read.oauth2_openid_userinfo(&client_id, client_auth_info, ct)
     }
 
     #[instrument(

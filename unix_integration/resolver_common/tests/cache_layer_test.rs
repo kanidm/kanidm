@@ -11,7 +11,7 @@ use kanidmd_core::{
 };
 use kanidmd_testkit::{is_free_port, PORT_ALLOC};
 use sparkle_resolver_common::{
-    db::{Cache, Db},
+    db::{Cache, CacheWriteTxn, Db},
     idprovider::{interface::Id, kanidm::KanidmProvider, system::SystemProvider},
     resolver::Resolver,
 };
@@ -278,6 +278,7 @@ async fn test_fixture(rsclient: KanidmClient) {
 #[tokio::test]
 async fn test_cache_sshkey() {
     let (cachelayer, async_refresh_rx, _adminclient) = setup_test(fixture(test_fixture)).await;
+
     // Force offline. Show we have no keys.
     cachelayer.mark_offline().await;
 
@@ -305,6 +306,32 @@ async fn test_cache_sshkey() {
         .expect("Failed to get from cache.");
     assert_eq!(sk.len(), 1);
     assert!(async_refresh_rx.is_empty());
+
+    // -- Now assert a local account prevents ssh keys working
+
+    // Important! This is what sets up that testaccount1 now can't resolve
+    // as they are a local account.
+    cachelayer
+        .reload_system_identities(
+            vec![EtcUser {
+                name: "testaccount1".to_string(),
+                uid: 30000,
+                gid: 30000,
+                password: Default::default(),
+                gecos: Default::default(),
+                homedir: Default::default(),
+                shell: Default::default(),
+            }],
+            vec![],
+            vec![],
+        )
+        .await;
+
+    let sk = cachelayer
+        .get_sshkeys("testaccount1")
+        .await
+        .expect("Failed to get from cache.");
+    assert_eq!(sk.len(), 0);
 }
 
 #[tokio::test]
@@ -518,6 +545,9 @@ async fn test_cache_account_delete() {
 async fn test_cache_account_password() {
     #[allow(clippy::disallowed_methods)]
     let current_time = OffsetDateTime::now_utc();
+
+    let current_time_st = SystemTime::now();
+
     let (cachelayer, async_refresh_rx, adminclient) = setup_test(fixture(test_fixture)).await;
     cachelayer.mark_next_check_now(SystemTime::now()).await;
     // Test authentication failure.
@@ -563,6 +593,24 @@ async fn test_cache_account_password() {
         .await
         .expect("failed to authenticate");
     assert_eq!(a4, Some(true));
+
+    // Has to be online
+
+    assert!(cachelayer.invalidate().await.is_ok());
+
+    let ut = cachelayer
+        .get_nssaccount_name_time("testaccount1", current_time_st + Duration::from_secs(3600))
+        .await
+        .expect("Failed to get from cache");
+    assert!(ut.is_some());
+
+    // Because this is a "number" inside of the name field, this can trip up the cache
+    // as it thinks that this is the *name* of the account, not it's Gid.
+    let ut = cachelayer
+        .get_nssaccount_name_time("20000", current_time_st + Duration::from_secs(3600))
+        .await
+        .expect("Failed to get from cache");
+    assert!(ut.is_some());
 
     // Go offline.
     cachelayer.mark_offline().await;
