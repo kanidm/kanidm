@@ -158,7 +158,7 @@ getent group testgroup
 testgroup:x:2439676479:testunix
 ```
 
-> [!HINT]
+> [!NOTE]
 >
 > Remember to also create a UNIX password with something like
 > `kanidm person posix set-password --name idm_admin demo_user`. Otherwise there will be no credential for the account
