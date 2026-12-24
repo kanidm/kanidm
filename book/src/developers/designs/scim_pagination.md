@@ -6,7 +6,7 @@ that show results over multiple pages for large datasets (such as users)
 The default pagination in the [SCIM rfc](https://www.rfc-editor.org/rfc/rfc7644#section-3.4.2.4) has many limitations in
 how we arrange the items, indexes and other details. The important limitation of this is related to access controls.
 
-[SCIM cursor based pagination](https://datatracker.ietf.org/doc/draft-ietf-scim-cursor-pagination/) is an alternative,
+[SCIM cursor based pagination](https://www.rfc-editor.org/info/rfc9865/) is an alternative,
 but also has some issues that may prevent us being able to use it.
 
 To satisfy our requirements, we should implement virtual list views.
