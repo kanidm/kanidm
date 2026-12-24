@@ -7043,7 +7043,7 @@ mod tests {
         assert!(idms_prox_write.commit().is_ok());
     }
 
-    // https://datatracker.ietf.org/doc/html/draft-ietf-oauth-security-topics#section-4.8
+    // https://www.rfc-editor.org/rfc/rfc9700.html#section-4.8
     //
     // It was reported we were vulnerable to this attack, but that isn't the case. First
     // this attack relies on stripping the *code_challenge* from the internals of the returned

@@ -221,7 +221,7 @@ async fn oauth2_authorise(
                 .unwrap()
         }
         Ok(AuthoriseResponse::Permitted(success)) => {
-            // https://datatracker.ietf.org/doc/html/draft-ietf-oauth-security-topics#section-4.11
+            // https://www.rfc-editor.org/rfc/rfc9700.html#section-4.11
             // We could consider changing this to 303?
             #[allow(clippy::unwrap_used)]
             let body =
@@ -356,7 +356,7 @@ async fn oauth2_authorise_permit(
 
     match res {
         Ok(success) => {
-            // https://datatracker.ietf.org/doc/html/draft-ietf-oauth-security-topics#section-4.11
+            // https://www.rfc-editor.org/rfc/rfc9700.html#section-4.11
             // We could consider changing this to 303?
             let redirect_uri = success.build_redirect_uri();
 
