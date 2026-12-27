@@ -1,25 +1,66 @@
 # OAuth2 dynamic client registration
 
-**Component scope.** This downstream design accompanies a dormant generic backend and HTTP API cut for `1.13.0-dev`.
-Ordinary constructors cannot enable DCR: installation still requires an immutable synthetic fixture capability and the
-exact draft schema. No production domain level or migration installs it. The current code supports trusted interactive
-(no refresh) and DPoP background profiles, stateless registration, typed administrative actors, signed browser consent,
-replicated grants, an explicit authenticated relay and local restore containment. Browser consent and administration
-use `server/ui`. The **Connected apps** tab appears on an OAuth2 client when the installation exposes the DCR API.
+**Component scope.** In the downstream 1.14 release candidate, domain functional level 18 loads the compiled schema for
+dynamic client registration (DCR) and authenticated introspection. The migration makes the typed administration API
+available and creates no DCR policies, keys, grants or introspection credentials. Every existing and new OAuth2
+resource server starts with DCR off until an authorised administrator opts in for that resource server. The React client
+in `server/ui` exposes **Connected apps** when the installation reports that the DCR administration API is available.
+The server supports interactive access without refresh and optional DPoP background access with key-bound refresh,
+stateless registration, explicit browser consent, replicated grants, an authenticated relay and local restore containment.
 
-**Separate release work.** Production installation/migration, independent host and load-balancer recovery rehearsals,
-real native/mail client compatibility, resource/audience policy and maximum-observed last-use
-telemetry remain required follow-ups. Historical fixture evidence below is not production or client compatibility
-proof. Generic DCR requires no SCIM destination or mailbox. Mailbox selection, address ownership and reuse protection
-belong to the separate mail/provisioning program; registration cannot select an inbox or establish account ownership.
-The mailbox requirements retained later in this design are future program contracts, not capabilities of this cut.
+**Release work.** Independent-host and load-balancer recovery rehearsals, real native and mail client compatibility,
+resource-indicator and audience policy, and maximum-observed last-use telemetry remain open. The 1.13 fixture results
+below record historical evidence. Generic DCR requires no SCIM destination or mailbox. The receiving mail service controls
+address reuse. Mailbox selection and account linking belong to the separate mail integration. Registration cannot select an inbox or establish
+ownership. Mailbox requirements retained below describe that future integration.
 
 **Decision.** Dynamic client registration (DCR) is a generic Kanidm capability whose policy an administrator controls per
 OAuth2 resource server. Decisions apply to the downstream fork. The original design baseline was `616dea99`;
-the [availability design](oauth2_dynamic_availability.md) records the later dormant relay and recovery checkpoints.
+the [availability design](oauth2_dynamic_availability.md) records the relay, replication and recovery checkpoints.
 
 **Decision.** Authorising a dynamically registered client requires [explicit eligibility](#explicit-eligibility) on that
 resource server. Administrators may assign individual users, groups or both.
+
+## Deployment and opt-in
+
+1. Inventory every replica that can serve the domain, write entries, replicate them or receive OAuth relay requests.
+   Complete the supported [pre-upgrade checks](../../server_updates.md#general-update-notes), preserve a compatible
+   backup and record the build on each peer. Drain traffic and pending browser approvals, then stop or externally fence
+   every old peer from client traffic, replication and relay before starting the activation-capable build. Upgrade all
+   participating peers before reconnecting them. Keep offline old peers fenced until upgraded. This applies even to
+   pre-activation 1.14 builds that already report level 18. The numeric level alone cannot fence binaries with a
+   different level-18 schema. Mixed pre-activation and activation-capable level-18 operation is unsupported.
+2. Start the upgraded peers with traffic still drained. Normal startup upgrades a supported 1.13 database to level 18
+   and loads the compiled schema on a database already at level 18. A new domain also starts at level 18. No custom
+   schema manifest, DCR fixture, manual domain raise or per-peer activation flag is needed. Check `kanidmd domain show`
+   on each peer, verify replication and the [relay configuration](../../repl/deployment.md#explicit-public-oauth-relay-peers-downstream-development)
+   if used, and check `GET /v1/self/_administration` in an authenticated session on each server for
+   `dynamic_registration_available: true`. Resolve any [local restore hold](#local-restore-recovery), including one
+   from a first full-refresh join, before admitting dynamic traffic. With no policy, check that neither discovery
+   document advertises `registration_endpoint` and a direct registration request with valid metadata receives `404`.
+   Check that migration has left introspection behaviour unchanged. Verify a manual client against each issuer in scope.
+3. Choose one responding replica for the policy change. Review the resource server's scope maps and callback URLs, the
+   intended native application profile, and the minimum scope ceiling. Use **Connected apps**, the
+   [CLI](#cli-administration), or the [typed HTTP API](#administration-api) to enable the reviewed resource server.
+   Use its UUID where practical. An empty eligibility list permits anonymous registration but prevents everyone from
+   granting access. Add only the intended person or group UUIDs. Keep `interactive` unless the pilot requires
+   `background_dpop` and can exercise DPoP. Profiles are fixed for the generation.
+4. Wait for replication and check the same policy generation, profiles, scopes, eligibility and key availability on
+   each serving replica. Confirm the advertised endpoint and check that a permitted synthetic person can approve and
+   exchange a code, an excluded person cannot approve, and a manual client still works. Verify revocation or disable
+   against a synthetic grant. Reopen dynamic traffic only to ready peers within the approved deployment scope. When
+   fresh or restored replicas join, apply the same verification and local recovery steps before they serve DCR.
+
+An enable on two unconverged replicas can create conflicting generations. Registration is unavailable while multiple
+generations are visible. Review status, disable each reported generation, let the disables converge, then enable once
+and verify the resulting generation on all serving replicas. For an unconfirmed administration write, query the actual
+policy or grant inventory on the answering replica and check convergence before deciding whether to write again.
+
+For rollback, drain dynamic traffic and fence lagging peers. Disable every enabled DCR generation and reconcile that
+state on surviving peers. Disabling leaves stored records and does not make a level-18 database compatible with an
+older binary. Use the reviewed [backup and restore procedure](../../backup_and_restore.md) with a compatible backup
+when reverting across this storage boundary, and complete local recovery before reopening DCR traffic. An ordinary
+rollback of an application container is insufficient to reverse directory state.
 
 ## What registration means
 
@@ -48,7 +89,7 @@ event.
 ### Identity and token audiences
 
 **Decision.** Keep the parent issuer stable across registrations. Distinguish the OAuth2 client that requested access
-from the service that accepts an access token. The dormant dynamic path carries the exact requesting client ID
+from the service that accepts an access token. The dynamic path carries the exact requesting client ID
 separately from the resource server audience; manual clients retain their existing identity handling.
 
 | Context                                  | Required identity                                                                                                                                  |
@@ -66,7 +107,7 @@ generic client outside the mail integration has no mailbox requirement.
 
 ### Shared issuer callbacks
 
-In the experiment, enabling registration for a valid HTTPS issuer advertises
+Enabling registration for a valid HTTPS issuer advertises
 [RFC 9207](https://www.rfc-editor.org/rfc/rfc9207.html#section-2) in both discovery documents. Every client sharing that
 issuer receives the same `iss` value alongside the code or error, including silent responses. Before enabling, remove
 any `iss` parameter from the manual client's registered callback query. A conflicting callback cannot start
@@ -79,7 +120,7 @@ live registration and the same parent issuer. A parent rename requires a fresh a
 On the legacy bearer API, explicit rejection with an issuer returns HTTP 302. Manual-only rejection keeps the legacy
 HTTP 200 with a `Location` header. The browser transaction API continues to return a JSON redirect step.
 
-### Proposed registration and exchange
+### Registration and exchange
 
 1. A dedicated registration handler reads the enabled parent and its policy in a query transaction. Validate and bound
    the metadata before signing. Generate a fresh registration UUID even for identical requests.
@@ -95,10 +136,9 @@ HTTP 200 with a `Location` header. The browser transaction API continues to retu
    status, time window and current policy. For an existing grant, follow the [refresh rules](#two-lifetimes). Reject
    malformed dynamic IDs without falling back to a manual client. Never fetch a key from a client-supplied URL.
 4. At authorisation, bind the exact client ID by digest and the registration UUID to the approved resource, redirect
-   URI, PKCE challenge and user session. Carry that binding through consent and code exchange. Today's
-   `TokenExchangeCode` in `server/lib/src/idm/oauth2.rs` assumes the resource server key identifies the client. Several
-   clients sharing a parent invalidate that assumption.
-5. Persist a pending dynamic grant at approval. The draft `DbValueOauth2Session::V4` records the exact client ID digest,
+   URI, PKCE challenge and user session. Carry that binding through consent and code exchange independently of the
+   resource server key, since several clients can share a parent.
+5. Persist a pending dynamic grant at approval. `DbValueOauth2Session::V4` records the exact client ID digest,
    registration, generation, key, scopes and approving replica. On exchange, consume the pending grant and carry the
    exact client ID in the protected access token. Introspection checks the digest before returning that ID. Test token
    size at the mail protocol boundary. Keep unrelated manual sessions in their existing format. Adding a mailbox binding
@@ -107,8 +147,8 @@ HTTP 200 with a `Location` header. The browser transaction API continues to retu
 
 ### Two lifetimes
 
-For the pilot, allow a new registration to start an authorisation for 24 hours. This is a proposed operational default.
-Allow an already started flow to finish within its bounded consent and code lifetimes. Independently, the
+A new registration can start an authorisation for 24 hours. An already started flow can finish within its bounded
+consent and code lifetimes. Independently, the
 [open public client draft, section 3.12](https://www.ietf.org/archive/id/draft-ietf-mailmaint-oauth-public-06.html#section-3.12)
 requires a client ID to remain usable with a valid refresh token.
 
@@ -129,8 +169,8 @@ operators rotate registration keys independently of OAuth token keys and manuall
    necessary. A future timestamp alone cannot prove delivery.
 2. The newest eligible signer issues new IDs. Keep the previous public key available for verification through the last
    permitted start time plus outstanding consent and code lifetimes and clock skew. Remove the old signing capability
-   once issuance switches. In the experimental implementation `RotateKey` schedules the successor. An authorised
-   operator runs `RetireReplacedKeys` separately after cutover. The `keys_rotate_and_can_be_revoked` test confirms that
+   once issuance switches. The `rotate_key` API command schedules the successor. An authorised operator runs
+   `retire_replaced_keys` separately after cutover. The `keys_rotate_and_can_be_revoked` test confirms that
    retirement before cutover leaves both keys valid. After cutover the old key is verification-only and previously
    issued registrations and grants still work.
 3. Existing grants survive normal rotation using the stored binding. Retire obsolete verification material after the
@@ -150,10 +190,11 @@ for emergency revocation, verify convergence before returning them and measure t
 [node-local restore serving hold](oauth2_dynamic_availability.md#local-restore-serving-hold) now vetoes dynamic serving
 after full content replacement, including a fresh full-refresh join. The
 [offline recovery interface](#local-restore-recovery) records operator attestations but cannot certify reconciliation.
-Keep restored copies isolated until revocations are reconciled; an intact physical copy can roll back the hold itself.
-Roll back to older binaries only after disabling DCR and checking schema compatibility.
+Keep restored copies isolated until revocations are reconciled. An intact physical copy can roll back the hold itself.
+Follow the [deployment rollback procedure](#deployment-and-opt-in) before switching builds.
 
-**Ordering evidence.** In `grant_inventory_converges_after_exchange`, both replicas saw a pending approval created on A.
+**Historical ordering evidence.** In `grant_inventory_converges_after_exchange`, both replicas saw a pending approval
+created on A.
 The test submitted the code concurrently to A and B. Only A issued tokens. B kept its pending record until replication
 and then saw the active grant. A later submission on B left the active grant unchanged. In `grants_work_across_replicas`
 the roles reversed. B approved the grant and alone issued a refresh when both peers received the request. These checks
@@ -171,10 +212,10 @@ still see an active grant. An unrelated outstanding write also blocks this conse
 local test transactions must never span network calls. Matching ranges do not prove complete membership, identical
 directory contents or the absence of restored copies.
 
-**Remaining gap.** In the direct server path B could still refresh after A recorded a revocation that had yet to reach
-B. Once synchronised, both servers rejected further refresh and reported the token inactive. Measure this propagation
-delay and test that no terminal decision is undone at convergence. The current token reuse rule also lacks a stored
-successor for the [mail profile's lost-response retry](#mail-profile-compatibility).
+**Remaining gap.** In the earlier direct server rehearsal B could still refresh after A recorded a revocation that had
+yet to reach B. Once synchronised, both servers rejected further refresh and reported the token inactive. Measure this
+propagation delay and test that no terminal decision is undone at convergence. The historical unbound path lacks a
+stored successor for the [mail profile's lost-response retry](#mail-profile-compatibility).
 
 ### Local restore recovery
 
@@ -190,7 +231,7 @@ certifies them; never replicate a copied identity beside its original. Controlle
 identities and continued isolation; stop again before offline release. Release records the operator's assertion that
 surviving evidence and revocations were reconciled or every uncertain grant/generation invalidated. It cannot perform or
 certify those external operations and removes only the local veto. SCIM, profile recovery, normal authorisation,
-containment and production activation remain separate.
+containment and per-resource-server enablement remain separate.
 
 Inspection reads recovery metadata only. All modes hold the persistent exclusive daemon lock and require an existing
 regular database owned by the effective user; they start no actors, listeners, TLS or telemetry exporters. A bounded
@@ -207,18 +248,18 @@ intentionally retains it. Physical rollback also rolls back receipts, so externa
 ### Multi-master release requirements
 
 **Decision.** Support replicated deployments from the first DCR release. Registration and inventory can run on different
-replicas. The issuer stays stable when a client reaches another replica. A standalone demonstration does not satisfy
-this requirement. The 1.14 target for outbound provisioning and private profile storage does not activate DCR.
+replicas. The issuer stays stable when a client reaches another replica. Validate both standalone and replicated
+deployments. DCR policies are administered independently of outbound provisioning and private profile storage.
 
 **Availability requirement.** An established grant replicated to a ready server must survive the loss of its approving
 replica. Routine refresh must not require agreement from every directory writer. Continue to accept authorised local
 revocations and distinguish local enforcement from propagation. Preserve manual clients.
 
-**Implemented experimental boundary.** Unbound dynamic grants still bind code exchange and refresh to the approving
-replica. The dormant key-bound path restricts that owner dependency to the pending code, including its approving process
-lifetime. Once the active bound session arrives, another replica without a restore serving hold can refresh with the
-same client key without rotating the refresh token or extending its approval-time deadline. A replica created by full
-refresh starts held. Fixtures use a synthetic reset; operator recovery uses the separately attested
+**Implemented boundary.** Every pending code belongs to the approving replica and its current process. Historical
+unbound refresh grants also require that replica. Normal issuance offers no unbound refresh profile. Once the active
+key-bound session arrives, another replica without a restore serving hold can refresh with the same client key without
+rotating the refresh token or extending its approval-time deadline. A replica created by full refresh starts held.
+Historical fixtures use a synthetic reset. Operator recovery uses the separately attested
 [offline procedure](#local-restore-recovery). A missing or retired writer leaves grants available for review and
 revocation. Neither a restored copy, a new server UUID nor a SCIM writer designation authorises consumption of an
 outstanding code.
@@ -235,11 +276,12 @@ are not a quorum or complete writer roster. Final startup validation captures th
 peer and remote pin changes require restart. Follow the
 [deployment guide](../../repl/deployment.md#explicit-public-oauth-relay-peers-downstream-development).
 
-**Remaining release work.** Keep activation closed. Review and rehearse the implemented offline restore recovery
-procedure with external isolation and reconciliation, and resolve mixed-version storage and client interoperability,
-including clients requiring rotating bearer refresh tokens. No Apple Mail, Outlook or physical-client test establishes
-uninterrupted background access. The [availability comparison and manual-client control](oauth2_dynamic_availability.md)
-distinguishes the earlier all-writer and fixed-owner rehearsals from the implemented dormant bound path.
+**Remaining release work.** Use a homogeneous fleet for activation. Rehearse independent-host failure, actual load
+balancing, process restarts and physical-copy recovery with external isolation and reconciliation. Record maintainer
+review of the deployment, revocation propagation and recovery evidence before production opt-in. Native and mail client
+interoperability remains unverified, including Apple Mail, Outlook and clients requiring rotating bearer refresh
+tokens. The [availability design](oauth2_dynamic_availability.md) records the earlier all-writer and fixed-owner
+rehearsals and the checks still required.
 
 ## Grant inventory
 
@@ -262,17 +304,16 @@ grant counts, with a drill-down to the individual grants. Support lookup by pers
 assignment and status. Keep manual sessions distinct. Resolve the current account and assignment labels under the
 caller's permissions. Preserve stable identifiers across renames.
 
-### Proposed implementation
+### Inventory implementation
 
-- Extend `GET /v1/person/{id}/_oauth2_sessions` through `handle_user_oauth2_session_retrieval` and
-  `account_list_user_oauth2_sessions`. Preserve the current response for manual sessions. Add a paginated
-  resource-server view using the existing OAuth2 session equality index to locate candidate accounts. Filter individual
-  grants by parent and registration UUID before grouping, counting or paging.
+- The personal inventory uses `GET /v1/person/{id}/_oauth2_sessions` through `handle_user_oauth2_session_retrieval`
+  and `account_list_user_oauth2_sessions`. The paginated resource-server view uses the OAuth2 session equality index
+  and filters individual grants by parent, registration UUID or person before grouping, counting and paging.
 - Store the original authorisation time, effective scopes and optional bounded, unverified app label with the binding.
   Carry any label from the signed registration. Preserve the original time on refresh. Kanidm rewrites `issued_at` when
   refreshing a session. Display latest token issuance, expiry and revocation separately. Token issuance says nothing
   about the last time someone read mail.
-- Show active grants by default. Include expired, revoked and policy-invalidated grants while retained. Report the
+- Show pending and active grants by default. Include expired, revoked and policy-blocked grants while retained. Report the
   reading replica and observation time. Keep an audit history of grant creation, scope changes and revocation keyed by
   grant, registration, parent, subject and assignment UUIDs. Session trimming removes old records, so historical
   investigations depend on audit retention. Exclude raw client IDs, tokens and callback URLs.
@@ -328,6 +369,26 @@ and the generation. A difference returns HTTP 409 and changes nothing.
 - `enable` doesn't need it, because it fails if there is a policy. `disable` names only the generation, so that other
   changes can't delay turning off access.
 
+### Administration API
+
+Use the authenticated `POST /v1/oauth2/{id}/_registration/_query` for policy status (`"status"`) or a paged
+`grants` query. Use `POST /v1/oauth2/{id}/_registration` for a typed command. The path accepts the resource server's
+name or UUID. The web client uses its UUID. The server exposes these routes through the existing OAuth2 actors and
+checks the current caller's session and effective access. Policy and introspection changes require search and both
+modify permissions for `oauth2_rs_scope_map` on the parent. Key changes require the corresponding key-action
+permission in addition to parent visibility. Grant review and revocation use the affected person's OAuth2 session
+permissions. HTTP `404` can mean that the API is unavailable or that the resource server is unavailable to the caller.
+HTTP `403` indicates denied access, including a session that needs reauthentication for a write.
+
+`enable` requires a nonempty `scopes` list and an explicit `eligible` list of person or group UUIDs, which may be
+empty. The HTTP default when `allowed_profiles` is omitted is `interactive` only. For example, an enable with no
+eligible people uses `{"enable":{"allowed_profiles":["interactive"],"scopes":["openid"],"eligible":[]}}`.
+`set_scopes` and `update_eligible` can send the reviewed `revision` alongside `generation`. `disable` names the
+generation. The [CLI](#cli-administration) and browser provide the supported operator workflows. Use the typed HTTP
+commands `rotate_key`, `retire_replaced_keys`, `revoke_key`, `issue_introspection_credential`,
+`revoke_introspection_credential` and `allow_anonymous_introspection` for dedicated key or introspection operations.
+The API also defines `revoke_grant` for a single grant.
+
 ### CLI administration
 
 Use `kanidm system oauth2 dcr status "$resource_server"` to inspect the policy, its generation and the eligibility
@@ -335,8 +396,18 @@ visible to your session. Use `enable` with an explicit `--profile` (`interactive
 for each permitted scope. Repeat `--eligible` for each eligible person or group UUID. With no eligible UUIDs, nobody can
 authorise. `set-scopes`, `update-eligible` and `disable` require the generation returned by `status`. Pass its
 `revision` to `set-scopes` and `update-eligible` as well, and the server refuses the change if the
-[policy changed since](#policy-revision). A stock 1.13 server returns HTTP 404 for these operations because the
-experimental schema requires a synthetic fixture. Writes use the normal CLI reauthentication flow.
+[policy changed since](#policy-revision). The server requires the level-18 compiled schema. A release build below
+level 18 returns `404` for valid authenticated requests to the administration routes. Writes use the normal CLI
+reauthentication flow. For an interactive pilot with one reviewed scope, start with an empty eligibility list,
+then add the intended synthetic person or group. Take `generation` and `revision` from the second `status` response.
+
+```bash
+kanidm system oauth2 dcr status "$resource_server"
+kanidm system oauth2 dcr enable "$resource_server" --profile interactive --scope openid
+kanidm system oauth2 dcr status "$resource_server"
+kanidm system oauth2 dcr update-eligible "$resource_server" \
+  --generation "$generation" --revision "$revision" --add "$eligible_uuid"
+```
 
 If a write's result is unconfirmed, check the current policy with `status` or review the grant inventory with `grants`
 before submitting another change.
@@ -365,10 +436,11 @@ registration can receive new consent. Check the inventory again after replicatio
 
 ### Administrator control
 
-Start disabled on every existing and new resource server. Enabling DCR requires an authorised administrator and an
-explicit set of permitted scopes and resources. Preserve the existing controls for manually configured clients. Resolve
-the parent from the registration endpoint and server configuration. Reject registration for a disabled parent even if
-the caller already knows the URL.
+Start disabled on every existing and new resource server. Enabling DCR requires an authorised administrator and a
+nonempty scope ceiling. The parent fixes the resource audience. Explicit `resource` indicators are currently rejected
+with `invalid_target` on dynamic exchange. Manually configured clients keep their existing controls. The registration
+endpoint resolves the parent from its URL and server configuration. A known registration URL stays unavailable while its
+parent's DCR policy is disabled.
 
 The existing `oauth2_public_post` in `server/core/src/https/v1_oauth2.rs` creates a resource server and account through
 the administrative entry API. Keep that API privileged. Registration issues only a self-contained client ID. The caller
@@ -394,9 +466,9 @@ Eligibility is an additional check. It grants no scopes, resource assignments or
 still needs the requested OAuth2 scopes and an active assignment for the chosen mailbox. Eligibility for one resource
 server has no effect on another or on manually configured clients.
 
-**Proposed implementation.** Store references to person accounts and groups by UUID on the resource server. Validate
-target classes and the administrator's authority to change the list. Audit additions and removals. Renaming a target
-preserves eligibility. Reusing the name of a deleted target does not restore it.
+The replicated policy is a separate entry referring to the resource server. It stores eligible person and group UUIDs.
+The write actor validates target visibility and classes, authorises the change and audits additions and removals.
+Renaming a target preserves eligibility. Reusing the name of a deleted target does not restore it.
 
 **Decision.** Evaluate listed groups using Kanidm's effective membership, including direct, nested and dynamic
 membership. Reuse `Identity::is_memberof` as `process_requested_scopes_for_identity` does in
@@ -411,10 +483,10 @@ one path leaves grants intact while another qualifies. On confirmed loss of the 
 grants for this resource server. Restoring eligibility requires fresh consent. On a lookup error, deny the operation
 without permanently revoking grants. Preserve mailbox assignments and manual sessions.
 
-Before the first DCR release, prove the loss record survives concurrent changes, replication merges and re-addition.
-Test removal of a direct path on A and the last group path on B. The first complete loss may be visible only after
-merge. Apply the implementation gates (separate mail/provisioning program) before
-claiming cross-replica revocation.
+The compiled schema stores [durable eligibility-loss observations](oauth2_dynamic_availability.md#durable-eligibility-loss-rehearsal)
+on the person. Each grant snapshots the observed loss vector. A matching grant with a snapshot ahead of the local vector
+is denied pending convergence. A newly observed loss invalidates earlier grants. Rehearse concurrent direct-path and
+last-group-path removal with the deployed topology. The first complete loss may be visible only after merge.
 
 ### Open registration for native clients
 
@@ -424,6 +496,8 @@ token. The
 requires the mail client to be able to register without one. Restrict this first profile to native public clients. Keep
 ordinary web and confidential clients on the existing administrative path.
 
+- Clients use the `registration_endpoint` in the parent's OIDC or OAuth authorisation server discovery document. It
+  points to `POST /oauth2/openid/{client_id}/register`, where `{client_id}` identifies the parent resource server.
 - Return HTTP 201 with the effective registration metadata and issued `client_id`. Never issue a client secret. Echoing
   validated metadata in the response does not require storing a registration.
 - Accept only the profile's native callback forms, literal loopback IPs and reverse-domain private schemes. Apply its
@@ -435,6 +509,12 @@ ordinary web and confidential clients on the existing administrative path.
   credentials, service-account exchange and other grants. Bind each code to the specific registered client, redirect,
   issuer, resource and approved grant. Enforce single use.
   [OAuth security best practice](https://www.rfc-editor.org/rfc/rfc9700.html#section-2)
+- A request for both `authorization_code` and `refresh_token` with `dpop_bound_access_tokens: true` selects
+  `background_dpop` only when the policy permits it. Otherwise the server selects `interactive` if available or rejects
+  registration. Clients must read the effective `grant_types` returned by registration. Interactive access omits
+  `offline_access` and has no refresh token. Background refresh requires a fresh DPoP proof from the key bound at code
+  exchange and keeps a fixed approval-time deadline. The access tokens issued by this implementation are bearer
+  tokens. The registration flag participates in proof selection and does not establish DPoP access-token interoperability.
 - Treat all supplied names and software IDs as unverified. Ignore remote branding and links. Neither server nor browser
   should load registration-supplied content. Render bounded text safely. Never grant trust by matching a supplied name.
   [Native app client impersonation](https://www.rfc-editor.org/rfc/rfc8252.html#section-8.6)
@@ -448,8 +528,9 @@ ordinary web and confidential clients on the existing administrative path.
 version. Passing discovery alone cannot establish protocol compatibility. Keep changes to this profile isolated from
 manual integrations.
 
-- **Code exchange.** Manual codes have a 60-second lifetime. The DCR experiment uses ten minutes capped at one second
-  less than the configured refresh lifetime. Reject incompatible profile settings before advertising the
+- **Code exchange.** Manual codes have a 60-second lifetime. Dynamic interactive codes have a ten-minute lifetime.
+  For a dynamic refresh profile the limit is ten minutes capped at one second less than the configured refresh
+  lifetime. Check the deployment's refresh lifetime before claiming the
   [draft's ten-minute minimum](https://www.ietf.org/archive/id/draft-ietf-mailmaint-oauth-public-06.html#section-3.4).
   Prove one successful exchange across replicas, including concurrent submissions of the same code.
 - **Refresh.** A sender-constrained refresh token can remain unchanged. For rotation, the
@@ -526,18 +607,19 @@ exactly one transaction, registration, person and login session. The bearer API 
 browser transaction. Starting a new authorisation after a lost response requires explicit consent again.
 
 The signed transaction creation time determines whether the registration could start that authorisation. The existing
-15-minute transaction, five-minute consent and 4096-byte cookie limits still apply. Recheck the registration and policy
-on resume, and current eligibility and effective scopes on approval. This compatibility work does not install the draft
-schema or change discovery addresses.
+15-minute transaction, five-minute consent and 4096-byte cookie limits still apply. The server rechecks registration and
+policy on resume, and current eligibility and effective scopes on approval. Preserve browser affinity for the
+process-local transaction and consent keys, or restart the interaction after losing the original process.
 
 ### Disposable browser rehearsal
 
-In `server/ui`, run `DCR_REHEARSAL=1 pnpm test:kanidmd dynamic-consent --trace=off`. The development launcher starts
-the core's isolated test process with the validated draft schema in memory. The test process serves the normal HTTPS
-API, and the built React client uses the same HTTPS proxy and origin as the ordinary development server. The 1.13
-release builds leave the draft schema uninstalled.
+The disposable harness runs from `server/ui` with `DCR_REHEARSAL=1 pnpm test:kanidmd dynamic-consent --trace=off`. The
+development launcher uses an isolated test process with the ordinary compiled level-18 schema and HTTPS API. The
+built React client uses the same HTTPS proxy and origin as the ordinary development server. The harness is separate from
+deployment and activation.
 
-Before this launcher existed, `server/ui/e2e/kanidmd/dynamic-consent.spec.ts` ran twice in Chromium on 26 December 2026.
+In the historical 1.13 rehearsal, before this launcher existed, `server/ui/e2e/kanidmd/dynamic-consent.spec.ts` ran
+twice in Chromium on 26 December 2026.
 Those runs used a temporary debug build that loaded the validated draft schema in memory, as in the `dynamic/tests.rs`
 setup. The administrator created a public application, scope group and eligible person through HTTP. The daemon generated the
 registration keys. The browser approved one installation, denied a second with the same label, then approved the second.
@@ -564,11 +646,13 @@ Only the resource server receives the credential. It permits introspection of ac
 server alone. It confers no rights to obtain tokens, register clients or provision accounts. Rotate or revoke it
 independently of the parent's OAuth2 client secret, registration keys, user grants and outbound SCIM credential.
 
-**Proposed implementation.** Start with `client_secret_basic` over HTTPS. Advertise the supported authentication method
-in both discovery documents. Pass caller credentials from `oauth2_token_introspect_post` through the read actor to
-`check_oauth2_token_introspect`. Check the caller against the validated token's resource server for both signed and
-encrypted tokens. Keep the calling service's identity separate from the mail application's `client_id`. Never log
-request bodies, credentials or tokens.
+The level-18 migration leaves the existing unauthenticated introspection behaviour in place. The typed command
+`issue_introspection_credential` enables the requirement for a parent and returns its `client_id` and new `secret`
+once. Use `client_secret_basic` over HTTPS at `POST /oauth2/token/introspect`. Both discovery documents show the
+authentication method after configuration. Reissuing the credential replaces the secret. `revoke_introspection_credential`
+removes the secret and keeps authentication required. `allow_anonymous_introspection` explicitly removes the requirement.
+Run these changes on one replica and verify credential enforcement across peers after convergence. Keep the service
+credential separate from the registered application's `client_id`. Never log request bodies, credentials or tokens.
 
 - Reject missing or invalid credentials with HTTP 401 when authentication is required. Never retry anonymously.
 - For an authenticated caller presenting another resource server's token, return only `{"active":false}`, as for an

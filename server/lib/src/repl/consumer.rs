@@ -389,19 +389,6 @@ impl QueryServerWriteTransaction<'_> {
         Ok(true)
     }
 
-    fn consumer_replication_levels(&self) -> (DomainVersion, DomainVersion) {
-        // Exercise the draft schema on an explicitly opted-in pair only. Never allow
-        // a 1.13 peer into a 1.14 test topology or change the release limits.
-        #[cfg(test)]
-        if self.test_replication_1_14 && self.get_domain_version() == DOMAIN_LEVEL_1_14 {
-            return (DOMAIN_LEVEL_1_14, DOMAIN_LEVEL_1_14);
-        }
-        (
-            DOMAIN_MINIMUM_REPLICATION_LEVEL,
-            DOMAIN_MAXIMUM_REPLICATION_LEVEL,
-        )
-    }
-
     pub fn consumer_apply_changes(
         &mut self,
         ctx: ReplIncrementalContext,
@@ -464,12 +451,11 @@ impl QueryServerWriteTransaction<'_> {
             entries: ctx_entries,
         } = data;
         let ctx_ranges = ranges;
-        let (minimum, maximum) = self.consumer_replication_levels();
-        if ctx_domain_version < minimum {
-            error!("Unable to proceed with consumer incremental - incoming domain level is lower than our minimum supported level. {} < {}", ctx_domain_version, minimum);
+        if ctx_domain_version < DOMAIN_MINIMUM_REPLICATION_LEVEL {
+            error!("Unable to proceed with consumer incremental - incoming domain level is lower than our minimum supported level. {} < {}", ctx_domain_version, DOMAIN_MINIMUM_REPLICATION_LEVEL);
             return Err(OperationError::ReplDomainLevelUnsatisfiable);
-        } else if ctx_domain_version > maximum {
-            error!("Unable to proceed with consumer incremental - incoming domain level is greater than our maximum supported level. {} > {}", ctx_domain_version, maximum);
+        } else if ctx_domain_version > DOMAIN_MAXIMUM_REPLICATION_LEVEL {
+            error!("Unable to proceed with consumer incremental - incoming domain level is greater than our maximum supported level. {} > {}", ctx_domain_version, DOMAIN_MAXIMUM_REPLICATION_LEVEL);
             return Err(OperationError::ReplDomainLevelUnsatisfiable);
         };
 
@@ -827,12 +813,11 @@ impl QueryServerWriteTransaction<'_> {
         // if domain_version >= min_support ...
         let current_devel_flag = option_env!("KANIDM_PRE_RELEASE").is_some();
 
-        let (minimum, maximum) = self.consumer_replication_levels();
-        if ctx_domain_version < minimum {
-            error!("Unable to proceed with consumer refresh - incoming domain level is lower than our minimum supported level. {} < {}", ctx_domain_version, minimum);
+        if ctx_domain_version < DOMAIN_MINIMUM_REPLICATION_LEVEL {
+            error!("Unable to proceed with consumer refresh - incoming domain level is lower than our minimum supported level. {} < {}", ctx_domain_version, DOMAIN_MINIMUM_REPLICATION_LEVEL);
             return Err(OperationError::ReplDomainLevelUnsatisfiable);
-        } else if ctx_domain_version > maximum {
-            error!("Unable to proceed with consumer refresh - incoming domain level is greater than our maximum supported level. {} > {}", ctx_domain_version, maximum);
+        } else if ctx_domain_version > DOMAIN_MAXIMUM_REPLICATION_LEVEL {
+            error!("Unable to proceed with consumer refresh - incoming domain level is greater than our maximum supported level. {} > {}", ctx_domain_version, DOMAIN_MAXIMUM_REPLICATION_LEVEL);
             return Err(OperationError::ReplDomainLevelUnsatisfiable);
         } else if ctx_domain_devel && !current_devel_flag {
             error!("Unable to proceed with consumer refresh - incoming domain is from a development version while this server is a stable release.");

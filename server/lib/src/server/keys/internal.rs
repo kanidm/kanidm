@@ -2136,7 +2136,7 @@ mod tests {
         assert_eq!(released.payload(), &[0, 1, 2, 3, 4]);
     }
 
-    #[qs_test(oauth2_dcr_test_fixture = true)]
+    #[qs_test]
     async fn test_dcr_key_assertion_preserves_current_signer_after_retained_revocation(
         server: &QueryServer,
     ) {
@@ -2146,7 +2146,6 @@ mod tests {
         let policy = Uuid::new_v4();
         let jws = JwsBuilder::from(vec![0, 1, 2, 3, 4]).build();
         let mut tx = server.write(start).await.unwrap();
-        crate::idm::oauth2::dynamic::fixtures::install_schema(&mut tx);
         tx.internal_create(vec![entry_init!(
             (Attribute::Class, EntryClass::Object.to_value()),
             (Attribute::Class, EntryClass::KeyObject.to_value()),
@@ -2231,14 +2230,13 @@ mod tests {
         tx.commit().unwrap();
     }
 
-    #[qs_test(oauth2_dcr_test_fixture = true)]
+    #[qs_test]
     async fn test_dcr_same_second_rotation_retains_only_public_predecessor(server: &QueryServer) {
         use crate::migration_data::oauth2_dcr::{KEY_ACTION_RETAIN, REGISTRATION};
         let now = duration_from_epoch_now();
         let policy = Uuid::new_v4();
         let jws = JwsBuilder::from(vec![0, 1, 2, 3, 4]).build();
         let mut tx = server.write(now).await.unwrap();
-        crate::idm::oauth2::dynamic::fixtures::install_schema(&mut tx);
         tx.internal_create(vec![entry_init!(
             (Attribute::Class, EntryClass::Object.to_value()),
             (Attribute::Class, EntryClass::KeyObject.to_value()),
@@ -2402,6 +2400,15 @@ mod tests {
 
         assert_eq!(jwsc_sig_1.kid(), jwsc_sig_2.kid());
         assert_ne!(jwsc_sig_2.kid(), jwsc_sig_3.kid());
+
+        let retain = Attribute::from(crate::migration_data::oauth2_dcr::KEY_ACTION_RETAIN);
+        assert!(matches!(
+            write_txn.internal_modify_uuid(
+                key_object_uuid,
+                &ModifyList::new_append(retain, Value::Bool(true)),
+            ),
+            Err(OperationError::InvalidEntryState)
+        ));
 
         // Test Key revocation. Revocation takes effect immediately, and is by key id.
         // The new key

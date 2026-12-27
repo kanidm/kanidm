@@ -1,4 +1,4 @@
-//! Experimental outbound administration. No release ACP grants these operations.
+//! Outbound administration under the domain level 1.14 access controls.
 //! The ACP attribute names below are rights only, never writeable directory
 //! values. In particular standard group membership and person edit rights do
 //! not imply the right to use them as sources for this destination.

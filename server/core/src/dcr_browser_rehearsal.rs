@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::config::TlsConfiguration;
-use kanidmd_lib::idm::oauth2::dynamic::fixtures;
 use std::{env, io};
 
 pub(super) async fn initialise_fixture(
@@ -19,9 +18,6 @@ pub(super) async fn initialise_fixture(
     query_server
         .initialise_helper(now, DOMAIN_TGT_LEVEL)
         .await?;
-    let mut txn = query_server.write(now).await?;
-    fixtures::install_schema(&mut txn);
-    txn.commit()?;
     Ok(query_server)
 }
 

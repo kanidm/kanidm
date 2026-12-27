@@ -649,7 +649,6 @@ async fn replicated_progress_does_not_wake(server_a: &QueryServer, server_b: &Qu
         .supplier_provide_refresh()
         .unwrap();
     let mut tx = write(server_b).await;
-    tx.test_replication_1_14 = true;
     tx.consumer_apply_refresh(refresh).unwrap();
     tx.commit().unwrap();
     let mut tx = write(server_a).await;
@@ -667,7 +666,6 @@ async fn replicated_progress_does_not_wake(server_a: &QueryServer, server_b: &Qu
             .unwrap()
             .supplier_provide_changes(state)
             .unwrap();
-        tx.test_replication_1_14 = true;
         tx.consumer_apply_changes(changes).unwrap();
         tx.commit().unwrap();
         tokio::time::timeout(Duration::from_millis(50), wake.notified())

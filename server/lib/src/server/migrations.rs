@@ -1076,7 +1076,7 @@ impl QueryServerWriteTransaction<'_> {
     }
 
     pub(crate) fn migrate_schema_1_14(&mut self) -> Result<(), OperationError> {
-        use migration_data::{dl_1_13, scim_outbound};
+        use migration_data::{dl_1_13, oauth2_dcr, scim_outbound};
 
         if !scim_outbound::LEVEL_SUPPORTED {
             return Err(OperationError::MG0004DomainLevelInDevelopment);
@@ -1085,7 +1085,9 @@ impl QueryServerWriteTransaction<'_> {
         let mut attrs = dl_1_13::phase_1_schema_attrs();
         let mut classes = dl_1_13::phase_2_schema_classes();
         attrs.extend(scim_outbound::attributes());
+        attrs.extend(oauth2_dcr::attributes());
         classes.extend(scim_outbound::classes());
+        oauth2_dcr::extend_classes(&mut classes)?;
         self.schema.extend_in_memory(attrs, classes)
     }
 
@@ -1214,7 +1216,17 @@ impl QueryServerReadTransaction<'_> {
 #[cfg(test)]
 mod tests {
     // use super::{ProtoDomainUpgradeCheckItem, ProtoDomainUpgradeCheckStatus};
-    use crate::{prelude::*, value::CredentialType, valueset::ValueSetCredentialType};
+    use crate::{
+        be::{Backend, BackendConfig},
+        idm::oauth2::dynamic::installed,
+        migration_data::oauth2_dcr::ELIGIBILITY_STATE,
+        prelude::*,
+        schema::{Schema, SchemaTransaction},
+        value::CredentialType,
+        valueset::ValueSetCredentialType,
+    };
+    use kanidm_proto::internal::FsType;
+    use std::path::Path;
 
     #[qs_test]
     async fn test_init_idempotent_schema_core(server: &QueryServer) {
@@ -1239,6 +1251,49 @@ mod tests {
             let mut server_txn = server.write(duration_from_epoch_now()).await.unwrap();
             assert!(server_txn.initialise_schema_core().is_ok());
             assert!(server_txn.commit().is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_oauth2_dcr_schema_startup() {
+        let open = |database: &Path| {
+            let schema = Schema::new().unwrap();
+            let indexes = schema.write().reload_idxmeta();
+            let config = BackendConfig::new(Some(database), 1, FsType::Generic, Some(2048));
+            let backend = Backend::new(config, indexes, false).unwrap();
+            QueryServer::new(backend, schema, "example.com".into(), Duration::ZERO).unwrap()
+        };
+
+        for initial_level in [DOMAIN_LEVEL_1_13, DOMAIN_LEVEL_1_14] {
+            let dir = tempfile::tempdir().unwrap();
+            let database = dir.path().join("kanidm.db");
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), initial_level)
+                .await
+                .unwrap();
+            {
+                let tx = server.read().await.unwrap();
+                let expect_dcr = initial_level == DOMAIN_LEVEL_1_14;
+                assert_eq!(installed(&tx), expect_dcr);
+                assert_eq!(
+                    tx.get_schema()
+                        .get_attributes()
+                        .contains_key(&Attribute::from(ELIGIBILITY_STATE)),
+                    expect_dcr,
+                );
+            }
+            drop(server);
+
+            // The new process must build the in-memory schema from either on-disk level.
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
+                .await
+                .unwrap();
+            let tx = server.read().await.unwrap();
+            assert_eq!(tx.get_domain_version(), DOMAIN_LEVEL_1_14);
+            assert!(installed(&tx));
         }
     }
 

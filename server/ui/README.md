@@ -58,12 +58,12 @@ create destinations, which the server says in `/v1/self/_administration`. The se
 and change, and says what a change would do before anybody confirms it. The requests and replies are in
 [the outbound SCIM design](../../book/src/developers/designs/scim_outbound.md#destination-policy-api-handoff).
 
-The development `kanidmd` has no schema for this, because outbound SCIM is not released yet. It therefore doesn't offer
-the link. `pnpm test:browser provisioning` runs every page with a mock server. To use the pages with `kanidmd`, set
-`DOMAIN_TGT_LEVEL` to `DOMAIN_LEVEL_1_14` in `server/lib/src/constants/mod.rs` in a checkout that you don't commit from,
-then run `SCIM_OUTBOUND_REHEARSAL=1 pnpm test:kanidmd provisioning` or `pnpm dev:server`. Members of
-`idm_scim_admins` can manage destinations. By default that is only `admin`, who can't see the people that rules need.
-The test lets `idm_admin` do both. With `pnpm dev:server`, sign in as `admin` and add `idm_admins` to `idm_scim_admins`.
+The development `kanidmd` starts at domain functional level 18 (1.14) with the outbound SCIM schema. Each destination
+still needs to be configured and activated before provisioning starts. `pnpm test:browser provisioning` runs every page
+with a mock server. Run `SCIM_OUTBOUND_REHEARSAL=1 pnpm test:kanidmd provisioning` to test against the disposable
+`kanidmd`. In a fresh development database, `admin` can manage destinations through `idm_scim_admins`, and `idm_admin`
+can see the people that rules need. The test grants `idm_admin` both permissions. To do the same with `pnpm dev:server`,
+sign in as `admin` and add `idm_admins` to `idm_scim_admins`.
 
 ### Applications
 

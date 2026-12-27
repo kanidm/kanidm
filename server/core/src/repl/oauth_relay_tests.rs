@@ -84,7 +84,6 @@ async fn import_synthetic_fixture_base(from: &IdmServer, to: &IdmServer) {
     // Only an immutable fixture-capable instance can explicitly reconcile this
     // synthetic base import. Real full refreshes remain held for operator recovery.
     fixtures::reset_after_import(&mut tx.qs_write).unwrap();
-    fixtures::install_schema(&mut tx.qs_write);
     tx.commit().unwrap();
 }
 async fn replicate(from: &IdmServer, to: &IdmServer) {
@@ -1947,7 +1946,7 @@ async fn runtime_self_leaf_rebuild_failure_keeps_ordinary_replication_running() 
 }
 
 #[tokio::test]
-async fn normal_constructor_remains_dcr_closed_with_explicit_relay_active() {
+async fn relay_configuration_alone_does_not_enable_registration() {
     let idms = Arc::new(setup_idm_test(TestConfiguration::default()).await.0);
     let mut normal = Node::new(idms).await;
     let peer = Node::new(fixture_server().await).await;

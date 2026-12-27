@@ -1,6 +1,6 @@
 import type { APIRequestContext, Page } from "@playwright/test";
 import type { Accounts } from "../../dev/accounts.ts";
-import { SERVER_ORIGIN } from "../../dev/settings.ts";
+import { CLIENT_ORIGIN, SERVER_ORIGIN } from "../../dev/settings.ts";
 import { expect, test, uniqueName } from "./accounts.ts";
 import { button, field, heading, signIn, unlock } from "./pages.ts";
 
@@ -227,8 +227,19 @@ test("manage an OAuth2 client", async ({ page, accounts }) => {
 
   const administration = await page.request.get("/v1/self/_administration");
   expect(administration.ok()).toBe(true);
-  expect(await administration.json()).toMatchObject({ dynamic_registration_available: false });
-  await expect(page.getByRole("tab", { name: "Connected apps" })).toHaveCount(0);
+  // New servers have domain level 1.14, which can do this. It is off until somebody turns it on.
+  expect(await administration.json()).toMatchObject({ dynamic_registration_available: true });
+  const registration = await page.request.post(`/v1/oauth2/${name}/_registration/_query`, {
+    data: JSON.stringify("status"),
+    headers: { "Content-Type": "application/json", Origin: CLIENT_ORIGIN },
+  });
+  expect(registration.status()).toBe(200);
+  expect(await registration.json()).toMatchObject({ status: { policy: null } });
+  const current = await page.getByRole("tab", { selected: true }).innerText();
+  await expect(await tab(page, "Connected apps")).toContainText(
+    "Off. Nobody can connect an app this way.",
+  );
+  await tab(page, current);
 
   // What the application needs. The server has to know these addresses.
   const discovery = page.getByRole("definition").filter({ hasText: "/.well-known/" });

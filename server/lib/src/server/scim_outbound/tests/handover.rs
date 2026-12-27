@@ -13,7 +13,6 @@ async fn refresh(from: &QueryServer, to: &QueryServer) {
         .unwrap();
     let mut tx = write(to).await;
     let old = tx.scim_outbound_replica();
-    tx.test_replication_1_14 = true;
     tx.consumer_apply_refresh(data).unwrap();
     tx.commit().unwrap();
     let mut permissions = write(to).await;
@@ -32,7 +31,6 @@ async fn increment(from: &QueryServer, to: &QueryServer) {
         .unwrap()
         .supplier_provide_changes(tx.consumer_get_state().unwrap())
         .unwrap();
-    tx.test_replication_1_14 = true;
     assert!(matches!(
         tx.consumer_apply_changes(data),
         Ok(ConsumerState::Ok)
@@ -591,45 +589,48 @@ async fn unmatched_inventory_is_report_only(server: &QueryServer) {
         .all(|event| event.method.as_deref() == Some("GET")));
 }
 
-/// The test opt-in on a 1.14 consumer must exclude older suppliers. Without
-/// that opt-in even a second 1.14 backend is outside the release limits.
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+/// Both replication entry points enforce the release bounds before changing the replica.
+#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_14)]
 async fn replication_limits(a: &QueryServer, b: &QueryServer) {
-    let mut tx = write(b).await;
-    tx.consumer_apply_refresh(a.read().await.unwrap().supplier_provide_refresh().unwrap())
-        .unwrap();
-    tx.commit().unwrap();
-    let mut tx = write(b).await;
-    tx.internal_apply_domain_migration(DOMAIN_LEVEL_1_14)
+    refresh(a, b).await;
+    let mut tx = write(a).await;
+    tx.internal_create(vec![group(STAFF_GROUP, "staff_access", UUID_ADMIN)])
         .unwrap();
     tx.commit().unwrap();
 
-    for opt_in in [true, false] {
-        let mut tx = write(a).await;
-        if opt_in {
-            tx.internal_create(vec![group(STAFF_GROUP, "staff_access", UUID_ADMIN)])
-                .unwrap();
-        } else {
-            tx.internal_apply_domain_migration(DOMAIN_LEVEL_1_14)
-                .unwrap();
-        }
-        tx.commit().unwrap();
-        let mut tx = write(b).await;
-        tx.test_replication_1_14 = opt_in;
-        let mut supplier = a.read().await.unwrap();
-        let changes = supplier
-            .supplier_provide_changes(tx.consumer_get_state().unwrap())
-            .unwrap();
+    let mut tx = write(b).await;
+    let cursor = tx.consumer_get_state().unwrap();
+    let replica = tx.scim_outbound_replica();
+    let mut supplier = a.read().await.unwrap();
+    let changes = supplier
+        .supplier_provide_changes(tx.consumer_get_state().unwrap())
+        .unwrap();
+    let mut incremental_payload = serde_json::to_value(&changes).unwrap();
+    let mut refresh_payload =
+        serde_json::to_value(supplier.supplier_provide_refresh().unwrap()).unwrap();
+    for level in [DOMAIN_LEVEL_1_13, DOMAIN_TGT_NEXT_LEVEL] {
+        incremental_payload["v1"]["domain_version"] = level.into();
+        refresh_payload["v1"]["domain_version"] = level.into();
+        let invalid_changes = serde_json::from_value(incremental_payload.clone()).unwrap();
+        let invalid_refresh = serde_json::from_value(refresh_payload.clone()).unwrap();
         assert!(matches!(
-            tx.consumer_apply_changes(changes),
+            tx.consumer_apply_changes(invalid_changes),
             Err(OperationError::ReplDomainLevelUnsatisfiable)
         ));
         assert_eq!(
-            tx.consumer_apply_refresh(supplier.supplier_provide_refresh().unwrap()),
+            tx.consumer_apply_refresh(invalid_refresh),
             Err(OperationError::ReplDomainLevelUnsatisfiable)
         );
+        assert_eq!(tx.consumer_get_state().unwrap(), cursor);
+        assert_eq!(tx.scim_outbound_replica(), replica);
         assert!(!tx.internal_exists_uuid(STAFF_GROUP).unwrap());
     }
+    assert!(matches!(
+        tx.consumer_apply_changes(changes),
+        Ok(ConsumerState::Ok)
+    ));
+    assert!(tx.internal_exists_uuid(STAFF_GROUP).unwrap());
+    tx.commit().unwrap();
 }
 
 /// The first PATCH landed. The interrupted process never recorded its outcome.

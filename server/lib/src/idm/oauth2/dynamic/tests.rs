@@ -377,9 +377,8 @@ fn manual_sessions_keep_their_stored_format() {
     );
 }
 
-/// This is the state of every release.
-#[idm_test(oauth2_dcr_test_fixture = true)]
-async fn unavailable_without_the_schema(idms: &IdmServer, _delayed: &mut IdmServerDelayed) {
+#[idm_test(domain_level = crate::constants::DOMAIN_LEVEL_1_13)]
+async fn unavailable_on_domain_level_1_13(idms: &IdmServer, _delayed: &mut IdmServerDelayed) {
     let ct = duration_from_epoch_now();
     let mut tx = idms.proxy_write(ct).await.unwrap();
     tx.qs_write
@@ -1359,6 +1358,14 @@ async fn browser_dynamic_start_window(idms: &IdmServer, _delayed: &mut IdmServer
 async fn clients_are_isolated_and_identified(idms: &IdmServer, _delayed: &mut IdmServerDelayed) {
     let ct = duration_from_epoch_now();
     let logins = setup(idms, ct).await;
+    // Exercise signed OAuth2 access tokens alongside encrypted OpenID access tokens.
+    modify(
+        idms,
+        SERVICE,
+        Modify::Present(Attribute::OAuth2RFC9068Tokens, Value::Bool(true)),
+        ct,
+    )
+    .await;
     enable(idms, &logins, SERVICE, [SAM], ct).await;
     let manual = connect_manually(idms, &logins.sam, ct).await;
     let consent_of = |entry: &EntrySealedCommitted| {
@@ -2221,6 +2228,16 @@ async fn administration_needs_authority(idms: &IdmServer, _delayed: &mut IdmServ
             .guard_oauth2_policies(&admin, std::iter::once(policy.as_ref())),
         Err(OperationError::AccessDenied)
     ));
+    let mut manual = resource_server(OTHER, "other");
+    manual.add_ava(
+        Attribute::from(oauth2_dcr::KEY_ACTION_RETAIN),
+        Value::Bool(true),
+    );
+    assert!(matches!(
+        tx.qs_write
+            .guard_oauth2_policies(&admin, std::iter::once(&manual)),
+        Err(OperationError::AccessDenied)
+    ));
     drop(tx);
 
     // Fewer scopes block a grant that has more, without ending it.
@@ -2749,7 +2766,7 @@ async fn replicate(from: &IdmServer, to: &IdmServer, ct: Duration) {
     tx.commit().unwrap();
 }
 
-/// Two replicas with the draft schema. It is only in memory, so it has to follow the refresh.
+/// Two replicas with the production schema and an explicitly reconciled synthetic import.
 async fn replicas(
     server_a: &QueryServer,
     server_b: &QueryServer,
@@ -2759,9 +2776,6 @@ async fn replicas(
     let logins = setup(&a, ct).await;
     copy_all(&a, &b, ct).await;
     recover_synthetic_fixture(&b, ct).await;
-    let mut tx = b.proxy_write(ct).await.unwrap();
-    install(&mut tx.qs_write);
-    tx.commit().unwrap();
     (a, b, logins)
 }
 
@@ -3167,8 +3181,7 @@ async fn eligibility_loss_before_grant_arrives(server_a: &QueryServer, server_b:
         assert!(is_active(server, &fresh, regained).await);
     }
 
-    // DL1.13 deliberately discards custom schema on refresh. The explicit test-only flag
-    // reinstalls this isolated fixture during reload; it never changes a production migration.
+    // Full refresh reloads the release schema and preserves the loss records.
     let refresh = b
         .proxy_read()
         .await
@@ -3177,7 +3190,6 @@ async fn eligibility_loss_before_grant_arrives(server_a: &QueryServer, server_b:
         .supplier_provide_refresh()
         .unwrap();
     let mut tx = a.proxy_write(regained).await.unwrap();
-    tx.qs_write.test_oauth2_dcr_schema = true;
     tx.qs_write.consumer_apply_refresh(refresh).unwrap();
     tx.commit().unwrap();
     recover_synthetic_fixture(&a, regained).await;
@@ -3597,9 +3609,6 @@ async fn echoed_eligibility_loss_requires_converged_consent(
     let c = replica(&server_c).await;
     copy_all(&a, &c, ct).await;
     recover_synthetic_fixture(&c, ct).await;
-    let mut tx = c.proxy_write(ct).await.unwrap();
-    install(&mut tx.qs_write);
-    tx.commit().unwrap();
     modify(&a, STAFF, join(SAM), ct).await;
     let generation = enable(&a, &logins, SERVICE, [STAFF], ct).await;
     let client = register(&a, ct).await;
@@ -3735,9 +3744,6 @@ async fn eligibility_joins_forward_indirectly_under_clock_skew(
     let c = replica(&server_c).await;
     copy_all(&a, &c, ct).await;
     recover_synthetic_fixture(&c, ct).await;
-    let mut tx = c.proxy_write(ct).await.unwrap();
-    install(&mut tx.qs_write);
-    tx.commit().unwrap();
     modify(&a, STAFF, join(SAM), ct).await;
     let generation = enable(&a, &logins, SERVICE, [STAFF], ct).await;
     let client = register(&a, ct).await;
@@ -3842,9 +3848,6 @@ async fn higher_cid_subset_cannot_hide_existing_eligibility_loss(
     let c = replica(&server_c).await;
     copy_all(&a, &c, ct).await;
     recover_synthetic_fixture(&c, ct).await;
-    let mut tx = c.proxy_write(ct).await.unwrap();
-    install(&mut tx.qs_write);
-    tx.commit().unwrap();
     modify(&a, STAFF, join(SAM), ct).await;
     let generation = enable(&a, &logins, SERVICE, [STAFF], ct).await;
     let client = register(&a, ct).await;

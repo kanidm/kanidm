@@ -1,6 +1,6 @@
 //! Proof-bound token validation for the gated dynamic-client profile.
 //! Its replay reservations and unpredictable nonce belong to one IdmServer
-//! lifetime. No production policy can currently select this profile.
+//! lifetime. The resource server must explicitly allow the background profile.
 use super::*;
 use std::sync::Mutex;
 

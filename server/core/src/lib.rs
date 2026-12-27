@@ -232,7 +232,7 @@ async fn outbound_writer(
             error!(?err, "Unable to check outbound SCIM schema");
         })
         .ok()?;
-    // Unsupported domain levels, including the current release, have no worker.
+    // Unsupported domain levels have no worker.
     kanidmd_lib::idm::scim_outbound::storage::check_schema(&tx).ok()?;
     drop(tx);
     let writer = Arc::new(Writer::new(server, store, trusted_cas));
@@ -428,18 +428,30 @@ mod scim_outbound_activation_tests {
     }
 
     #[tokio::test]
-    async fn inactive_release_never_starts_a_writer() {
+    async fn only_serving_writable_replicas_start_a_writer() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Configuration::new_for_test();
         config.db_path = Some(dir.path().join("unconfigured.db"));
         config.integration_test_config = None;
         let server = start(&config).await;
         let store = ActivationStore::for_database(config.db_path.as_ref().unwrap());
-        assert!(
-            outbound_writer(server, Some(store), &config, false, BTreeMap::new())
-                .await
-                .is_none()
-        );
+        for (role, config_test, expected) in [
+            (ServerRole::WriteReplicaNoUI, true, false),
+            (ServerRole::ReadOnlyReplica, false, false),
+            (ServerRole::WriteReplicaNoUI, false, true),
+        ] {
+            config.role = role;
+            let writer = outbound_writer(
+                server.clone(),
+                Some(store.clone()),
+                &config,
+                config_test,
+                BTreeMap::new(),
+            )
+            .await;
+            assert_eq!(writer.is_some(), expected);
+        }
+        // Starting the worker must not implicitly activate a destination.
         assert!(!dir
             .path()
             .join("unconfigured.db.scim-outbound.json")

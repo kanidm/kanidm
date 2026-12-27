@@ -1,4 +1,4 @@
-//! Actual HTTP handlers and actors on an immutable, synthetic installation.
+//! OAuth2 HTTP handlers and actors exercised using synthetic test sessions.
 use super::*;
 use kanidm_proto::{
     internal::{COOKIE_AUTHORISE, COOKIE_BEARER_TOKEN},

@@ -88,39 +88,54 @@ fn digest(value: &str) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
-/// Never infer support from the domain version alone. No release installs this schema, so the
-/// feature is unavailable outside of tests. Replace this with the reviewed migration level.
+/// The domain level and the code-owned schema establish feature availability. Each parent
+/// still needs an explicit policy, and serving dynamic grants also checks the local hold.
 pub(crate) fn installed<'a>(tx: &impl QueryServerTransaction<'a>) -> bool {
+    static ATTRIBUTES: LazyLock<[SchemaAttribute; 7]> = LazyLock::new(oauth2_dcr::attributes);
+    static CLASSES: LazyLock<[SchemaClass; 2]> = LazyLock::new(oauth2_dcr::classes);
+    static ELIGIBILITY_STATE: LazyLock<Attribute> =
+        LazyLock::new(|| Attribute::from(oauth2_dcr::ELIGIBILITY_STATE));
+
+    if tx.get_domain_version() != DOMAIN_LEVEL_1_14 {
+        return false;
+    }
+
     let schema = tx.get_schema();
-    tx.oauth2_dcr_test_fixture()
-        && tx.get_domain_version() == DOMAIN_LEVEL_1_13
-        && oauth2_dcr::attributes().iter().all(|attr| {
-            schema
-                .get_attributes()
-                .get(&attr.name)
-                .is_some_and(|current| {
-                    current.uuid == attr.uuid
-                        && current.syntax == attr.syntax
-                        && current.multivalue == attr.multivalue
-                })
-        })
-        && schema
-            .get_classes()
-            .get(EntryClass::Person.as_str())
-            .is_some_and(|person| {
-                person
-                    .systemmay
-                    .contains(&Attribute::from(oauth2_dcr::ELIGIBILITY_STATE))
+    ATTRIBUTES.iter().all(|attr| {
+        schema
+            .get_attributes()
+            .get(&attr.name)
+            .is_some_and(|current| {
+                current.uuid == attr.uuid
+                    && current.syntax == attr.syntax
+                    && current.multivalue == attr.multivalue
+                    && current.unique == attr.unique
+                    && current.phantom == attr.phantom
+                    && current.sync_allowed == attr.sync_allowed
+                    && bool::from(current.replicated) == bool::from(attr.replicated)
+                    && current.indexed == attr.indexed
             })
-        && oauth2_dcr::classes().iter().all(|class| {
+    }) && schema
+        .get_classes()
+        .get(EntryClass::Person.as_str())
+        .is_some_and(|person| {
+            person.uuid == UUID_SCHEMA_CLASS_PERSON && person.systemmay.contains(&ELIGIBILITY_STATE)
+        })
+        && CLASSES.iter().all(|class| {
             schema
                 .get_classes()
                 .get(&class.name)
                 .is_some_and(|current| {
                     current.uuid == class.uuid
+                        && current.sync_allowed == class.sync_allowed
                         && current.systemmust == class.systemmust
                         && current.systemmay == class.systemmay
                         && current.systemsupplements == class.systemsupplements
+                        && current.systemexcludes == class.systemexcludes
+                        && current.must == class.must
+                        && current.may == class.may
+                        && current.supplements == class.supplements
+                        && current.excludes == class.excludes
                 })
         })
 }

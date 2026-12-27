@@ -160,6 +160,14 @@ impl KeyObjectManagement {
                 entry.attribute_equality(Attribute::Class, &EntryClass::KeyObject.into())
             })
             .try_for_each(|entry| {
+                let is_registration_policy = entry
+                    .attribute_equality(Attribute::Class, &PartialValue::new_iutf8(REGISTRATION));
+                let retain = Attribute::from(KEY_ACTION_RETAIN);
+                let retain_replaced_keys = entry.attribute_pres(&retain);
+                if retain_replaced_keys && !is_registration_policy {
+                    return Err(OperationError::InvalidEntryState);
+                }
+
                 // The entry should not have set any type of KeyObject at this point.
                 // Should we force delete those attrs here just in case?
                 entry.remove_ava(Attribute::Class, &EntryClass::KeyObjectInternal.into());
@@ -223,10 +231,7 @@ impl KeyObjectManagement {
                     key_object.rotate_keys(rotation_time, &txn_cid)?;
                 }
 
-                // pop_ava records a change even when the attribute is absent. Ordinary
-                // key objects must not acquire a change for an uninstalled DCR action.
-                let retain = Attribute::from(KEY_ACTION_RETAIN);
-                if entry.attribute_pres(&retain) && entry.pop_ava(&retain).is_some() {
+                if retain_replaced_keys && entry.pop_ava(&retain).is_some() {
                     key_object.jws_es256_retain_replaced(valid_from, &txn_cid)?;
                 }
 
@@ -244,15 +249,12 @@ impl KeyObjectManagement {
                     // and so a same-second rotation can retain its predecessor.
                     // Later DCR assertions use wall time independently of the
                     // Lamport revision or the status of superseded keys.
-                    let assert_at = if entry.attribute_equality(
-                        Attribute::Class,
-                        &PartialValue::new_iutf8(REGISTRATION),
-                    ) && !key_object.jws_es256_kid().is_empty()
-                    {
-                        valid_from
-                    } else {
-                        Duration::ZERO
-                    };
+                    let assert_at =
+                        if is_registration_policy && !key_object.jws_es256_kid().is_empty() {
+                            valid_from
+                        } else {
+                            Duration::ZERO
+                        };
                     key_object.jws_es256_assert(assert_at, &txn_cid)?;
                 }
 

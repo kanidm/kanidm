@@ -427,7 +427,7 @@ mod tests {
                     service_account,
                     custom_field: NOTHING,
                     scim_outbound: NOTHING,
-                    dynamic_registration_available: false,
+                    dynamic_registration_available: true,
                 },
                 "{groups:?}"
             );
@@ -464,7 +464,7 @@ mod tests {
                     service_account: expected,
                     custom_field: NOTHING,
                     scim_outbound: NOTHING,
-                    dynamic_registration_available: false,
+                    dynamic_registration_available: true,
                 },
                 "{manager}"
             );

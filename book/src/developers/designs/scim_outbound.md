@@ -1,6 +1,8 @@
 # Outbound SCIM provisioning
 
-> This SCIM-only extraction is dormant in 1.13. It retains the agreed 1.14 target; activation requires a separate schema and security review. DCR and private-profile runtime changes remain separate work. Evidence recorded below describes the source integration tree and its historical disposable rehearsals; current extraction validation is recorded in its PR. See [extraction provenance](scim_outbound_provenance.md).
+> The 1.14 candidate installs outbound SCIM and OAuth2 dynamic registration at domain level 18.
+> Each requires its own administrator opt-in. The proposed person-profile workflow remains separate.
+> Earlier rehearsals describe the [original extraction](scim_outbound_provenance.md).
 
 Kanidm exports SCIM Users and reconciles them as directory assignments change. Each destination has an address policy
 and requires verified provider compatibility. Stalwart is the first mail pilot. Its mail and sign-in results apply to
@@ -8,14 +10,12 @@ the tested configuration. A provider limitation can block that deployment withou
 
 **Design status.** Decisions describe agreed behaviour for the downstream fork. Proposed implementation details and
 pilot criteria still need verification. Code references use `andrewreid/kanidm` at `616dea99` (1.13.0-dev). The
-[DCR design](https://github.com/andrewreid/kanidm/blob/60a8f5af773c21c74870a78dae4627ce6ebd3f3f/book/src/developers/designs/oauth2_dynamic_registration.md) owns registration, client identity and grant lifecycle. This document owns
+[DCR design](oauth2_dynamic_registration.md) owns registration, client identity and grant lifecycle. This document owns
 provisioning and mailbox selection. The [implementation plan](scim_outbound_implementation.md) covers both designs.
 
-**Release target.** Domain level 1.14 is the agreed target for generic outbound SCIM and private profile storage. The
-running 1.13 release keeps these features disabled. Review the migration, identifiers, access controls and mixed-version
-safeguards before raising the target. Installing private records does not enable group admissions. Dynamic registration
-has its own schema review. Each capability must work in a multi-master deployment from its first release. They can ship
-independently.
+**Release target.** Level 18 accepts replication only from level 18. Upgrade every replica to a build with the
+same schema before enabling either capability. This includes replacing any earlier level-18 test builds.
+SCIM works independently of registration and profile assignment.
 
 - **Plan** — [MVP](#stalwart-mvp), [delivery phases](#implementation-plan) and
   [open decisions](#remaining-decisions-and-verification)
@@ -1337,11 +1337,15 @@ must keep the same assignment and provider ID and recover safely after a lost re
 
 #### Address reuse
 
-**Pilot decision.** Reserve current and former login addresses against reassignment, including as aliases, even after
-suspension or manual deletion. Preserve reservations independently of the person and rule. Stalwart administrators must
-enforce the same restriction on direct changes, including group and domain aliases. Kanidm cannot prevent out-of-band
-edits. Verify which names Stalwart accepts for login and require a way to enforce this restriction before relying on
-address-based access. Treat uncertain addresses as reserved.
+**Exporter boundary.** [RFC 7643](https://www.rfc-editor.org/rfc/rfc7643.html#section-3.1) defines a stable,
+non-reassignable resource `id` and requires unique current [user names](https://www.rfc-editor.org/rfc/rfc7643.html#section-4.1.1).
+The receiver controls how it reuses former addresses. Kanidm retains its own links and conflicting or uncertain
+claims independently of the person and rule. It never transfers an existing link based on an address match.
+Keep provider-specific reuse checks separate from generic SCIM acceptance.
+
+**Mail sign-in boundary.** If access tokens identify mailboxes by address, the receiver must prevent an old grant
+from resolving to a new owner, including through aliases, renames, suspension or deletion. Verify all administrative
+paths before enabling this sign-in mode. Provisioning can run while address-based access stays disabled.
 
 A stable provider ID protects a SCIM update. It cannot prevent an old introspection result from opening a new owner's
 inbox when Stalwart looks up the returned address. Defer transfers and configurable immediate or delayed reuse. Removing
