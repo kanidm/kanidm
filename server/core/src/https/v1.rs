@@ -3367,7 +3367,10 @@ pub(crate) fn route_setup(state: ServerState) -> Router<ServerState> {
             "/v1/oauth2/{rs_name}/_registration/_query",
             post(super::oauth2_registration::query),
         )
-        .route("/v1/scim_outbound", post(super::v1_scim_outbound::mutate))
+        .route(
+            "/v1/scim_outbound",
+            get(super::v1_scim_outbound::list).post(super::v1_scim_outbound::mutate),
+        )
         .route(
             "/v1/scim_outbound/{id}/_query",
             post(super::v1_scim_outbound::query),

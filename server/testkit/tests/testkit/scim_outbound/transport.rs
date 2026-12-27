@@ -638,6 +638,7 @@ async fn stale_update_preserves_concurrent_edit() {
     for etags in [Etags::Strong, Etags::Weak] {
         let local = local(Behaviour {
             etags,
+            emails_are_aliases: true,
             ..Behaviour::default()
         })
         .await;

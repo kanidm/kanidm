@@ -307,9 +307,7 @@ fn mail_config(tx: &mut QueryServerWriteTransaction) -> Config {
         tx,
         Uuid::new_v4(),
         Url::parse("https://mail.example.org/scim").unwrap(),
-        AddressPolicy::Stalwart {
-            domains: ["example.org".into()].into(),
-        },
+        managed_alias_policy(&["example.org"]),
     )
     .unwrap()
 }

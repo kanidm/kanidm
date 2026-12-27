@@ -44,10 +44,34 @@ test("navigation", async ({ page }) => {
 
 test("navigation shows only what the session supports", async ({ page, api }) => {
   // Including hints that this client doesn't know.
-  api.session = json({ ...ALICE, ui_hints: ["posixaccount", "future"] });
+  api.session = json({ ...ALICE, ui_hints: ["experimentalfeatures", "posixaccount", "future"] });
   await page.goto("/ui/");
   await expect(navigation(page).getByRole("link")).toHaveText(["Applications", "Profile"]);
 });
+
+for (const access of [
+  { view: false, create: false },
+  { view: true, create: false },
+  { view: false, create: true },
+]) {
+  test(`SCIM navigation follows administration permission (view=${access.view}, create=${access.create})`, async ({
+    page,
+    api,
+  }) => {
+    api.directory.administration.scim_outbound = access;
+    const administration = page.waitForResponse("**/v1/self/_administration");
+    await page.goto("/ui/");
+    await administration;
+    const provisioning = navigation(page).getByRole("link", { name: "Outbound SCIM" });
+    if (access.view || access.create) {
+      await expect(provisioning).toBeVisible();
+      await expect(navigation(page).getByText("Administration")).toBeVisible();
+      await expect(provisioning).toHaveAttribute("href", "/ui/scim-outbound");
+    } else {
+      await expect(provisioning).toHaveCount(0);
+    }
+  });
+}
 
 test("address without a trailing slash", async ({ page }) => {
   expect((await page.goto("/ui"))?.status()).toBe(200);

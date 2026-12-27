@@ -1253,6 +1253,7 @@ async fn test_repl_scim_outbound_rejects_mixed_levels(
     server_b: &QueryServer,
 ) {
     use crate::idm::scim_outbound::storage::{check_schema, AddressPolicy, Config};
+    use kanidm_proto::scim_outbound::{EmailMode, UsernameFormat};
     let ct = duration_from_epoch_now();
     let mut consumer = server_b.write(ct).await.unwrap();
     repl_initialise(&mut server_a.read().await.unwrap(), &mut consumer).unwrap();
@@ -1263,14 +1264,21 @@ async fn test_repl_scim_outbound_rejects_mixed_levels(
         .internal_apply_domain_migration(DOMAIN_LEVEL_1_14)
         .unwrap();
     let destination = Uuid::new_v4();
+    let policy = AddressPolicy {
+        username_format: UsernameFormat::Email,
+        allowed_domains: ["example.org".into(), "consulting.example.org".into()].into(),
+        email_mode: EmailMode::ManagedAliases,
+        one_per_person_per_domain: false,
+    };
     Config::create(
         &mut supplier,
         destination,
         Url::parse("https://provider.example.org/scim/v2").unwrap(),
-        AddressPolicy::Generic,
+        policy.clone(),
     )
     .unwrap();
     let before = Config::read(&mut supplier, destination).unwrap();
+    assert_eq!(before.policy, policy);
     supplier.commit().unwrap();
 
     assert_incompatible_supplier(server_a, server_b).await;
@@ -1327,7 +1335,7 @@ async fn test_repl_scim_destination_recycle_and_revive_are_not_progress(
         &mut supplier,
         destination,
         Url::parse("https://provider.example.org/scim/v2").unwrap(),
-        AddressPolicy::Generic,
+        AddressPolicy::default(),
     )
     .unwrap();
     let original = supplier

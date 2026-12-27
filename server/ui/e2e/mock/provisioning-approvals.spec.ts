@@ -23,7 +23,12 @@ const status = {
   last_credential_test: null,
   configured: true,
   endpoint: null,
-  policy: { Stalwart: { domains: ["example.org"] } },
+  policy: {
+    username_format: "email",
+    allowed_domains: ["example.org"],
+    email_mode: "managed_aliases",
+    one_per_person_per_domain: true,
+  },
   designation: null,
   loss_threshold: 0,
   pending_suspensions: 0,
@@ -47,7 +52,6 @@ const status = {
 test.beforeEach(({ api }) => {
   api.session = json({
     ...ALICE,
-    ui_hints: ["experimentalfeatures"],
     privilege: { state: "active", expires_at: ALICE.expires_at },
   });
 });

@@ -1,4 +1,5 @@
 use super::*;
+use kanidm_proto::scim_outbound::{EmailMode, UsernameFormat};
 use time::OffsetDateTime;
 
 const DEST: Uuid = uuid!("20b251c4-f496-4b05-9429-71296e73ce05");
@@ -44,8 +45,11 @@ fn consulting() -> Rule<'static> {
 fn destination() -> Destination<'static> {
     Destination {
         id: DEST,
-        policy: Policy::Stalwart {
-            domains: &["example.org", "consulting.example.org"],
+        policy: AddressPolicy {
+            username_format: UsernameFormat::Email,
+            allowed_domains: ["example.org".into(), "consulting.example.org".into()].into(),
+            email_mode: EmailMode::ManagedAliases,
+            one_per_person_per_domain: true,
         },
         observations: BTreeMap::from([(STAFF_ID, ABSENT), (CONSULTING_ID, ABSENT)]),
         claims: Some(&[]),
@@ -401,7 +405,7 @@ fn alias_grant_alone_never_qualifies_or_prevents_suspension() {
 }
 
 #[test]
-fn required_primary_and_stalwart_domain_policy() {
+fn primary_format_and_allowed_domains() {
     let entry = person(SAM, "sam").into_sealed_committed();
     let sam = Person::Committed(&entry);
     let mut dest = destination();
@@ -421,23 +425,7 @@ fn required_primary_and_stalwart_domain_policy() {
         assert_eq!(result.issues, [issue]);
     }
 
-    let first = staff();
-    let second = Rule {
-        sources: first.sources,
-        approved_primary: Some(Primary::Fixed("another@EXAMPLE.ORG")),
-        ..consulting()
-    };
-    let batch = [(sam, &first), (sam, &second)];
-    let conflicts = dest.evaluate(NOW, batch);
-    for result in conflicts.values() {
-        assert_eq!(result.action, Action::Hold);
-        assert_eq!(result.issues, [Issue::DomainConflict]);
-    }
-    dest.policy = Policy::Generic;
-    assert!(dest
-        .evaluate(NOW, batch)
-        .values()
-        .all(|r| r.action == Action::Create));
+    dest.policy = AddressPolicy::default();
     let non_mail = Rule {
         approved_primary: Some(Primary::LowercaseName { suffix: "" }),
         ..staff()
@@ -445,6 +433,122 @@ fn required_primary_and_stalwart_domain_policy() {
     let result = evaluate_one(&dest, sam, &non_mail, NOW);
     assert_eq!(result.login.as_deref(), Some("sam"));
     assert_eq!(result.action, Action::Create);
+}
+
+#[test]
+fn domain_cap_is_independent_of_email_mode() {
+    let entry = person(SAM, "sam").into_sealed_committed();
+    let sam = Person::Committed(&entry);
+    let mut dest = destination();
+    let first = staff();
+    let second = Rule {
+        sources: first.sources,
+        approved_primary: Some(Primary::Fixed("another@EXAMPLE.ORG")),
+        ..consulting()
+    };
+    let batch = [(sam, &first), (sam, &second)];
+    let allowed_domains = std::mem::take(&mut dest.policy.allowed_domains);
+    for mode in [EmailMode::Contacts, EmailMode::ManagedAliases] {
+        dest.policy.email_mode = mode;
+        if mode == EmailMode::ManagedAliases {
+            dest.policy.allowed_domains.clone_from(&allowed_domains);
+        }
+        dest.policy.one_per_person_per_domain = true;
+        for result in dest.evaluate(NOW, batch).values() {
+            assert_eq!(result.action, Action::Hold);
+            assert_eq!(result.issues, [Issue::DomainConflict]);
+        }
+        dest.policy.one_per_person_per_domain = false;
+        for result in dest.evaluate(NOW, batch).values() {
+            assert_eq!(result.action, Action::Create);
+            assert!(result.issues.is_empty());
+        }
+    }
+}
+
+#[test]
+fn email_contacts_do_not_manage_or_claim_aliases() {
+    let entry = person(SAM, "sam").into_sealed_committed();
+    let sam = Person::Committed(&entry);
+    let mut dest = destination();
+    dest.policy = AddressPolicy {
+        username_format: UsernameFormat::Email,
+        ..AddressPolicy::default()
+    };
+    let rule = Rule {
+        approved_primary: Some(Primary::Fixed("sam@any.example")),
+        ..staff()
+    };
+    let claims = [("sam@any.example", Claim::ProviderAlias("contact-owner"))];
+    dest.claims = Some(&claims);
+    assert_eq!(evaluate_one(&dest, sam, &rule, NOW).action, Action::Create);
+
+    let aliases = [(STAFF_GROUP, alias(true, "staff@any.example"))].into();
+    let with_alias = Rule {
+        aliases: Some(&aliases),
+        ..rule
+    };
+    let rejected = evaluate_one(&dest, sam, &with_alias, NOW);
+    assert_eq!(rejected.action, Action::Hold);
+    assert_eq!(rejected.issues, [Issue::InvalidAlias]);
+    assert_eq!(rejected.aliases, AliasPlan::default());
+
+    dest.policy.email_mode = EmailMode::ManagedAliases;
+    dest.claims = Some(&[]);
+    assert_eq!(
+        evaluate_one(&dest, sam, &with_alias, NOW).issues,
+        [Issue::DomainNotAllowed, Issue::InvalidAlias]
+    );
+    dest.policy.allowed_domains = ["ANY.EXAMPLE".into()].into();
+    dest.claims = Some(&claims);
+    assert_eq!(
+        evaluate_one(&dest, sam, &with_alias, NOW).issues,
+        [Issue::AliasConflict]
+    );
+    dest.claims = Some(&[]);
+    let routed = evaluate_one(&dest, sam, &with_alias, NOW);
+    assert_eq!(routed.action, Action::Create);
+    assert_eq!(
+        routed.aliases.add,
+        BTreeSet::from(["staff@any.example".to_string()])
+    );
+}
+
+#[test]
+fn invalid_policy_holds_assigned_writes_and_allows_verified_suspension() {
+    let entry = person(SAM, "sam").into_sealed_committed();
+    let sam = Person::Committed(&entry);
+    let mut dest = provisioned();
+    let removed = Rule {
+        sources: Some(&[]),
+        ..staff()
+    };
+    for (policy, issue) in [
+        (
+            AddressPolicy {
+                username_format: UsernameFormat::Email,
+                email_mode: EmailMode::ManagedAliases,
+                ..AddressPolicy::default()
+            },
+            Issue::DomainNotAllowed,
+        ),
+        (
+            AddressPolicy {
+                one_per_person_per_domain: true,
+                ..AddressPolicy::default()
+            },
+            Issue::InvalidPrimary,
+        ),
+    ] {
+        dest.policy = policy;
+        let assigned = evaluate_one(&dest, sam, &staff(), NOW);
+        assert_eq!(assigned.action, Action::Hold);
+        assert_eq!(assigned.issues, [issue]);
+        assert_eq!(
+            evaluate_one(&dest, sam, &removed, NOW).action,
+            Action::Suspend
+        );
+    }
 }
 
 #[test]
@@ -626,7 +730,7 @@ fn case_only_login_change_preserves_the_confirmed_spelling() {
 }
 
 #[test]
-fn retained_mailbox_still_occupies_its_stalwart_domain() {
+fn retained_link_still_counts_toward_the_domain_cap() {
     let entry = person(SAM, "sam").into_sealed_committed();
     let sam = Person::Committed(&entry);
     let mut dest = provisioned();

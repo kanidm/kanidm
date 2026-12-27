@@ -9,7 +9,7 @@ use axum::{
 };
 use kanidm_proto::{
     internal::OperationError,
-    scim_outbound::{Mutation, Query, Reply},
+    scim_outbound::{Destinations, Mutation, Query, Reply},
 };
 use uuid::Uuid;
 
@@ -25,6 +25,19 @@ fn decode<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, OperationError> 
     // Never reflect a decoder error from a credential-bearing request.
     body.map(|Json(payload)| payload)
         .map_err(|_| OperationError::InvalidValueState)
+}
+
+pub(super) async fn list(
+    State(state): State<ServerState>,
+    Extension(kopid): Extension<KOpId>,
+    VerifiedClientInformation(auth): VerifiedClientInformation,
+) -> Result<Json<Destinations>, Response> {
+    state
+        .qe_r_ref
+        .outbound_list(auth, kopid.eventid)
+        .await
+        .map(Json)
+        .map_err(error)
 }
 
 pub(super) async fn query(

@@ -121,6 +121,7 @@ function Destination({ id }: { id: string }) {
             key={JSON.stringify([
               status.data.revision,
               status.data.access,
+              status.data.policy,
               status.data.designation,
               status.data.local_activation,
               session.privilege.state,
@@ -292,9 +293,27 @@ function Summary({ status: s, checkedAt }: { status: Status; checkedAt: number }
             ? [
                 [
                   t("scim.policy"),
-                  s.policy === "Generic"
-                    ? t("scim.generic")
-                    : t("scim.stalwart", { domains: s.policy.Stalwart.domains.join(", ") }),
+                  t("scim.policySummary", {
+                    username:
+                      s.policy.username_format === "email"
+                        ? t("scim.emailUsernames")
+                        : t("scim.unrestrictedUsernames"),
+                    email:
+                      s.policy.email_mode === "managed_aliases"
+                        ? t("scim.managedAliases")
+                        : t("scim.contactAddresses"),
+                  }),
+                ],
+                [
+                  t("scim.allowedDomains"),
+                  s.policy.allowed_domains.join(", ") ||
+                    (s.policy.email_mode === "managed_aliases"
+                      ? t("scim.noDomainsAllowed")
+                      : t("scim.noDomainRestriction")),
+                ],
+                [
+                  t("scim.primaryDomainCap"),
+                  s.policy.one_per_person_per_domain ? t("scim.oneAccount") : t("scim.none"),
                 ],
               ]
             : []),

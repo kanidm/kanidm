@@ -672,6 +672,17 @@ impl Filter<FilterInvalid> {
         }
     }
 
+    pub(crate) fn join_parts_or(parts: Vec<Self>) -> Option<Self> {
+        if parts.is_empty() {
+            return None;
+        }
+        Some(Filter {
+            state: FilterInvalid {
+                inner: FilterComp::Or(parts.into_iter().map(|part| part.state.inner).collect()),
+            },
+        })
+    }
+
     /// ⚠️  - Bypass the schema state machine and force the filter to be considered valid.
     /// This is a TEST ONLY method and will never be exposed in production.
     #[cfg(test)]

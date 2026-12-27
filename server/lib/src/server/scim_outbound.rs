@@ -9,9 +9,8 @@ use crate::{
     idm::scim_outbound::{
         admin::{Inputs, Revalidation},
         assignment_id,
-        storage::{AddressPolicy, Assignment, Config, Handover, Health, Outcome, Request, User},
-        Claim, Destination, Eligibility, Evaluation, Observation, Person, Policy, Provider, Rule,
-        Source,
+        storage::{Assignment, Config, Handover, Health, Outcome, Request, User},
+        Claim, Destination, Eligibility, Evaluation, Observation, Person, Provider, Rule, Source,
     },
     migration_data::scim_outbound::{CONFIG, DESTINATION},
 };
@@ -254,6 +253,10 @@ impl Snapshot {
             .handover(&self.config, !self.assignments.is_empty())
     }
 
+    pub(crate) fn candidate(&self, assignment: &Uuid) -> Option<(Uuid, Uuid)> {
+        self.candidates.get(assignment).copied()
+    }
+
     /// The Users of an inventory that carry an assignment's identifier, but aren't linked to it.
     pub fn unresolved<'a>(
         &'a self,
@@ -261,10 +264,42 @@ impl Snapshot {
     ) -> impl Iterator<Item = (Uuid, &'a User)> {
         inventory.iter().filter_map(|user| {
             let id: Uuid = user.external_id.as_ref()?.parse().ok()?;
+            if id.get_version() != Some(uuid::Version::Sha1) {
+                return None;
+            }
             let link = self.assignments.get(&id).and_then(Assignment::link);
             link.is_none_or(|link| link.provider_id != user.id)
                 .then_some((id, user))
         })
+    }
+
+    /// Correlate assignment IDs even for people who no longer qualify or were removed.
+    pub(crate) fn correlate<'a>(
+        &self,
+        tx: &mut impl QueryServerTransaction<'a>,
+        wanted: &BTreeSet<Uuid>,
+    ) -> Result<BTreeMap<Uuid, (Uuid, Uuid)>, OperationError> {
+        let mut known = BTreeMap::new();
+        if wanted.is_empty() {
+            return Ok(known);
+        }
+        let people = tx.internal_search(filter_all!(f_or!([
+            f_eq(Attribute::Class, EntryClass::Person.into()),
+            f_eq(Attribute::Class, EntryClass::Recycled.into()),
+            f_eq(Attribute::Class, EntryClass::Tombstone.into())
+        ])))?;
+        for person in people.iter().map(|entry| entry.get_uuid()) {
+            for rule in self.config.rules.keys() {
+                let id = assignment_id(self.config.id, person, *rule);
+                if wanted.contains(&id) {
+                    known.insert(id, (person, *rule));
+                    if known.len() == wanted.len() {
+                        return Ok(known);
+                    }
+                }
+            }
+        }
+        Ok(known)
     }
 
     /// Find the people of unresolved Users, including those who no longer qualify or were removed.
@@ -276,23 +311,8 @@ impl Snapshot {
         inventory: &[User],
     ) -> Result<BTreeSet<Unresolved>, OperationError> {
         let found: Vec<_> = self.unresolved(inventory).collect();
-        let mut known = BTreeMap::new();
-        if !found.is_empty() {
-            let people = tx.internal_search(filter_all!(f_or!([
-                f_eq(Attribute::Class, EntryClass::Person.into()),
-                f_eq(Attribute::Class, EntryClass::Recycled.into()),
-                f_eq(Attribute::Class, EntryClass::Tombstone.into())
-            ])))?;
-            let wanted: BTreeSet<_> = found.iter().map(|(id, _)| *id).collect();
-            for person in people.iter().map(|entry| entry.get_uuid()) {
-                for rule in self.config.rules.keys() {
-                    let id = assignment_id(self.config.id, person, *rule);
-                    if wanted.contains(&id) {
-                        known.insert(id, (person, *rule));
-                    }
-                }
-            }
-        }
+        let wanted = found.iter().map(|(id, _)| *id).collect();
+        let known = self.correlate(tx, &wanted)?;
         let eligibility = self.evaluate(now, &BTreeMap::new(), None, |all| {
             all.into_iter()
                 .map(|(id, result)| (id, result.eligibility))
@@ -330,22 +350,6 @@ impl Snapshot {
         inventory: Option<&[User]>,
         decide: impl FnOnce(BTreeMap<Uuid, Evaluation<'_>>) -> R,
     ) -> R {
-        let rules: BTreeMap<_, _> = self
-            .candidates
-            .values()
-            .map(|key @ (_, id)| {
-                let rule = match (self.inputs.get(key), self.config.rules.get(id)) {
-                    (Some(inputs), Some(config)) => inputs.rule(*id, config),
-                    _ => Rule::unknown(*id),
-                };
-                (*key, rule)
-            })
-            .collect();
-
-        let domains: Vec<_> = match &self.config.policy {
-            AddressPolicy::Generic => Vec::new(),
-            AddressPolicy::Stalwart { domains } => domains.iter().map(String::as_str).collect(),
-        };
         let claims: Option<Vec<_>> = inventory.map(|users| {
             let history = self.assignments.values().flat_map(Assignment::claims);
             let logins = users
@@ -358,30 +362,81 @@ impl Snapshot {
             });
             history.chain(logins).chain(aliases).collect()
         });
+        self.evaluate_with_evidence(
+            now,
+            claims.as_deref(),
+            |id| Observation {
+                link: self.assignments.get(id).and_then(Assignment::link),
+                provider: match observed.get(id) {
+                    Some(Observed::Incomplete) => Provider::Incomplete,
+                    Some(Observed::Uncertain) => Provider::Uncertain,
+                    Some(Observed::Absent) => Provider::Absent,
+                    Some(Observed::User(user)) => provider(id, user),
+                    None => self.find(id, inventory),
+                },
+            },
+            decide,
+        )
+    }
+
+    /// Review committed directory inputs and durable reservations offline.
+    /// The provider remains unknown, including for assignments with no history.
+    pub(crate) fn evaluate_local<R>(
+        &self,
+        decide: impl FnOnce(BTreeMap<Uuid, Evaluation<'_>>) -> R,
+    ) -> R {
+        let claims: Vec<_> = self
+            .assignments
+            .values()
+            .flat_map(Assignment::claims)
+            .collect();
+        self.evaluate_with_evidence(
+            self.read_at,
+            Some(&claims),
+            |id| {
+                let row = self.assignments.get(id);
+                let provider = if row.is_some_and(Self::outstanding_create) {
+                    Provider::Uncertain
+                } else {
+                    Provider::Incomplete
+                };
+                Observation {
+                    link: row.and_then(Assignment::link),
+                    provider,
+                }
+            },
+            decide,
+        )
+    }
+
+    fn evaluate_with_evidence<'s, R>(
+        &'s self,
+        now: Duration,
+        claims: Option<&'s [(&'s str, Claim<'s>)]>,
+        observation: impl Fn(&Uuid) -> Observation<'s>,
+        decide: impl FnOnce(BTreeMap<Uuid, Evaluation<'s>>) -> R,
+    ) -> R {
+        let rules: BTreeMap<_, _> = self
+            .candidates
+            .values()
+            .map(|key @ (_, id)| {
+                let rule = match (self.inputs.get(key), self.config.rules.get(id)) {
+                    (Some(inputs), Some(config)) => inputs.rule(*id, config),
+                    _ => Rule::unknown(*id),
+                };
+                (*key, rule)
+            })
+            .collect();
+
         let destination = Destination {
             id: self.config.id,
-            policy: match self.config.policy {
-                AddressPolicy::Generic => Policy::Generic,
-                AddressPolicy::Stalwart { .. } => Policy::Stalwart { domains: &domains },
-            },
+            policy: self.config.policy.clone(),
             observations: self
                 .candidates
                 .keys()
-                .map(|id| {
-                    let observation = Observation {
-                        link: self.assignments.get(id).and_then(Assignment::link),
-                        provider: match observed.get(id) {
-                            Some(Observed::Incomplete) => Provider::Incomplete,
-                            Some(Observed::Uncertain) => Provider::Uncertain,
-                            Some(Observed::Absent) => Provider::Absent,
-                            Some(Observed::User(user)) => provider(id, user),
-                            None => self.find(id, inventory),
-                        },
-                    };
-                    (*id, observation)
-                })
+                .map(|id| (*id, observation(id)))
                 .collect(),
-            claims: claims.as_deref(),
+            claims,
         };
 
         let candidates = self
@@ -406,6 +461,16 @@ impl Snapshot {
         decide(destination.evaluate(now, candidates))
     }
 
+    fn outstanding_create(row: &Assignment) -> bool {
+        row.attempts.last().is_some_and(|last| {
+            matches!(last.request, Request::Create { .. })
+                && matches!(
+                    last.outcome,
+                    Outcome::Uncertain | Outcome::Unverified { .. }
+                )
+        })
+    }
+
     /// What the inventory shows about an assignment.
     fn find<'a>(&self, id: &Uuid, inventory: Option<&'a [User]>) -> Provider<'a> {
         let Some(users) = inventory else {
@@ -419,14 +484,7 @@ impl Snapshot {
                 .find(|user| user.id == link.provider_id)
                 .map_or(Provider::Absent, |user| provider(id, user));
         }
-        let outstanding = row.and_then(|row| row.attempts.last()).is_some_and(|last| {
-            matches!(last.request, Request::Create { .. })
-                && matches!(
-                    last.outcome,
-                    Outcome::Uncertain | Outcome::Unverified { .. }
-                )
-        });
-        if outstanding
+        if row.is_some_and(Self::outstanding_create)
             || users
                 .iter()
                 .any(|user| user.external_id.as_ref() == Some(&external_id))

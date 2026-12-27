@@ -43,6 +43,7 @@ async fn local(behaviour: Behaviour) -> Local {
     start(
         Behaviour {
             domains,
+            emails_are_aliases: true,
             ..behaviour
         },
         suffixes,

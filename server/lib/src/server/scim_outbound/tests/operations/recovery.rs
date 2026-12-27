@@ -59,6 +59,9 @@ async fn recovery_requires_both_attestations_and_preserves_unresolved(server: &Q
     let foreign = assignment_id(DEST, Uuid::new_v4(), STAFF);
     lab.fixture
         .add_local_user("unresolved@example.org", Some(&foreign.to_string()));
+    let unrelated = Uuid::new_v4();
+    lab.fixture
+        .add_local_user("unrelated@example.org", Some(&unrelated.to_string()));
     let accepted = review(&lab, &actor).await;
     assert_eq!(accepted.unresolved, 1);
     let before = health(&lab).await;
@@ -86,6 +89,7 @@ async fn recovery_requires_both_attestations_and_preserves_unresolved(server: &Q
     assert!(!lab.status(&actor).await.health.recovery_required);
     let report = lab.writer.reconcile(DEST).await;
     assert_eq!(report.unresolved, 1);
+    assert!(!report.assignments.contains_key(&unrelated));
     assert_eq!(
         report.assignments.get(&foreign),
         Some(&Status::Held(Hold::Issues(vec![

@@ -1,5 +1,6 @@
 import type { Request, Route } from "@playwright/test";
 import * as v from "valibot";
+import type { Administration } from "../../src/api/administration.ts";
 import { CLIENT_ATTRIBUTES, changeClient } from "./clients.ts";
 import { MockCustomFields, type MockField } from "./customFields.ts";
 import { createToken, revokeToken } from "./tokens.ts";
@@ -174,7 +175,7 @@ const ATTRIBUTES = v.looseObject({});
 
 /** People, groups, OAuth2 clients and service accounts as kanidmd answers them, for the filters that the client uses. */
 export class MockDirectory {
-  administration = {
+  administration: Omit<Administration, "custom_field"> = {
     person: { view: false, create: false },
     group: { view: false, create: false },
     oauth2_client: { view: false, create: false },

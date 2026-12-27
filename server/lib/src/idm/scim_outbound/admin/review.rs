@@ -1,4 +1,6 @@
 use super::*;
+use crate::server::scim_outbound::Snapshot;
+use kanidm_proto::scim_outbound::{EnableAccount, EnablePreview, Issue};
 
 fn qualify<'a>(
     dest: &Destination<'a>,
@@ -31,6 +33,7 @@ fn display_changed(old: &RuleConfig, next: &RuleConfig) -> bool {
 // selectors, preserving every mapping and its stable ID.
 fn retired_cleanup(old: &RuleConfig, next: &RuleConfig) -> bool {
     next.retired
+        && old.name == next.name
         && old.primary == next.primary
         && !display_changed(old, next)
         && next.sources.is_subset(&old.sources)
@@ -48,23 +51,115 @@ fn retired_cleanup(old: &RuleConfig, next: &RuleConfig) -> bool {
         })
 }
 
-struct Validation<'a, 'b> {
-    policy: &'a Policy<'b>,
+struct Validation<'a> {
     published: &'a mapping::Published,
     reapprove: bool,
 }
 
 impl Target {
+    fn preview_subject_visible<'a>(
+        &self,
+        tx: &mut impl QueryServerTransaction<'a>,
+        ident: &Identity,
+        person: Uuid,
+        rule: Uuid,
+    ) -> bool {
+        self.config.rules.get(&rule).is_some_and(|config| {
+            source_access(tx, ident, Source::Person(person))
+                .is_ok_and(|access| scope_visible(&access) && mapping_visible(&access, config))
+        })
+    }
+
+    pub(super) fn preview_enable<'a>(
+        &self,
+        tx: &mut impl QueryServerTransaction<'a>,
+        ident: &Identity,
+        now: Duration,
+    ) -> Result<Reply> {
+        if ident.access_scope() != AccessScope::ReadWrite
+            || !self.can(CONFIGURE)
+            || !self.visible(RULES)
+        {
+            return Ok(Reply::EnablePreview(None));
+        }
+        let snapshot = Snapshot::read_at(tx, self.config.id, now)?;
+        if !self
+            .rule_visibility(tx, ident, Some(&snapshot.assignments))
+            .can_enable()
+        {
+            return Ok(Reply::EnablePreview(None));
+        }
+
+        let Some((accounts, visible)) = snapshot.evaluate_local(|results| -> Result<_> {
+            let mut accounts = Vec::new();
+            let mut visible = BTreeSet::new();
+            for (assignment, mut row) in results {
+                match row.eligibility {
+                    Eligibility::Assigned => {}
+                    Eligibility::Unknown if row.provider_id.is_none() => {
+                        // A purged subject cannot qualify for a new account. Its
+                        // historical reservation still participates in evaluation.
+                        if row.issues.contains(&Issue::UnknownPerson)
+                            && source_removed(tx, Source::Person(row.person))?
+                        {
+                            continue;
+                        }
+                        return Ok(None);
+                    }
+                    Eligibility::Unknown | Eligibility::ConfirmedRemoval => continue,
+                }
+                // A linked account can also contribute competing mapping values.
+                if !self.preview_subject_visible(tx, ident, row.person, row.rule) {
+                    return Ok(None);
+                }
+                visible.insert(assignment);
+                if row.provider_id.is_some() {
+                    continue;
+                }
+                row.issues
+                    .retain(|issue| *issue != Issue::IncompleteProvider);
+                accounts.push(EnableAccount {
+                    assignment,
+                    person: row.person,
+                    rule: row.rule,
+                    issues: row.issues,
+                });
+            }
+            Ok(Some((accounts, visible)))
+        })?
+        else {
+            return Ok(Reply::EnablePreview(None));
+        };
+
+        // Hidden live claimants can affect collision checks. Gate the whole
+        // preview consistently, regardless of whether their claims collide.
+        // Removed subjects retain opaque reservations.
+        if !accounts.is_empty() {
+            for (assignment, row) in &snapshot.assignments {
+                if !visible.contains(assignment)
+                    && row.claims().next().is_some()
+                    && !self.preview_subject_visible(tx, ident, row.person, row.rule)
+                    && !source_removed(tx, Source::Person(row.person))?
+                {
+                    return Ok(Reply::EnablePreview(None));
+                }
+            }
+        }
+        Ok(Reply::EnablePreview(Some(EnablePreview {
+            revision: self.config.revision,
+            accounts,
+        })))
+    }
+
     fn validate_rule<'a>(
         &self,
         tx: &mut impl QueryServerTransaction<'a>,
         ident: &Identity,
         id: Uuid,
         next: &RuleConfig,
-        validation: &Validation<'_, '_>,
+        validation: &Validation<'_>,
     ) -> Result<()> {
         let Validation {
-            policy,
             published,
             reapprove,
         } = *validation;
@@ -82,7 +177,8 @@ impl Target {
         let old_sources = previous.map_or(&empty, |r| &r.sources);
         let routing = reapprove || previous.is_none_or(|old| routing_changed(old, next));
         let display = reapprove || previous.is_none_or(|old| display_changed(old, next));
-        if routing || display || next.retired {
+        let renamed = previous.and_then(|old| old.name.as_ref()) != next.name.as_ref();
+        if renamed || routing || display || next.retired {
             require(self.can(RULES))?;
         }
         if routing {
@@ -91,7 +187,9 @@ impl Target {
         if display {
             require(self.can(DISPLAY))?;
         }
-        mapping::validate(next, policy).map_err(|_| OperationError::InvalidValueState)?;
+        storage::validate_name(next.name.as_deref())?;
+        mapping::validate(next, &self.config.policy)
+            .map_err(|_| OperationError::InvalidValueState)?;
         // Revocation must still allow retirement of a stale mapping.
         if !next.retired || routing || display {
             // Removing selectors from an already-retired rule preserves every
@@ -213,10 +311,9 @@ impl Target {
         } else if proposal.rules.is_empty() {
             return Err(OperationError::EmptyRequest);
         }
-        let domains = self.domains();
         let dest = Destination {
             id: self.config.id,
-            policy: self.policy(&domains),
+            policy: self.config.policy.clone(),
             claims: None,
             observations: BTreeMap::new(),
         };
@@ -228,7 +325,6 @@ impl Target {
                 *id,
                 next,
                 &Validation {
-                    policy: &dest.policy,
                     published: &published,
                     reapprove,
                 },
@@ -236,6 +332,7 @@ impl Target {
         }
 
         let mut losses = BTreeSet::new();
+        let mut additions = BTreeSet::new();
         // Never use a filtered person list for impact. Provider suspension does
         // not end a directory assignment, and additions cannot offset losses.
         if !proposal.rules.is_empty() {
@@ -271,6 +368,13 @@ impl Target {
                                 require(restricted.permits(&alias.value))?;
                             }
                         }
+                        if !before {
+                            additions.insert(Loss {
+                                assignment: assignment_id(self.config.id, person.get_uuid(), *id),
+                                person: person.get_uuid(),
+                                rule: *id,
+                            });
+                        }
                     } else {
                         losses.insert(Loss {
                             assignment: assignment_id(self.config.id, person.get_uuid(), *id),
@@ -286,6 +390,7 @@ impl Target {
             destination: self.config.id,
             proposal,
             losses,
+            additions,
             previous_threshold: self.config.loss_threshold,
         })
     }

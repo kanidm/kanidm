@@ -94,8 +94,10 @@ pub struct Behaviour {
     pub outage: Outage,
     /// The path before `/Users`. This can be empty.
     pub base_path: &'static str,
-    /// The domains that logins and aliases may use. If this is empty then they can be any text.
+    /// The domains that logins and routing aliases may use. Empty permits any text.
     pub domains: Vec<String>,
+    /// The login is the primary address and other emails participate in routing.
+    pub emails_are_aliases: bool,
     /// Refuse an alias that another User has as an alias or login. Logins are always unique.
     pub unique_aliases: bool,
     /// Refuse an `externalId` that another User already has.
@@ -120,6 +122,8 @@ pub struct Behaviour {
     pub store_aliases: bool,
     /// Return the User after creating it, and not only its location.
     pub return_created_user: bool,
+    /// Remove emails from successful POST and PATCH representations.
+    pub omit_change_emails: bool,
     /// Return attribute names in lower case.
     pub lower_case_names: bool,
     /// Refuse all creates because of a rate limit, with this `Retry-After`.
@@ -138,6 +142,7 @@ impl Default for Behaviour {
             outage: Outage::None,
             base_path: "/scim/v2",
             domains: Vec::new(),
+            emails_are_aliases: false,
             unique_aliases: true,
             unique_external_id: false,
             hidden_lists: 0,
@@ -150,6 +155,7 @@ impl Default for Behaviour {
             failed_read_id: None,
             store_aliases: true,
             return_created_user: true,
+            omit_change_emails: false,
             lower_case_names: false,
             rate_limit: None,
             store_external_id: true,
@@ -168,6 +174,7 @@ struct User {
     /// There is one setting for this, whoever changes it.
     active: bool,
     aliases: Vec<String>,
+    primary_email_override: Option<String>,
     created: SystemTime,
     version: u64,
     hidden_lists: usize,
@@ -287,6 +294,7 @@ impl Fixture {
             display_name: None,
             active: true,
             aliases: Vec::new(),
+            primary_email_override: None,
             created: SystemTime::now(),
             version: 1,
             hidden_lists: 0,
@@ -352,6 +360,15 @@ impl Fixture {
         let mut state = lock(&self.state);
         let user = state.users.get_mut(id).expect("User not found");
         user.aliases.push(alias.to_string());
+        user.version += 1;
+    }
+
+    /// Set the primary email shown by SCIM independently of the login.
+    #[allow(dead_code)]
+    pub fn set_local_primary_email(&self, id: &str, primary: &str) {
+        let mut state = lock(&self.state);
+        let user = state.users.get_mut(id).expect("User not found");
+        user.primary_email_override = Some(primary.to_owned());
         user.version += 1;
     }
 }
@@ -443,7 +460,7 @@ impl State {
             {
                 Err(error(StatusCode::SERVICE_UNAVAILABLE))
             }
-            Method::GET => Ok(self.user_response(StatusCode::OK, &id, &base)),
+            Method::GET => Ok(self.user_response(StatusCode::OK, &id, &base, false)),
             Method::PATCH => {
                 let etag = self.etag(&id);
                 if let (Some(expected), Some(etag)) = (header(IF_MATCH), etag) {
@@ -452,7 +469,7 @@ impl State {
                     }
                 }
                 self.patch(&id, &parse_body(request)?)?;
-                Ok(self.user_response(StatusCode::OK, &id, &base))
+                Ok(self.user_response(StatusCode::OK, &id, &base, true))
             }
             // The exporter never replaces or deletes a User, so neither is available.
             _ => Err(error(StatusCode::METHOD_NOT_ALLOWED)),
@@ -483,11 +500,11 @@ impl State {
         let external_id = text("externalid").filter(|_| self.behaviour.store_external_id);
         let aliases = email_values(&body["emails"])?
             .into_iter()
-            .filter(|alias| self.behaviour.store_aliases && !same_ignoring_case(alias, &user_name))
+            .filter(|email| self.behaviour.store_aliases && !self.is_primary(email, &user_name))
             .collect::<Vec<_>>();
         self.check_login(&user_name, None)?;
-        for address in &aliases {
-            self.check_address(address, None)?;
+        for email in &aliases {
+            self.check_email(email, None)?;
         }
         if self.behaviour.unique_external_id
             && external_id.is_some()
@@ -504,11 +521,12 @@ impl State {
             display_name: text("displayname"),
             active: body["active"].as_bool().unwrap_or(true),
             aliases,
+            primary_email_override: None,
             created: SystemTime::now(),
             version: 1,
             hidden_lists: self.behaviour.hidden_lists,
         });
-        let mut response = self.user_response(StatusCode::CREATED, &id, base);
+        let mut response = self.user_response(StatusCode::CREATED, &id, base, true);
         if !self.behaviour.return_created_user {
             *response.body_mut() = Bytes::new();
         }
@@ -522,10 +540,23 @@ impl State {
         }) {
             return Err(NOT_UNIQUE);
         }
-        self.check_address(login, owner)
+        self.check_domain(login)?;
+        self.check_routing_conflicts(login, owner)
     }
 
-    fn check_address(&self, address: &str, owner: Option<&str>) -> Result<(), ScimError> {
+    fn is_primary(&self, address: &str, login: &str) -> bool {
+        self.behaviour.emails_are_aliases && same_ignoring_case(address, login)
+    }
+
+    fn check_email(&self, address: &str, owner: Option<&str>) -> Result<(), ScimError> {
+        if self.behaviour.emails_are_aliases {
+            self.check_domain(address)?;
+            self.check_routing_conflicts(address, owner)?;
+        }
+        Ok(())
+    }
+
+    fn check_domain(&self, address: &str) -> Result<(), ScimError> {
         let domains = &self.behaviour.domains;
         let enabled = address.split_once('@').is_some_and(|(local, domain)| {
             !local.is_empty() && domains.iter().any(|enabled| enabled == domain)
@@ -533,15 +564,21 @@ impl State {
         if !domains.is_empty() && !enabled {
             return Err(bad_request("invalidValue"));
         }
-        let taken = self.users.iter().any(|(id, user)| {
-            owner != Some(id.as_str())
-                && user
-                    .aliases
-                    .iter()
-                    .chain([&user.user_name])
-                    .any(|used| same_ignoring_case(used, address))
-        });
-        if (taken && self.behaviour.unique_aliases)
+        Ok(())
+    }
+
+    fn check_routing_conflicts(&self, address: &str, owner: Option<&str>) -> Result<(), ScimError> {
+        let taken = self.behaviour.emails_are_aliases
+            && self.behaviour.unique_aliases
+            && self.users.iter().any(|(id, user)| {
+                owner != Some(id.as_str())
+                    && user
+                        .aliases
+                        .iter()
+                        .chain([&user.user_name])
+                        .any(|used| same_ignoring_case(used, address))
+            });
+        if taken
             || self
                 .reserved_logins
                 .iter()
@@ -582,16 +619,15 @@ impl State {
                     user.display_name = Some(name.to_string());
                 }
                 ("add", "emails") => {
-                    for alias in email_values(value)? {
-                        self.check_address(&alias, Some(id))?;
-                        // The schema declares that addresses ignore case.
-                        if !user
-                            .aliases
-                            .iter()
-                            .chain([&user.user_name])
-                            .any(|existing| same_ignoring_case(existing, &alias))
+                    for email in email_values(value)? {
+                        self.check_email(&email, Some(id))?;
+                        if !self.is_primary(&email, &user.user_name)
+                            && !user
+                                .aliases
+                                .iter()
+                                .any(|existing| same_ignoring_case(existing, &email))
                         {
-                            user.aliases.push(alias);
+                            user.aliases.push(email);
                         }
                     }
                 }
@@ -601,7 +637,7 @@ impl State {
                         .and_then(|rest| rest.strip_suffix(']'))
                         .and_then(|filter| equality(filter, "value"))
                         .ok_or(bad_request("invalidPath"))?;
-                    if same_ignoring_case(&alias, &user.user_name) {
+                    if self.is_primary(&alias, &user.user_name) {
                         return Err(bad_request("mutability"));
                     }
                     let before = user.aliases.len();
@@ -710,13 +746,14 @@ impl State {
 
     fn render(&self, id: &str, base: &str) -> Value {
         let user = &self.users[id];
-        // A login that is an address is also the primary one.
-        let primary = user
-            .user_name
-            .contains('@')
-            .then(|| json!({"value": user.user_name, "primary": true}));
+        let primary = user.primary_email_override.as_deref().or_else(|| {
+            self.behaviour
+                .emails_are_aliases
+                .then_some(user.user_name.as_str())
+        });
         let emails: Vec<Value> = primary
             .into_iter()
+            .map(|value| json!({"value": value, "primary": true}))
             .chain(user.aliases.iter().map(|alias| json!({"value": alias})))
             .collect();
         let mut body = json!({
@@ -748,8 +785,17 @@ impl State {
         body
     }
 
-    fn user_response(&self, status: StatusCode, id: &str, base: &str) -> Response<Bytes> {
-        let body = self.render(id, base);
+    fn user_response(
+        &self,
+        status: StatusCode,
+        id: &str,
+        base: &str,
+        changed: bool,
+    ) -> Response<Bytes> {
+        let mut body = self.render(id, base);
+        if changed && self.behaviour.omit_change_emails {
+            body.as_object_mut().expect("User object").remove("emails");
+        }
         let mut response = respond(status, &body);
         if let Some(etag) = self.etag(id) {
             response = response.header(ETAG, etag);

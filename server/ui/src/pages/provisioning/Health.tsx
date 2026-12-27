@@ -84,6 +84,7 @@ function Report({
                   credential_rejected: t("health.rejected"),
                   unreachable: t("health.unreachable"),
                   unavailable: t("health.unavailable"),
+                  incomplete_addresses: t("health.incompleteAddresses"),
                 }[failure.reason]
               }
             </p>

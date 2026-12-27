@@ -112,6 +112,8 @@ pub(super) struct Approvals {
 pub struct Config {
     pub id: Uuid,
     pub revision: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub endpoint: Url,
     pub policy: AddressPolicy,
     pub rules: BTreeMap<Uuid, RuleConfig>,
@@ -150,10 +152,20 @@ impl Token {
 
 pub enum Change {
     Rule(Uuid, RuleConfig),
+    Name(Option<String>),
     Endpoint(Url),
     Designate(Uuid),
     Credential(Option<String>),
     Paused(bool),
+}
+
+pub(super) fn validate_name(name: Option<&str>) -> Result<()> {
+    if name.is_some_and(|name| {
+        name.trim().is_empty() || name.chars().any(char::is_control) || name.chars().count() > 128
+    }) {
+        return Err(OperationError::InvalidValueState);
+    }
+    Ok(())
 }
 
 fn validate_endpoint(endpoint: &Url) -> Result<()> {
@@ -183,15 +195,8 @@ fn validate_endpoint(endpoint: &Url) -> Result<()> {
 
 impl Config {
     fn validate_rule(&self, rule: &RuleConfig) -> Result<()> {
-        let allowed: Vec<_>;
-        let policy = match &self.policy {
-            AddressPolicy::Generic => super::Policy::Generic,
-            AddressPolicy::Stalwart { domains } => {
-                allowed = domains.iter().map(String::as_str).collect();
-                super::Policy::Stalwart { domains: &allowed }
-            }
-        };
-        super::mapping::validate(rule, &policy).map_err(|_| OperationError::InvalidValueState)
+        validate_name(rule.name.as_deref())?;
+        super::mapping::validate(rule, &self.policy).map_err(|_| OperationError::InvalidValueState)
     }
 
     pub fn create(
@@ -200,7 +205,7 @@ impl Config {
         endpoint: Url,
         policy: AddressPolicy,
     ) -> Result<Self> {
-        Self::create_checked(tx, id, endpoint, policy, None)
+        Self::create_checked(tx, id, endpoint, policy, None, None)
     }
 
     pub(super) fn create_checked(
@@ -208,25 +213,11 @@ impl Config {
         id: Uuid,
         endpoint: Url,
         policy: AddressPolicy,
+        name: Option<String>,
         caller: Option<&Identity>,
     ) -> Result<Self> {
         check_schema(tx)?;
-        validate_endpoint(&endpoint)?;
-        let config = Self {
-            id,
-            revision: Uuid::new_v4(),
-            endpoint,
-            policy,
-            rules: BTreeMap::new(),
-            approvals: BTreeMap::new(),
-            designation: None,
-            predecessors: Vec::new(),
-            enabled: false,
-            paused: false,
-            credential_revision: None,
-            loss_threshold: 0,
-        };
-        let entry = record_entry(id, DESTINATION, CONFIG, encode(&config)?);
+        let (config, entry) = Self::create_entry(id, endpoint, policy, name)?;
         let entries = if let Some(ident) = caller {
             let event = CreateEvent::new_impersonate_identity(ident.clone(), vec![entry]);
             if !tx
@@ -243,12 +234,55 @@ impl Config {
         Ok(config)
     }
 
+    pub(super) fn create_entry(
+        id: Uuid,
+        endpoint: Url,
+        policy: AddressPolicy,
+        name: Option<String>,
+    ) -> Result<(Self, EntryInitNew)> {
+        validate_name(name.as_deref())?;
+        validate_endpoint(&endpoint)?;
+        if !super::policy::valid_configuration(&policy) {
+            return Err(OperationError::InvalidValueState);
+        }
+        let config = Self {
+            id,
+            revision: Uuid::new_v4(),
+            name,
+            endpoint,
+            policy,
+            rules: BTreeMap::new(),
+            approvals: BTreeMap::new(),
+            designation: None,
+            predecessors: Vec::new(),
+            enabled: false,
+            paused: false,
+            credential_revision: None,
+            loss_threshold: 0,
+        };
+        let entry = record_entry(id, DESTINATION, CONFIG, encode(&config)?);
+        Ok((config, entry))
+    }
+
     pub fn configured(&self) -> bool {
         self.credential_revision.is_some()
     }
 
     pub fn read<'a>(tx: &mut impl QueryServerTransaction<'a>, id: Uuid) -> Result<Self> {
         Self::read_with_credential(tx, id).map(|(config, _)| config)
+    }
+
+    pub(super) fn from_entry(entry: &EntrySealedCommitted) -> Result<Self> {
+        let config: Self = decode(entry, DESTINATION, CONFIG)?;
+        validate_name(config.name.as_deref())?;
+        validate_endpoint(&config.endpoint)?;
+        for rule in config.rules.values() {
+            config.validate_rule(rule)?;
+        }
+        if config.id != entry.get_uuid() {
+            return Err(OperationError::InvalidEntryState);
+        }
+        Ok(config)
     }
 
     /// Only the writer needs the token. Never accept a caller-supplied endpoint.
@@ -258,14 +292,7 @@ impl Config {
     ) -> Result<(Self, Option<Token>)> {
         check_schema(tx)?;
         let entry = tx.internal_search_uuid(id)?;
-        let config: Self = decode(&entry, DESTINATION, CONFIG)?;
-        validate_endpoint(&config.endpoint)?;
-        for rule in config.rules.values() {
-            config.validate_rule(rule)?;
-        }
-        if config.id != id {
-            return Err(OperationError::InvalidEntryState);
-        }
+        let config = Self::from_entry(&entry)?;
         // A partial replication/restore or a stale secret must fail closed.
         let token = match (
             config.credential_revision,
@@ -418,6 +445,10 @@ impl Config {
                 self.validate_rule(&rule)?;
                 super::mapping::check_published(&rule, &super::mapping::published(tx))?;
                 next.rules.insert(id, rule);
+            }
+            Change::Name(name) => {
+                validate_name(name.as_deref())?;
+                next.name = name;
             }
             Change::Designate(replica) => {
                 next.predecessors.extend(self.designation);

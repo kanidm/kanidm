@@ -54,9 +54,14 @@ credentials page.
 ### Experimental outbound SCIM
 
 Open `/ui/scim-outbound` and enter a destination UUID, or link directly to `/ui/scim-outbound/<destination-uuid>`. The
-sidebar shows the link for sessions with the `experimentalfeatures` hint. Access to each destination comes from the
-server. Rule changes require an active editing session. Review the assignment losses before applying changes. A rejected
-or stale review requires a fresh read.
+Administration sidebar shows Outbound SCIM when `GET /v1/self/_administration` reports `scim_outbound.view` or
+`scim_outbound.create`. The server authorises each destination request. Rule changes require an active editing
+session. Review assignment losses before applying changes. A rejected or stale review requires a fresh read.
+
+The typed client in `src/api/scimOutbound.ts` supports the destination catalog, optional destination and rule names,
+creation and revision-checked destination rename. It also validates preview additions, enable previews, assignment
+details and the `incomplete_addresses` health reason. `previewEnable` and `getDetails` check that returned data
+matches the revision supplied by the caller and preserve redacted `null` values.
 
 This build has no release schema or grants for outbound provisioning. A standard disposable server shows the unavailable
 state. Use `pnpm test:browser provisioning` to exercise the operator workflows with synthetic HTTP responses. The writer
@@ -65,6 +70,14 @@ previous writer isolation. On the guarded rehearsal schema, operators with desig
 replica UUID. An authorised editor can enable the reviewed destination only on the active writer with its matching
 revision and generation. This does not change the 1.13 release schema. A local credential test time records a completed
 probe on the current process at this revision, including unsuccessful probes.
+
+The destination status shows the login format, domain allowlist, email mode and optional one-primary-per-domain limit
+when visible to the caller. The client normalises legacy status from older rehearsal daemons and hides the policy
+when the server returns `null`. A legacy managed-alias policy with an empty allowlist is shown as permitting zero
+domains. Alias editing requires the `managed_aliases` mode, an active editing session, rule and routing permissions,
+applicable source permissions and a live rule. Create a destination through the authenticated HTTP API with its
+fixed policy.
+[Destination policy API handoff](../../book/src/developers/designs/scim_outbound.md#destination-policy-api-handoff)
 
 Login, display and alias templates can reference published single-valued person strings such as
 `{ext_firstname|remove_whitespace|lowercase}.{ext_lastname|lowercase}@example.org`. Fixed values stay literal. Grant the

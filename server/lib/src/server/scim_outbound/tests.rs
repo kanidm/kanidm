@@ -38,7 +38,9 @@ use crate::{
 use crypto_glue::traits::{EncodePem, LineEndingPem};
 use exporter::{ActivationError, ActivationStore, Hold, Report, Status, Stopped, Writer};
 use fixture::{Behaviour, Etags, Fixture, ListFault};
-use kanidm_proto::scim_outbound::{Command, Mutation, Proposal};
+use kanidm_proto::scim_outbound::{
+    AddressPolicy, Command, EmailMode, Mutation, Proposal, UsernameFormat,
+};
 use proxy::{Fault, FaultProxy};
 use tls::TestCa;
 
@@ -152,6 +154,7 @@ fn apply_destination_rule(
 
 fn rule(sources: impl IntoIterator<Item = Source>, suffix: &str) -> RuleConfig {
     RuleConfig {
+        name: None,
         sources: sources.into_iter().collect(),
         primary: Mapping::LowercaseName {
             suffix: suffix.to_string(),
@@ -174,11 +177,12 @@ fn group(id: Uuid, name: &str, member: Uuid) -> EntryInitNew {
     )
 }
 
-fn stalwart(suffixes: [&str; 2]) -> AddressPolicy {
-    AddressPolicy::Stalwart {
-        domains: suffixes
-            .map(|s| s.strip_prefix('@').unwrap().to_owned())
-            .into(),
+fn routing_policy(domains: &[&str]) -> AddressPolicy {
+    AddressPolicy {
+        username_format: UsernameFormat::Email,
+        email_mode: EmailMode::ManagedAliases,
+        allowed_domains: domains.iter().map(|domain| (*domain).into()).collect(),
+        ..AddressPolicy::default()
     }
 }
 
@@ -245,12 +249,18 @@ impl Lab {
 
     /// Everything is configured, but this host was never activated.
     async fn start_inactive(server: &QueryServer, behaviour: Behaviour) -> Self {
+        let domains = ["example.org", "consulting.example.org"];
         let suffixes = ["@example.org", "@consulting.example.org"];
         let behaviour = Behaviour {
-            domains: vec!["example.org".into(), "consulting.example.org".into()],
+            domains: domains.map(str::to_owned).into(),
+            emails_are_aliases: true,
             ..behaviour
         };
-        Self::configured(server, behaviour, stalwart(suffixes), suffixes).await
+        let policy = AddressPolicy {
+            one_per_person_per_domain: true,
+            ..routing_policy(&domains)
+        };
+        Self::configured(server, behaviour, policy, suffixes).await
     }
 
     async fn configured(
@@ -465,11 +475,8 @@ async fn both_accounts_from_creation_to_suspension(server: &QueryServer) {
 async fn generic_user_names_are_independent_of_contact_emails(server: &QueryServer) {
     let lab = Lab::configured(
         server,
-        Behaviour {
-            unique_aliases: false,
-            ..Behaviour::default()
-        },
-        AddressPolicy::Generic,
+        Behaviour::default(),
+        AddressPolicy::default(),
         ["", "@example.org"],
     )
     .await;
@@ -522,7 +529,120 @@ async fn generic_user_names_are_independent_of_contact_emails(server: &QueryServ
 }
 
 #[qs_test]
-async fn stalwart_alias_reserves_a_login(server: &QueryServer) {
+async fn email_user_names_do_not_claim_contact_emails(server: &QueryServer) {
+    let consulting_login = "sam.consulting@example.org";
+    let external_contact = "sam@example.net";
+    let primary_contact = "sam.primary@example.net";
+    let lab = Lab::configured(
+        server,
+        Behaviour {
+            domains: vec!["example.org".into()],
+            ..Behaviour::default()
+        },
+        AddressPolicy {
+            username_format: UsernameFormat::Email,
+            allowed_domains: BTreeSet::from(["example.org".into()]),
+            ..AddressPolicy::default()
+        },
+        ["@example.org", ".consulting@example.org"],
+    )
+    .await;
+    lab.only_staff().await;
+    lab.designate_and_activate().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let staff_id = provider_id(&lab.row(STAFF_ID).await);
+    let direct =
+        client::ScimClient::new(lab.fixture.credential(), Some(&lab.ca.certificate_path()));
+    let staff = direct.get(&staff_id).await.user.unwrap();
+    assert_eq!(staff.user_name, "sam@example.org");
+    assert!(!staff.lists_primary);
+    let reply = direct
+        .patch(
+            &staff_id,
+            None,
+            serde_json::json!([{
+                "op": "add", "path": "emails", "value": [
+                    {"value": consulting_login},
+                    {"value": external_contact}
+                ]
+            }]),
+        )
+        .await;
+    assert_eq!(reply.status, hyper::StatusCode::OK);
+    lab.fixture
+        .set_local_primary_email(&staff_id, primary_contact);
+
+    lab.modify(CONTRACTORS, m_pres(Attribute::Member, &Value::ReferN(SAM)))
+        .await;
+    lab.modify(
+        SAM,
+        Modify::Set(Attribute::DisplayName, ValueSetUtf8::new("Sam L".into())),
+    )
+    .await;
+    assert_eq!(
+        lab.pass().await,
+        BTreeMap::from([
+            (STAFF_ID, Status::Settled),
+            (CONSULTING_ID, Status::Settled),
+        ])
+    );
+    let staff_row = lab.row(STAFF_ID).await.unwrap();
+    assert!(staff_row.managed_aliases.is_empty());
+    assert!(!staff_row
+        .claims()
+        .any(|(value, _)| value == consulting_login));
+    assert!(staff_row.confirmed.unwrap().aliases.is_empty());
+    let staff = direct.get(&staff_id).await.user.unwrap();
+    assert_eq!(staff.display_name.as_deref(), Some("Sam L"));
+    assert!(!staff.lists_primary);
+    assert_eq!(
+        staff.aliases,
+        BTreeSet::from([
+            consulting_login.into(),
+            external_contact.into(),
+            primary_contact.into(),
+        ])
+    );
+    let consulting_id = provider_id(&lab.row(CONSULTING_ID).await);
+    assert_ne!(staff_id, consulting_id);
+    let consulting = direct.get(&consulting_id).await.user.unwrap();
+    assert_eq!(consulting.user_name, consulting_login);
+    assert!(!consulting.lists_primary);
+    assert!(consulting.aliases.is_empty());
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (2, 1));
+}
+
+#[qs_test]
+async fn routing_with_a_domain_cap_holds_distinct_logins_in_the_same_domain(server: &QueryServer) {
+    let lab = Lab::configured(
+        server,
+        Behaviour {
+            domains: vec!["example.org".into()],
+            emails_are_aliases: true,
+            ..Behaviour::default()
+        },
+        AddressPolicy {
+            one_per_person_per_domain: true,
+            ..routing_policy(&["example.org"])
+        },
+        ["@example.org", ".consulting@example.org"],
+    )
+    .await;
+    lab.designate_and_activate().await;
+    assert_eq!(
+        lab.pass().await,
+        BTreeMap::from([
+            (STAFF_ID, issue(Issue::DomainConflict)),
+            (CONSULTING_ID, issue(Issue::DomainConflict)),
+        ])
+    );
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (0, 0));
+    assert!(lab.row(STAFF_ID).await.is_none());
+    assert!(lab.row(CONSULTING_ID).await.is_none());
+}
+
+#[qs_test]
+async fn routing_alias_reserves_a_login(server: &QueryServer) {
     let lab = Lab::start(server, Behaviour::default()).await;
     lab.only_staff().await;
     let other = lab.fixture.add_local_user("other@example.org", None);
@@ -1709,6 +1829,72 @@ async fn set_staff_alias(server: &QueryServer, value: &str) {
     );
     apply_rule(&mut tx, STAFF, staff);
     tx.commit().unwrap();
+}
+
+#[qs_test]
+async fn routing_without_a_domain_cap_supports_two_accounts_and_managed_aliases(
+    server: &QueryServer,
+) {
+    let lab = Lab::configured(
+        server,
+        Behaviour {
+            domains: vec!["example.org".into()],
+            emails_are_aliases: true,
+            ..Behaviour::default()
+        },
+        routing_policy(&["example.org"]),
+        ["@example.org", ".consulting@example.org"],
+    )
+    .await;
+    let alias = "staff@example.org";
+    let replacement = "new-staff@example.org";
+    let local = "local@example.org";
+    set_staff_alias(server, alias).await;
+    lab.designate_and_activate().await;
+    let settled = BTreeMap::from([
+        (STAFF_ID, Status::Settled),
+        (CONSULTING_ID, Status::Settled),
+    ]);
+    assert_eq!(lab.pass().await, settled);
+    let staff = lab.row(STAFF_ID).await;
+    let consulting = lab.row(CONSULTING_ID).await;
+    assert_eq!(login(&staff), Some("sam@example.org"));
+    assert_eq!(login(&consulting), Some("sam.consulting@example.org"));
+    let staff_id = provider_id(&staff);
+    let consulting_id = provider_id(&consulting);
+    assert_ne!(staff_id, consulting_id);
+    assert_eq!((lab.count(STAFF_ID), lab.count(CONSULTING_ID)), (1, 1));
+    assert_eq!(staff.unwrap().managed_aliases[&STAFF_GROUP], alias);
+    let direct =
+        client::ScimClient::new(lab.fixture.credential(), Some(&lab.ca.certificate_path()));
+    let consulting_before = direct.get(&consulting_id).await.user.unwrap();
+    let staff_before = direct.get(&staff_id).await.user.unwrap();
+    assert_eq!(staff_before.aliases, BTreeSet::from([alias.into()]));
+    lab.fixture.add_local_alias(&staff_id, local);
+
+    set_staff_alias(server, replacement).await;
+    assert_eq!(lab.pass().await, settled);
+    assert_eq!(
+        lab.row(STAFF_ID).await.unwrap().managed_aliases[&STAFF_GROUP],
+        replacement
+    );
+    assert_eq!(
+        direct.get(&staff_id).await.user.unwrap().aliases,
+        BTreeSet::from([local.into(), replacement.into()])
+    );
+
+    lab.modify(STAFF_GROUP, m_purge(Attribute::Member)).await;
+    assert_eq!(lab.pass().await, settled);
+    assert!(lab.row(STAFF_ID).await.unwrap().managed_aliases.is_empty());
+    let staff = direct.get(&staff_id).await.user.unwrap();
+    assert_eq!(staff.user_name, staff_before.user_name);
+    assert_eq!(staff.active, Some(true));
+    assert_eq!(staff.aliases, BTreeSet::from([local.into()]));
+    assert_eq!(
+        direct.get(&consulting_id).await.user.unwrap(),
+        consulting_before
+    );
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (2, 2));
 }
 
 #[qs_test]

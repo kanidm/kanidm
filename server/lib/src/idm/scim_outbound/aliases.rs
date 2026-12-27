@@ -73,6 +73,9 @@ impl Destination<'_> {
         claims: &BTreeMap<String, Vec<Claim>>,
         primaries: &BTreeMap<String, usize>,
     ) {
+        if !self.policy.manages_aliases() {
+            return;
+        }
         let mut proposed = BTreeMap::<String, usize>::new();
         for (id, row) in results
             .iter_mut()
@@ -103,10 +106,8 @@ impl Destination<'_> {
             // independently added value could be mistaken for ours.
             row.aliases.reindex = managed.is_some_and(|m| *m != row.aliases.desired);
             for (mapping, value) in &row.aliases.desired {
-                if !matches!(self.policy, Policy::Stalwart { .. })
-                    || self.policy.validate(value).is_err()
-                {
-                    row.issues.push(Issue::InvalidAlias);
+                if let Err(issue) = policy::validate_alias(&self.policy, value) {
+                    row.issues.push(issue);
                     continue;
                 }
                 let key = value.to_lowercase();

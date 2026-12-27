@@ -5,13 +5,18 @@ use super::profiles::{
 use crate::{
     idm::scim_outbound::{
         admin::{mutate_without_writer as mutate, query, MutationResult},
-        storage::{tests::install, AddressPolicy, Config, Health, Mapping, RuleConfig},
+        assignment_id,
+        storage::{
+            tests::{install, managed_alias_policy},
+            AddressPolicy, Config, Health, Mapping, RuleConfig,
+        },
         Source,
     },
     prelude::*,
 };
 use kanidm_proto::scim_outbound::{
-    Command, Failure, FailureReason, Mutation, Proposal, Query, Reply, Review,
+    AliasConfig, AssignmentRef, Command, EmailMode, Failure, FailureReason, Mutation, Proposal,
+    Query, Reply, Review, UsernameFormat,
 };
 use std::collections::BTreeMap;
 
@@ -107,8 +112,9 @@ fn setup(tx: &mut QueryServerWriteTransaction) -> (Identity, Config) {
         Mutation {
             destination: None,
             command: Command::Create {
+                name: None,
                 endpoint: Url::parse("https://provider.example.org/scim/v2").unwrap(),
-                policy: AddressPolicy::Generic,
+                policy: AddressPolicy::default(),
             },
         },
     )
@@ -120,6 +126,7 @@ fn setup(tx: &mut QueryServerWriteTransaction) -> (Identity, Config) {
 
 fn rule(sources: &[Source]) -> RuleConfig {
     RuleConfig {
+        name: None,
         sources: sources.iter().copied().collect(),
         primary: Mapping::LowercaseName {
             suffix: "".to_string(),
@@ -198,9 +205,9 @@ async fn bulk_final_path_and_previous_threshold(server: &QueryServer) {
     );
     let config = apply(&mut tx, &actor, config.id, initial, None).unwrap();
     let overlap = edit(&config, &[(STAFF, rule(&[Source::Group(GROUP)]))]);
-    assert!(preview(&mut tx, &actor, config.id, &overlap)
-        .losses
-        .is_empty());
+    let unchanged_scope = preview(&mut tx, &actor, config.id, &overlap);
+    assert!(unchanged_scope.losses.is_empty());
+    assert!(unchanged_scope.additions.is_empty());
     let mut proposal = edit(
         &config,
         &[
@@ -211,15 +218,30 @@ async fn bulk_final_path_and_previous_threshold(server: &QueryServer) {
     proposal.loss_threshold = Some(2);
     let review = preview(&mut tx, &actor, config.id, &proposal);
     assert_eq!(review.losses.len(), 2);
+    assert_eq!(
+        review.additions,
+        [AssignmentRef {
+            assignment: assignment_id(config.id, ROBIN, CONSULTING),
+            person: ROBIN,
+            rule: CONSULTING,
+        }]
+        .into()
+    );
+    assert_eq!(review.previous_threshold, 0);
     assert!(review.requires_confirmation());
     assert!(apply(&mut tx, &actor, config.id, proposal.clone(), None).is_err());
     assert_eq!(Config::read(&mut tx, config.id).unwrap(), config);
     let config = apply(&mut tx, &actor, config.id, proposal, Some(review)).unwrap();
     let both = edit(&config, &[(STAFF, rule(&[Source::Person(SAM)]))]);
+    let additions_only = preview(&mut tx, &actor, config.id, &both);
+    assert_eq!(additions_only.additions.len(), 1);
+    assert!(additions_only.losses.is_empty());
+    assert!(!additions_only.requires_confirmation());
     let config = apply(&mut tx, &actor, config.id, both, None).unwrap();
     let remove = edit(&config, &[(STAFF, rule(&[])), (CONSULTING, rule(&[]))]);
     let review = preview(&mut tx, &actor, config.id, &remove);
     assert_eq!(review.losses.len(), 2);
+    assert_eq!(review.previous_threshold, 2);
     assert!(!review.requires_confirmation());
     let config = apply(&mut tx, &actor, config.id, remove, None).unwrap();
     tx.commit().unwrap();
@@ -269,6 +291,14 @@ async fn delegated_assignment_source_and_mapping_authority(server: &QueryServer)
     grant(&mut tx, READ, "scimoutboundassign");
     let direct = edit(&config, &[(STAFF, rule(&[Source::Person(SAM)]))]);
     let config = apply(&mut tx, &actor, config.id, direct, None).unwrap();
+    let mut renamed = config.rules[&STAFF].clone();
+    renamed.name = Some("Staff accounts".into());
+    let rename = edit(&config, &[(STAFF, renamed)]);
+    assert_eq!(
+        apply(&mut tx, &actor, config.id, rename.clone(), None),
+        Err(OperationError::AccessDenied)
+    );
+    assert_eq!(Config::read(&mut tx, config.id).unwrap(), config);
     let group = edit(
         &config,
         &[(STAFF, rule(&[Source::Person(SAM), Source::Group(GROUP)]))],
@@ -295,6 +325,12 @@ async fn delegated_assignment_source_and_mapping_authority(server: &QueryServer)
         Err(OperationError::AccessDenied)
     );
     assert_eq!(Config::read(&mut tx, config.id).unwrap(), config);
+    grant(&mut tx, READ, "scimoutboundrules");
+    let renamed = apply(&mut tx, &actor, config.id, rename, None).unwrap();
+    assert_eq!(
+        renamed.rules[&STAFF].name.as_deref(),
+        Some("Staff accounts")
+    );
 }
 
 #[qs_test]
@@ -520,8 +556,9 @@ async fn scim_outbound_migrated_access(server: &QueryServer) {
     let create = || Mutation {
         destination: None,
         command: Command::Create {
+            name: None,
             endpoint: Url::parse("https://provider.example.org/scim/v2").unwrap(),
-            policy: AddressPolicy::Generic,
+            policy: AddressPolicy::default(),
         },
     };
     assert!(matches!(
@@ -695,19 +732,129 @@ async fn revalidate_distinct_assignment_and_mapping_approvers(server: &QueryServ
 }
 
 #[qs_test]
+async fn destination_creation_validates_independent_address_capabilities(server: &QueryServer) {
+    use crate::migration_data::scim_outbound::DESTINATION;
+
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let (actor, initial) = setup(&mut tx);
+    let unprivileged =
+        Identity::from_impersonate_entry_readwrite(tx.internal_search_uuid(SAM).unwrap());
+    let create = |policy| Mutation {
+        destination: None,
+        command: Command::Create {
+            name: None,
+            endpoint: Url::parse("https://provider.example.org/scim/v2").unwrap(),
+            policy,
+        },
+    };
+    let class = filter!(f_eq(Attribute::Class, PartialValue::new_iutf8(DESTINATION)));
+    let email = AddressPolicy {
+        username_format: UsernameFormat::Email,
+        ..AddressPolicy::default()
+    };
+    let routed = AddressPolicy {
+        one_per_person_per_domain: false,
+        ..managed_alias_policy(&["example.org"])
+    };
+    assert!(matches!(
+        mutate(&mut tx, &unprivileged, create(routed.clone())),
+        Err(OperationError::AccessDenied)
+    ));
+    for invalid in [
+        AddressPolicy {
+            allowed_domains: ["example.org".into()].into(),
+            ..AddressPolicy::default()
+        },
+        AddressPolicy {
+            one_per_person_per_domain: true,
+            ..AddressPolicy::default()
+        },
+        AddressPolicy {
+            username_format: UsernameFormat::Unrestricted,
+            ..routed.clone()
+        },
+        AddressPolicy {
+            email_mode: EmailMode::ManagedAliases,
+            ..email.clone()
+        },
+        AddressPolicy {
+            allowed_domains: ["*.example.org".into()].into(),
+            ..routed.clone()
+        },
+        AddressPolicy {
+            allowed_domains: ["example..org".into()].into(),
+            ..email.clone()
+        },
+    ] {
+        assert!(matches!(
+            mutate(&mut tx, &actor, create(invalid)),
+            Err(OperationError::InvalidValueState)
+        ));
+    }
+    assert_eq!(tx.internal_search(class).unwrap().len(), 1);
+    assert_eq!(Config::read(&mut tx, initial.id).unwrap(), initial);
+
+    for policy in [
+        AddressPolicy {
+            allowed_domains: ["example.org".into()].into(),
+            one_per_person_per_domain: true,
+            ..email.clone()
+        },
+        email,
+        routed,
+    ] {
+        let MutationResult::Applied {
+            destination,
+            revision,
+        } = mutate(&mut tx, &actor, create(policy.clone())).unwrap()
+        else {
+            unreachable!()
+        };
+        let config = Config::read(&mut tx, destination).unwrap();
+        assert_eq!(config.revision, revision);
+        assert_eq!(config.policy, policy);
+        assert!(!config.enabled && !config.configured() && config.rules.is_empty());
+        let Reply::Status(status) = query(
+            &mut tx,
+            &actor,
+            destination,
+            Query::Status,
+            duration_from_epoch_now(),
+        )
+        .unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(status.policy, Some(policy));
+    }
+}
+
+#[qs_test]
 async fn alias_source_permissions_and_template_validation_are_atomic(server: &QueryServer) {
     let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
     let (actor, _) = setup(&mut tx);
+    let policy = AddressPolicy {
+        one_per_person_per_domain: false,
+        ..managed_alias_policy(&["example.org"])
+    };
+    let contact_config = Config::create(
+        &mut tx,
+        Uuid::new_v4(),
+        Url::parse("https://contacts.example.org/scim").unwrap(),
+        AddressPolicy {
+            email_mode: EmailMode::Contacts,
+            ..policy.clone()
+        },
+    )
+    .unwrap();
     let MutationResult::Applied { destination, .. } = mutate(
         &mut tx,
         &actor,
         Mutation {
             destination: None,
             command: Command::Create {
+                name: None,
                 endpoint: Url::parse("https://mail.example.org/scim").unwrap(),
-                policy: AddressPolicy::Stalwart {
-                    domains: ["example.org".into()].into(),
-                },
+                policy,
             },
         },
     )
@@ -715,19 +862,33 @@ async fn alias_source_permissions_and_template_validation_are_atomic(server: &Qu
         unreachable!()
     };
     let config = Config::read(&mut tx, destination).unwrap();
-    let proposal = |template: &str| {
+    let proposal = |config: &Config, template: &str| {
         let mut staff = rule(&[Source::Person(SAM)]);
         staff.primary = Mapping::Template("{name|lowercase}@example.org".into());
         staff.aliases.insert(
             CONSULTING,
-            kanidm_proto::scim_outbound::AliasConfig {
+            AliasConfig {
                 value: Mapping::Template(template.into()),
                 required: false,
                 sources: Some([Source::Group(GROUP)].into()),
             },
         );
-        edit(&config, &[(STAFF, staff)])
+        edit(config, &[(STAFF, staff)])
     };
+    assert_eq!(
+        apply(
+            &mut tx,
+            &actor,
+            contact_config.id,
+            proposal(&contact_config, "alias@example.org"),
+            None
+        ),
+        Err(OperationError::InvalidValueState)
+    );
+    assert_eq!(
+        Config::read(&mut tx, contact_config.id).unwrap(),
+        contact_config
+    );
     for invalid in [
         "{mail}@example.org",
         "{name|script}@example.org",
@@ -735,7 +896,13 @@ async fn alias_source_permissions_and_template_validation_are_atomic(server: &Qu
         "other@forbidden.org",
     ] {
         assert_eq!(
-            apply(&mut tx, &actor, destination, proposal(invalid), None),
+            apply(
+                &mut tx,
+                &actor,
+                destination,
+                proposal(&config, invalid),
+                None
+            ),
             Err(OperationError::InvalidValueState)
         );
         assert_eq!(Config::read(&mut tx, destination).unwrap(), config);
@@ -747,7 +914,7 @@ async fn alias_source_permissions_and_template_validation_are_atomic(server: &Qu
                 &mut tx,
                 &actor,
                 destination,
-                proposal("alias@example.org"),
+                proposal(&config, "alias@example.org"),
                 None
             ),
             Err(OperationError::AccessDenied)
@@ -757,7 +924,7 @@ async fn alias_source_permissions_and_template_validation_are_atomic(server: &Qu
     // A person with modification rights over the field used in a delivery
     // address cannot supply that address, even with routing approval.
     grant(&mut tx, READ, &format!("{WRITE} name"));
-    let self_edit = proposal("{name|lowercase}.user@example.org");
+    let self_edit = proposal(&config, "{name|lowercase}.user@example.org");
     let mut staff = self_edit.rules[&STAFF].clone();
     staff.sources = [Source::Person(ADMIN)].into();
     staff.aliases.get_mut(&CONSULTING).unwrap().sources = None;
@@ -772,7 +939,7 @@ async fn alias_source_permissions_and_template_validation_are_atomic(server: &Qu
         &mut tx,
         &actor,
         destination,
-        proposal("alias@example.org"),
+        proposal(&config, "alias@example.org"),
         None,
     )
     .unwrap();
@@ -783,4 +950,5 @@ async fn alias_source_permissions_and_template_validation_are_atomic(server: &Qu
 }
 
 mod extensions;
+mod operations;
 mod repair;

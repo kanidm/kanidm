@@ -4,7 +4,9 @@ use super::{
     access::AccessControlsTransaction, identity::AccessScope, QueryServerReadTransaction,
     QueryServerTransactionPublic, QueryServerWriteTransaction,
 };
-use crate::{be::BackendTransaction, entry::entry_init_fn, prelude::*};
+use crate::{
+    be::BackendTransaction, entry::entry_init_fn, idm::scim_outbound::admin::catalog, prelude::*,
+};
 use kanidm_proto::internal::{AdministrationAccess, EntryTypeAccess};
 
 /// The classes of a person that a client creates.
@@ -87,6 +89,7 @@ impl QueryServerReadTransaction<'_> {
                 ),
             },
             custom_field: self.person_field_permissions(ident)?.into(),
+            scim_outbound: catalog::access(self, ident),
         })
     }
 
@@ -122,45 +125,12 @@ impl QueryServerReadTransaction<'_> {
         attr: &Attribute,
         among: FC,
     ) -> Result<bool, OperationError> {
-        let user_uuid = ident.get_uuid();
         let among = Filter::new_ignore_hidden(among);
-
-        let managed = Filter::new(f_or(
-            ident
-                .get_memberof()
-                .into_iter()
-                .flatten()
-                .copied()
-                .chain(std::iter::once(user_uuid))
-                .map(|uuid| f_eq(Attribute::EntryManagedBy, PartialValue::Refer(uuid)))
-                .collect(),
-        ));
-
-        let filters = self
-            .get_accesscontrols()
-            .search_targets(ident, attr)
-            .into_iter()
-            .map(|(only_managed, target)| {
-                let filter = Filter::join_parts_and(among.clone(), target.clone().invalidate());
-                if only_managed {
-                    Filter::join_parts_and(filter, managed.clone())
-                } else {
-                    filter
-                }
-            })
-            .collect::<Vec<_>>();
-
+        let targets = search_access_targets(self, ident, attr);
         let mut is_unknown = false;
-        for filter in filters {
-            let filter = filter
-                .validate(self.get_schema())
-                .map_err(OperationError::SchemaViolation)?;
-
-            let (be_txn, resolve_filter_cache) = self.get_resolve_filter_cache_and_be_txn();
-            let filter =
-                filter.resolve(ident, Some(be_txn.get_idxmeta_ref()), resolve_filter_cache)?;
-
-            match be_txn.exists(ident.limits(), &filter) {
+        for target in targets {
+            let filter = Filter::join_parts_and(among.clone(), target);
+            match target_exists(self, ident, &filter) {
                 Ok(false) => {}
                 Ok(true) => return Ok(true),
                 Err(OperationError::ResourceLimit) => is_unknown = true,
@@ -195,6 +165,53 @@ impl QueryServerReadTransaction<'_> {
     }
 }
 
+/// Search ACP targets for one attribute, including entry-manager receivers. Capabilities that
+/// require several attributes must prove that all their target conditions hold on the same entry.
+pub(crate) fn search_access_targets<'a>(
+    tx: &impl QueryServerTransaction<'a>,
+    ident: &Identity,
+    attribute: &Attribute,
+) -> Vec<Filter<FilterInvalid>> {
+    let managed = Filter::new(f_or(
+        ident
+            .get_memberof()
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(std::iter::once(ident.get_uuid()))
+            .map(|uuid| f_eq(Attribute::EntryManagedBy, PartialValue::Refer(uuid)))
+            .collect(),
+    ));
+
+    tx.get_accesscontrols()
+        .search_targets(ident, attribute)
+        .into_iter()
+        .map(|(only_managed, target)| {
+            let target = target.clone().invalidate();
+            if only_managed {
+                Filter::join_parts_and(target, managed.clone())
+            } else {
+                target
+            }
+        })
+        .collect()
+}
+
+/// Ask the indexes about server-generated targets without decoding entry payloads.
+pub(crate) fn target_exists<'a>(
+    tx: &mut impl QueryServerTransaction<'a>,
+    ident: &Identity,
+    target: &Filter<FilterInvalid>,
+) -> Result<bool, OperationError> {
+    let filter = target
+        .validate(tx.get_schema())
+        .map_err(OperationError::SchemaViolation)?;
+
+    let (be_txn, resolve_filter_cache) = tx.get_resolve_filter_cache_and_be_txn();
+    let filter = filter.resolve(ident, Some(be_txn.get_idxmeta_ref()), resolve_filter_cache)?;
+    be_txn.exists(ident.limits(), &filter)
+}
+
 impl QueryServerWriteTransaction<'_> {
     /// Refuse to give access to an entry that is not a group. It has no members, so doing that would
     /// have no effect.
@@ -215,6 +232,8 @@ impl QueryServerWriteTransaction<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::idm::scim_outbound::admin::mutate_without_writer;
+    use kanidm_proto::scim_outbound::{Command, Mutation};
 
     const UUID_PERSON: Uuid = uuid!("a0a1c1a3-3a0c-4b46-9d2a-8f0f8c1d0001");
     const UUID_OTHER_PERSON: Uuid = uuid!("a0a1c1a3-3a0c-4b46-9d2a-8f0f8c1d0002");
@@ -399,7 +418,8 @@ mod tests {
                     group,
                     oauth2_client,
                     service_account,
-                    custom_field: NOTHING
+                    custom_field: NOTHING,
+                    scim_outbound: NOTHING,
                 },
                 "{groups:?}"
             );
@@ -434,7 +454,8 @@ mod tests {
                     group: expected,
                     oauth2_client: NOTHING,
                     service_account: expected,
-                    custom_field: NOTHING
+                    custom_field: NOTHING,
+                    scim_outbound: NOTHING,
                 },
                 "{manager}"
             );
@@ -447,6 +468,83 @@ mod tests {
         assert_eq!(
             read.administration_access(&Identity::from_internal()),
             Ok(AdministrationAccess::default())
+        );
+    }
+
+    #[qs_test(domain_level = DOMAIN_LEVEL_1_13)]
+    async fn test_scim_outbound_administration_access(server: &QueryServer) {
+        let mut read = server.read().await.unwrap();
+        let actor = Identity::from_impersonate_entry_readonly(
+            read.internal_search_uuid(UUID_ADMIN).unwrap(),
+        );
+        assert_eq!(
+            read.administration_access(&actor).unwrap().scim_outbound,
+            NOTHING
+        );
+        assert_eq!(
+            catalog::list(&mut read, &actor),
+            Err(OperationError::NoMatchingEntries)
+        );
+        drop(read);
+
+        let mut write = server.write(duration_from_epoch_now()).await.unwrap();
+        write
+            .internal_create(vec![person("person", UUID_PERSON)])
+            .unwrap();
+        write
+            .internal_apply_domain_migration(DOMAIN_LEVEL_1_14)
+            .unwrap();
+        write.commit().unwrap();
+
+        let mut read = server.read().await.unwrap();
+        let actor = Identity::from_impersonate_entry_readonly(
+            read.internal_search_uuid(UUID_ADMIN).unwrap(),
+        );
+        let unprivileged = Identity::from_impersonate_entry_readonly(
+            read.internal_search_uuid(UUID_PERSON).unwrap(),
+        );
+        assert_eq!(
+            read.administration_access(&actor).unwrap().scim_outbound,
+            EntryTypeAccess {
+                view: false,
+                create: true
+            }
+        );
+        assert!(catalog::list(&mut read, &actor)
+            .unwrap()
+            .destinations
+            .is_empty());
+        drop(read);
+
+        let mut write = server.write(duration_from_epoch_now()).await.unwrap();
+        let create = || Mutation {
+            destination: None,
+            command: Command::Create {
+                name: None,
+                endpoint: Url::parse("https://scim.example.org/scim/v2").unwrap(),
+                policy: Default::default(),
+            },
+        };
+        assert!(matches!(
+            mutate_without_writer(&mut write, &actor, create()),
+            Err(OperationError::AccessDenied)
+        ));
+        let elevated = actor.project_with_scope(AccessScope::ReadWrite);
+        mutate_without_writer(&mut write, &elevated, create()).unwrap();
+        write.commit().unwrap();
+
+        let mut read = server.read().await.unwrap();
+        for ident in [&actor, &elevated] {
+            assert_eq!(
+                read.administration_access(ident).unwrap().scim_outbound,
+                EVERYTHING
+            );
+        }
+        assert_eq!(
+            read.administration_access(&unprivileged)
+                .unwrap()
+                .scim_outbound,
+            NOTHING
         );
     }
 }

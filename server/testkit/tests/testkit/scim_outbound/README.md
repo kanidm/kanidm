@@ -5,9 +5,18 @@ These tests implement stage 1 of the
 They establish what a writer can know after a failed request, and what it must then do. The contract runner uses an
 independent client. Separate tests exercise the exporter.
 
-The contract is for any SCIM provider. It only uses [RFC 7643](https://www.rfc-editor.org/rfc/rfc7643.html),
-[RFC 7644](https://www.rfc-editor.org/rfc/rfc7644.html) and HTTP. Stalwart is the first provider to check against it.
-Anything specific to Stalwart is in [its own section](#stalwart).
+The contract is for any SCIM provider. It uses [RFC 7643](https://www.rfc-editor.org/rfc/rfc7643.html),
+[RFC 7644](https://www.rfc-editor.org/rfc/rfc7644.html) and HTTP. For a destination with a `contacts` email policy,
+verify preservation of existing contact values. The provider can omit `emails` because Kanidm leaves that data
+unmanaged.
+
+For `managed_aliases`, verify that the provider derives the primary address from `userName` and treats all other
+`emails` as routing aliases. Reads used as routing evidence must return an explicit, complete `emails` array
+containing nonblank values. With no aliases, expect `[]` or only the login address. A missing or `null` array
+cannot confirm alias removal. An explicitly marked primary must match `userName` case insensitively. Incomplete or
+conflicting evidence holds routing-dependent writes. Suspension can proceed for a User whose identity is independently
+confirmed. The historical runs below cover the
+[non-mail provider](#non-mail-provider) and the [Stalwart pilot](#stalwart).
 
 ## Decision table
 
@@ -69,10 +78,10 @@ SCIM makes many features optional. A missing one must lead to a hold, and never 
 | An error for an unsupported filter     | Required                           | If the filter is ignored, hold as soon as another User is returned                           |
 | Storing `externalId`                   | Optional                           | A create is never confirmed. Hold, because a login alone isn't ownership.                    |
 | `meta.created`                         | Returned by default                | A lost response is held for an operator                                                      |
-| HTTP `Date`                            | Required if the server has a clock | A lost response is held for an operator                                                      |
-| ETags that work in `If-Match`          | Optional                           | Recovery and suspension still work. Don't change aliases, because other edits could be lost. |
-| PATCH                                  | Optional                           | Not covered. Suspension by PUT could remove values that Kanidm doesn't manage.               |
-| Addresses as logins                    | Specific to the destination        | Nothing changes. The alias checks don't apply.                                               |
+| HTTP `Date`                            | Required if the server has a clock | Hold before the first create if either pre-create lookup lacks a usable `Date`.             |
+| ETags that work in `If-Match`          | Optional                           | Hold display name and alias edits. Create recovery and suspension can proceed without an ETag. |
+| PATCH                                  | Optional                           | Targeted display name edits, alias updates and suspension require PATCH.                      |
+| Addresses as logins                    | Specific to the destination        | Use the unrestricted login format and contact data. The managed alias checks apply to email logins. |
 
 `minimal_provider_supports_contract`, `missing_filter_support_is_held` and `missing_external_id_support_is_held`
 demonstrate this. An ignored filter isn't noticed while the provider has no Users, but then the first create is safe.
@@ -94,9 +103,10 @@ login. It doesn't show which client created it.
 
 ### ETags
 
-HTTP requires a strong comparison for `If-Match`, but the examples in RFC 7644 use weak ETags there. A provider can
-therefore return ETags and refuse them in updates. Confirm that a fresh one works before relying on it. Use the `ETag`
-header and not `meta.version`, and only if it is exactly one valid entity tag. `*` would match any version.
+HTTP requires a strong comparison for `If-Match`, and RFC 7644 includes weak ETags in its examples. A provider can
+return ETags and refuse them in updates. Verify that a fresh `ETag` works for conditional display name edits and,
+where applicable, alias edits. The writer uses exactly one valid entity tag from the `ETag` header. A
+`meta.version` value or wildcard provides insufficient evidence.
 
 ## Checks for each deployment
 
@@ -104,15 +114,15 @@ Answer these for each provider before enabling it.
 
 | Question                                                         | Test                                               | Needed to complete the row                                                                                      |
 | ---------------------------------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Are `Date`, `meta.created` and an `ETag` returned?               | `live_provider`                                    | `reports_date`, `reports_created` and `create_returns_etag`. Without the first two, hold.                       |
+| Are `Date`, `meta.created` and an `ETag` returned?               | `live_provider`                                    | `reports_date`, `reports_created` and `create_returns_etag`. Missing preflight `Date` blocks creates. Missing `meta.created` blocks lost-create recovery. |
 | Does the provider or a gateway set `Date`?                       | None                                               | The deployment's configuration, and the difference between the clocks                                           |
 | Is Kanidm the only client in its provisioning domain?            | None                                               | How the provider separates clients, and which others can create Users                                           |
 | Is a new User in the next lookup?                                | `live_provider`                                    | `read_after_write`, repeated on every node of a cluster                                                         |
 | Is `externalId` stored, and is filtering exact?                  | `live_provider`                                    | `stores_external_id`, `external_id_case_sensitive` and `external_id_prefix_matches`. An empty value is unknown. |
 | Which duplicate logins, aliases and `externalId`s are refused?   | `live_provider`                                    | The four conflicts, with status and `scimType`. `Unknown` proves nothing.                                       |
-| Can a complete inventory be read?                                | `live_provider`                                    | `inventory_complete` with several pages, while nothing else changes Users                                       |
+| Can a complete inventory be read?                                | `live_provider`                                    | `inventory_complete` with several pages, while nothing else changes Users. For managed routing, verify a complete `emails` array for every User, including local accounts. |
 | Does an inventory include accounts that SCIM didn't create?      | `live_local_account`                               | `in_inventory` and `has_external_id`                                                                            |
-| Does exact alias removal under `If-Match` preserve other edits?  | `live_alias_removal`, then `live_alias_admin_edit` | Both pass. The second one waits for an edit in the provider's administration.                                   |
+| Does conditional PATCH work with a fresh `ETag`?                  | `live_generic_writer` for display, `live_alias_removal` and `live_alias_admin_edit` for managed aliases | Verify the display update and, for managed aliases, exact removal preserving other edits. The last test waits for an administrator edit. |
 | Is an administrator's hold distinguishable from SCIM suspension? | `live_suspension`, then `live_independent_hold`    | `changes` has an attribute that shows the hold, after an administrator suspends the same User in between        |
 | Can an old request still be applied, and for how long?           | None                                               | A documented or measured limit. Without it, a lost request needs an operator.                                   |
 
@@ -149,7 +159,7 @@ cargo test --locked -p kanidmd_testkit --test integration_test scim_outbound::li
 Omit checks the provider cannot support using the following flags.
 
 - Without PATCH: `--skip live_suspension --skip live_alias_removal`
-- Without ETags, or if logins aren't addresses: `--skip live_alias_removal`
+- Without ETags, or if the provider treats emails as contacts: `--skip live_alias_removal`
 
 If aliases can be changed, run this and add any alias to the User that it reports, within ten minutes:
 
@@ -273,6 +283,12 @@ expecting denial when evaluating another configuration. No sign-in or mail deliv
 ## Non-mail provider
 
 See the [SCIM Gateway run](scimgateway.md) for non-email logins, independent contact data and recovery over TLS.
+Use the writer test below with the disposable provider variables to exercise display edits and suspension while
+preserving contact data.
+
+```bash
+cargo test --locked -p kanidmd_lib live_generic_writer -- --ignored
+```
 
 ## Stalwart
 
@@ -312,7 +328,7 @@ the primary address, but an administrative rename freed it for another account. 
 SQLite, direct TLS and two test domains. The free alias succeeded. Assigning the suspended primary to the other account
 returned HTTP 409 `uniqueness` and left both account snapshots and ETags unchanged. This only covers an account that
 still holds its original login. The [administrator rename checks](#former-login-after-an-administrator-rename) above
-provide a separate procedure for future configurations. They have only run against the local fixture.
+record separate live evidence that the former login could be reassigned.
 
 Stalwart's [SCIM mapping](https://stalw.art/docs/auth/scim/mapping/) uses the server's `id` to target a User. The
 [OIDC directory](https://stalw.art/docs/auth/directories/oidc/#mapping-tokens-to-accounts) resolves an address. The

@@ -267,6 +267,7 @@ impl Pair {
     async fn provider(ca: &TestCa) -> (Fixture, FaultProxy) {
         let behaviour = Behaviour {
             domains: vec!["example.org".into()],
+            emails_are_aliases: true,
             ..Behaviour::default()
         };
         let fixture = Fixture::start(ca, behaviour).await;
@@ -909,7 +910,7 @@ async fn run_step(dir: PathBuf, ca: PathBuf, step: Step) {
                 ])
                 .unwrap();
             }
-            Config::create(&mut tx, destination, endpoint, AddressPolicy::Generic).unwrap();
+            Config::create(&mut tx, destination, endpoint, AddressPolicy::default()).unwrap();
             let staff = rule([Source::Group(STAFF_GROUP)], "@example.org");
             apply_destination_rule(&mut tx, destination, STAFF, staff);
             Config::read(&mut tx, destination)

@@ -1,7 +1,7 @@
 //! Provisional evidence contract based on the local C1 fixture. The provider's
 //! clock (Date, meta.created) is distinct from writer times (Unix seconds).
 use super::*;
-use crate::idm::scim_outbound::{Link, Policy};
+use crate::idm::scim_outbound::{policy, Link};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
@@ -393,18 +393,20 @@ impl Assignment {
         })
     }
 
-    fn check_linked_read(&self, read: &LinkedRead, active: bool, now: u64) -> Result<()> {
+    fn check_linked_read(
+        &self,
+        observed_at: u64,
+        user: &User,
+        active: bool,
+        now: u64,
+    ) -> Result<()> {
         let last = self.attempts.last().ok_or(OperationError::InvalidState)?;
-        if read.observed_at > now
-            || read.observed_at < last.observed_at.unwrap_or(last.started_at)
-            || self
-                .inactive_observed_at
-                .is_some_and(|at| read.observed_at < at)
-            || read.user.active != Some(active)
-            || read.user.external_id != Some(self.external_id().to_string())
-            || self
-                .link()
-                .is_none_or(|link| link.provider_id != read.user.id)
+        if observed_at > now
+            || observed_at < last.observed_at.unwrap_or(last.started_at)
+            || self.inactive_observed_at.is_some_and(|at| observed_at < at)
+            || user.active != Some(active)
+            || user.external_id != Some(self.external_id().to_string())
+            || self.link().is_none_or(|link| link.provider_id != user.id)
         {
             return Err(OperationError::InvalidState);
         }
@@ -520,7 +522,9 @@ impl Assignment {
         self.check_current(tx)?;
         let link = self.link().ok_or(OperationError::InvalidState)?;
         let desired = &evaluation.aliases.desired;
-        if evaluation.destination != self.destination
+        let config = Config::read(tx, self.destination)?;
+        if !config.policy.manages_aliases()
+            || evaluation.destination != self.destination
             || evaluation.rule != self.rule
             || evaluation.person != self.person
             || evaluation.action != Action::UpdateAliases
@@ -543,6 +547,12 @@ impl Assignment {
             })
         {
             return Err(OperationError::InvalidState);
+        }
+        policy::validate_login(&config.policy, link.confirmed_login)
+            .map_err(|_| OperationError::InvalidValueState)?;
+        for alias in desired.values() {
+            policy::validate_alias(&config.policy, alias)
+                .map_err(|_| OperationError::InvalidValueState)?;
         }
         let mut next = self.clone();
         next.managed_aliases.clone_from(desired);
@@ -829,6 +839,60 @@ impl Config {
         Ok(records)
     }
 
+    /// Settle an uncertain remove-only request from a complete routed email array read by
+    /// opaque ID. This retires only the ownership that the read disproves. It cannot attribute
+    /// an addition or complete the current desired revision without another evaluation.
+    pub fn observe_alias_removals(
+        &self,
+        tx: &mut QueryServerWriteTransaction,
+        row: &Assignment,
+        observed_at: u64,
+        user: &User,
+        now: u64,
+    ) -> Result<bool> {
+        let Some(attempt) = row.attempts.last() else {
+            return Ok(false);
+        };
+        let Request::UpdateAliases {
+            id, add, remove, ..
+        } = &attempt.request
+        else {
+            return Ok(false);
+        };
+        if attempt.outcome != Outcome::Uncertain
+            || attempt.recovery.is_some()
+            || !add.is_empty()
+            || remove.is_empty()
+            || !self.policy.manages_aliases()
+            || row.destination != self.id
+            || attempt.endpoint != self.endpoint
+            || row.inactive_observed_at.is_some()
+            || id != &user.id
+            || row
+                .link()
+                .is_none_or(|link| !link.confirmed_login.eq_ignore_ascii_case(&user.login))
+            || row.check_linked_read(observed_at, user, true, now).is_err()
+            || remove.iter().any(|value| contains(&user.aliases, value))
+        {
+            return Ok(false);
+        }
+        self.check_current(tx)?;
+        row.check_current(tx)?;
+
+        let mut next = row.clone();
+        let attempt = next
+            .attempts
+            .last_mut()
+            .ok_or(OperationError::InvalidState)?;
+        attempt.outcome = Outcome::Confirmed(user.clone());
+        attempt.observed_at = Some(observed_at);
+        next.confirmed = Some(user.clone());
+        next.managed_aliases
+            .retain(|_, value| !contains(remove, value));
+        next.save(tx)?;
+        Ok(true)
+    }
+
     /// An earlier writer's confirmed create can establish a link, but it
     /// cannot complete the new configuration. Require a current evaluation
     /// and a fresh read by opaque ID before marking the present intent done.
@@ -843,7 +907,7 @@ impl Config {
     ) -> Result<()> {
         self.check_current(tx)?;
         row.check_current(tx)?;
-        row.check_linked_read(&read, true, now)?;
+        row.check_linked_read(read.observed_at, &read.user, true, now)?;
         let Desired::Present {
             login,
             display_name,
@@ -897,7 +961,7 @@ impl Config {
     ) -> Result<()> {
         self.check_current(tx)?;
         row.check_current(tx)?;
-        row.check_linked_read(&read, false, now)?;
+        row.check_linked_read(read.observed_at, &read.user, false, now)?;
         if row.destination != self.id
             || evaluation.destination != self.id
             || evaluation.person != row.person
@@ -953,6 +1017,22 @@ impl Config {
         {
             return Err(OperationError::InvalidState);
         }
+        if evaluation.eligibility == Eligibility::Assigned {
+            let login = evaluation
+                .login
+                .as_deref()
+                .ok_or(OperationError::InvalidState)?;
+            policy::validate_login(&self.policy, login)
+                .map_err(|_| OperationError::InvalidValueState)?;
+            if let Some(value) = &evaluation.primary_difference {
+                policy::validate_login(&self.policy, value)
+                    .map_err(|_| OperationError::InvalidValueState)?;
+            }
+            for alias in evaluation.aliases.desired.values() {
+                policy::validate_alias(&self.policy, alias)
+                    .map_err(|_| OperationError::InvalidValueState)?;
+            }
+        }
         let desired = match (&evaluation.action, &evaluation.eligibility, &request) {
             (
                 Action::Create,
@@ -968,7 +1048,6 @@ impl Config {
                     || !evaluation.aliases.remove.is_empty()
                     || *aliases != evaluation.aliases.desired.values().cloned().collect()
                     || aliases.len() != evaluation.aliases.desired.len()
-                    || login.trim().is_empty()
                     || display_name.as_ref().is_some_and(|s| s.trim().is_empty())
                     || evaluation.login.as_ref() != Some(login)
                     || evaluation.create_display_name() != *display_name
@@ -1001,7 +1080,8 @@ impl Config {
             ) => {
                 let row = previous.ok_or(OperationError::InvalidState)?;
                 let link = row.link().ok_or(OperationError::InvalidState)?;
-                if etag.is_empty()
+                if !self.policy.manages_aliases()
+                    || etag.is_empty()
                     || link.provider_id != provider_id
                     || Some(link.confirmed_login) != evaluation.login.as_deref()
                     || !evaluation.issues.is_empty()
@@ -1066,7 +1146,7 @@ impl Config {
             ) if evaluation.provider_id == Some(id.as_str()) && *id == read.user.id => {
                 previous
                     .ok_or(OperationError::InvalidState)?
-                    .check_linked_read(read, true, now)?;
+                    .check_linked_read(read.observed_at, &read.user, true, now)?;
                 Desired::Suspended
             }
             _ => return Err(OperationError::InvalidState),
@@ -1138,18 +1218,9 @@ impl Config {
         login: &str,
         aliases: &BTreeSet<String>,
     ) -> Result<()> {
-        if aliases.is_empty() {
-            return Ok(());
-        }
-        let AddressPolicy::Stalwart { domains } = &self.policy else {
-            return Err(OperationError::InvalidState);
-        };
-        let domains: Vec<_> = domains.iter().map(String::as_str).collect();
-        let policy = Policy::Stalwart { domains: &domains };
         let mut unique = BTreeSet::new();
         for alias in aliases {
-            policy
-                .validate(alias)
+            policy::validate_alias(&self.policy, alias)
                 .map_err(|_| OperationError::InvalidValueState)?;
             if !unique.insert(alias.to_lowercase())
                 || alias.eq_ignore_ascii_case(login)
@@ -1174,21 +1245,7 @@ impl Config {
         person: Uuid,
         login: &str,
     ) -> Result<()> {
-        let domain = match &self.policy {
-            AddressPolicy::Generic => {
-                Policy::Generic
-                    .validate(login)
-                    .map_err(|_| OperationError::InvalidValueState)?;
-                None
-            }
-            AddressPolicy::Stalwart { domains } => {
-                let allowed: Vec<_> = domains.iter().map(String::as_str).collect();
-                Policy::Stalwart { domains: &allowed }
-                    .validate(login)
-                    .map_err(|_| OperationError::InvalidValueState)?;
-                login.rsplit_once('@').map(|(_, domain)| domain)
-            }
-        };
+        let domain = policy::capped_domain(&self.policy, login);
         for (other, row) in assignments {
             if *other == id {
                 continue;
@@ -1198,8 +1255,8 @@ impl Config {
                     || (matches!(claim, Claim::Attempt { .. })
                         && row.person == person
                         && domain
-                            .zip(reserved.rsplit_once('@'))
-                            .is_some_and(|(d, (_, r))| d.eq_ignore_ascii_case(r)))
+                            .zip(policy::capped_domain(&self.policy, reserved))
+                            .is_some_and(|(d, r)| d.eq_ignore_ascii_case(r)))
                 {
                     return Err(OperationError::InvalidState);
                 }

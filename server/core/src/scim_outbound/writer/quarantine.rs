@@ -24,7 +24,8 @@ pub(super) fn failure(error: &ReadError) -> Option<FailureReason> {
         | ReadError::TooLarge
         | ReadError::Malformed
         | ReadError::FilterIgnored
-        | ReadError::Inconsistent => None,
+        | ReadError::Inconsistent
+        | ReadError::IncompleteAddresses => None,
     }
 }
 
@@ -93,10 +94,14 @@ impl Writer {
                 self.check(session).await.map(drop)
             })
             .await?;
-        let Some(reason) = lookup.users.err().as_ref().and_then(failure) else {
+        let Err(error) = lookup.users else {
             return Ok(());
         };
-        if let (FailureReason::Unavailable, Some(linked)) = (reason, linked) {
+        check_read(&error)?;
+        if failure(&error) != Some(FailureReason::Unavailable) {
+            return Ok(());
+        }
+        if let Some(linked) = linked {
             drop(self.check(session).await?);
             match session.client.read(&linked).await {
                 Ok(_) => return Ok(()),
@@ -104,7 +109,7 @@ impl Writer {
                 Err(error) => check_read(&error)?,
             }
         }
-        Err(reason.into())
+        Err(Stopped::Unavailable)
     }
 
     /// Record the result of a pass, for operators and for a quarantine. The caller must still hold
@@ -174,13 +179,20 @@ impl Writer {
                 }
             }
             Ok(report) => {
-                health.held = report
+                let held = report
                     .assignments
-                    .values()
-                    .filter(|status| **status != Status::Settled)
-                    .count();
+                    .iter()
+                    .filter_map(|(id, status)| (*status != Status::Settled).then_some(*id));
+                health.held = held.clone().count();
                 health.unresolved = report.unresolved;
-                if let Some(failure) = health.finish(report.complete, now) {
+                health.detail_revision = Some(revision);
+                health.held_ids = ((!report.incomplete_read || !report.assignments.is_empty())
+                    && health.held <= DETAIL_BYTES / HELD_ID_BYTES)
+                    .then(|| held.collect());
+                health.unlinked.clone_from(&report.unlinked);
+                if report.incomplete_addresses {
+                    health.fail(FailureReason::IncompleteAddresses, &config, now);
+                } else if let Some(failure) = health.finish(report.complete, now) {
                     let failing_since = failure.first_at;
                     info!(%destination, failing_since, "An outbound SCIM destination recovered");
                 }

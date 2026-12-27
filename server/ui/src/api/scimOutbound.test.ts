@@ -1,6 +1,19 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { InvalidResponseError } from "./request";
-import { getStatus, preview, commit, explain, reviewRecovery, type Status } from "./scimOutbound";
+import {
+  commit,
+  createDestination,
+  explain,
+  getDetails,
+  getStatus,
+  listDestinations,
+  preview,
+  previewEnable,
+  renameDestination,
+  reviewRecovery,
+  type AddressPolicy,
+  type Status,
+} from "./scimOutbound";
 
 const destination = "00000000-0000-0000-0000-000000000001";
 const revision = "00000000-0000-0000-0000-000000000002";
@@ -15,7 +28,12 @@ const status: Status = {
   last_credential_test: null,
   configured: false,
   endpoint: null,
-  policy: "Generic",
+  policy: {
+    username_format: "unrestricted",
+    allowed_domains: [],
+    email_mode: "contacts",
+    one_per_person_per_domain: false,
+  },
   designation: null,
   loss_threshold: 1,
   pending_suspensions: 0,
@@ -42,6 +60,12 @@ const proposal = {
 };
 const loss = { assignment: "00000000-0000-0000-0000-000000000005", person: actor, rule };
 const review = { actor, destination, proposal, losses: [loss], previous_threshold: 1 };
+const managedPolicy: AddressPolicy = {
+  username_format: "email",
+  allowed_domains: ["example.org"],
+  email_mode: "managed_aliases",
+  one_per_person_per_domain: true,
+};
 
 function respond(reply: unknown) {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(reply));
@@ -67,7 +91,46 @@ it("posts JSON and validates a built-in UUID without a standard version", async 
 });
 
 it.each([
+  { input: "Generic", policy: status.policy },
+  { input: { Stalwart: { domains: ["example.org"] } }, policy: managedPolicy },
+  {
+    input: { Stalwart: { domains: [] } },
+    policy: { ...managedPolicy, allowed_domains: [] },
+  },
+  { input: null, policy: null },
+  { input: managedPolicy, policy: managedPolicy },
+  {
+    input: { ...managedPolicy, allowed_domains: [] },
+    policy: { ...managedPolicy, allowed_domains: [] },
+  },
+])("normalizes the policy in status ($input)", async ({ input, policy }) => {
+  respond({ status: { ...status, policy: input } });
+  const reply = await getStatus(destination, new AbortController().signal);
+  expect(reply.policy).toEqual(policy);
+});
+
+it.each([
+  { ...managedPolicy, username_format: "mail" },
+  { ...managedPolicy, username_format: "unrestricted", allowed_domains: [] },
+  { ...status.policy, allowed_domains: ["example.org"] },
+  { ...status.policy, one_per_person_per_domain: true },
+  { ...managedPolicy, email_mode: undefined },
+  { ...managedPolicy, email_mode: "unknown" },
+  { ...managedPolicy, allowed_domains: [1] },
+  { ...managedPolicy, one_per_person_per_domain: "true" },
+  { ...managedPolicy, Stalwart: { domains: ["example.org"] } },
+  { Stalwart: { domains: ["example.org"], email_mode: "contacts" } },
+])("rejects malformed policy %j", async (policy) => {
+  respond({ status: { ...status, policy } });
+  await expect(getStatus(destination, new AbortController().signal)).rejects.toThrow(
+    InvalidResponseError,
+  );
+});
+
+it.each([
   { destination: actor },
+  { name: 3 },
+  { rules: { [rule]: { ...proposal.rules[rule], name: 3 } } },
   { rules: { [rule]: { ...proposal.rules[rule], unknown: true } } },
   { access: { assign: true } },
   { outstanding: -1 },
@@ -78,10 +141,134 @@ it.each([
   );
 });
 
+it("reads destination and rule names while accepting explicit null", async () => {
+  for (const name of ["Provisioning", null]) {
+    const reply = { ...status, name, rules: { [rule]: { ...proposal.rules[rule], name } } };
+    respond({ status: reply });
+    await expect(getStatus(destination, new AbortController().signal)).resolves.toEqual(reply);
+  }
+});
+
+it("reads only the summaries returned by the destination catalog", async () => {
+  const first = { destination, name: "Test", revision, enabled: false, paused: false };
+  const second = { ...first, destination: actor, name: null, enabled: true, paused: true };
+  const fetch = respond({ destinations: [first, second] });
+  await expect(listDestinations()).resolves.toEqual([first, second]);
+  expect(fetch).toHaveBeenCalledWith(
+    "/v1/scim_outbound",
+    expect.objectContaining({ method: "GET", cache: "no-store" }),
+  );
+  respond({ destinations: [] });
+  await expect(listDestinations()).resolves.toEqual([]);
+  respond({ destinations: [{ ...first, revision: "new" }] });
+  await expect(listDestinations()).rejects.toThrow(InvalidResponseError);
+});
+
+it("reads revision-bound details with withheld sections kept distinct from empty sections", async () => {
+  const details = {
+    revision,
+    outstanding: [loss],
+    pending_suspensions: [{ ...loss, due_since: 1 }],
+    held: [{ assignment: loss.assignment, person: null, rule: null }],
+    unresolved: [{ provider_id: "synthetic", external_id: loss.assignment, active: null }],
+  };
+  const fetch = respond({ details });
+  await expect(getDetails(status)).resolves.toEqual(details);
+  expect(fetch).toHaveBeenCalledWith(
+    `/v1/scim_outbound/${destination}/_query`,
+    expect.objectContaining({ method: "POST", body: '"details"' }),
+  );
+  for (const current of [{ ...details, held: null, unresolved: [] }, null]) {
+    respond({ details: current });
+    await expect(getDetails(status)).resolves.toEqual(current);
+  }
+  for (const unexpected of [
+    { ...details, revision: rule },
+    { ...details, held: [{}] },
+  ]) {
+    respond({ details: unexpected });
+    await expect(getDetails(status)).rejects.toThrow(InvalidResponseError);
+  }
+});
+
+it("reads revision-bound enablement previews without treating withheld results as zero accounts", async () => {
+  const enable_preview = { revision, accounts: [{ ...loss, issues: ["InvalidPrimary"] }] };
+  const fetch = respond({ enable_preview });
+  await expect(previewEnable(status)).resolves.toEqual(enable_preview);
+  expect(fetch).toHaveBeenCalledWith(
+    `/v1/scim_outbound/${destination}/_query`,
+    expect.objectContaining({ method: "POST", body: '"preview_enable"' }),
+  );
+  respond({ enable_preview: null });
+  await expect(previewEnable(status)).resolves.toBeNull();
+  respond({ enable_preview: { ...enable_preview, revision: actor } });
+  await expect(previewEnable(status)).rejects.toThrow(InvalidResponseError);
+  respond({
+    enable_preview: { ...enable_preview, accounts: [{ ...loss, issues: ["UnknownIssue"] }] },
+  });
+  await expect(previewEnable(status)).rejects.toThrow(InvalidResponseError);
+});
+
+it("creates with an optional name and renames the exact revision", async () => {
+  const applied = { applied: { destination, revision: actor } };
+  const settings = { endpoint: "https://example.org/scim/v2", policy: managedPolicy };
+  for (const create of [settings, { ...settings, name: null }, { ...settings, name: "Test" }]) {
+    const fetch = respond(applied);
+    await expect(createDestination(create)).resolves.toEqual(applied);
+    expect(fetch).toHaveBeenCalledWith(
+      "/v1/scim_outbound",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ command: { create } }) }),
+    );
+  }
+  for (const name of ["Renamed", ""]) {
+    const fetch = respond(applied);
+    await expect(renameDestination(status, name)).resolves.toEqual(applied);
+    expect(fetch).toHaveBeenCalledWith(
+      "/v1/scim_outbound",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ destination, command: { rename_destination: { revision, name } } }),
+      }),
+    );
+  }
+  respond({ applied: { destination, revision } });
+  await expect(renameDestination(status, "Renamed")).rejects.toThrow(InvalidResponseError);
+});
+
 it("uses the previous threshold at the exact boundary", async () => {
   const impact = { review, confirmation_required: false };
   respond({ impact });
   await expect(preview(status, actor, proposal)).resolves.toEqual(impact);
+});
+
+it("accepts an omitted rule name as confirmation of clearing the name", async () => {
+  const clearing = {
+    ...proposal,
+    rules: { [rule]: { ...proposal.rules[rule], name: null } },
+  };
+  const impact = { review, confirmation_required: false };
+  respond({ impact });
+  await expect(preview(status, actor, clearing)).resolves.toEqual(impact);
+});
+
+it.each([
+  review,
+  { ...review, additions: [] },
+  { ...review, additions: [{ ...loss, assignment: rule }] },
+])("round-trips additions exactly as they appeared in the review", async (confirmation) => {
+  const impact = { review: confirmation, confirmation_required: false };
+  respond({ impact });
+  const accepted = (await preview(status, actor, proposal)).review;
+  const fetch = respond({ applied: { destination, revision: actor } });
+  await commit(status, { apply: { proposal: accepted.proposal, confirmation: accepted } });
+  const [path, request] = fetch.mock.calls[0]!;
+  expect(path).toBe("/v1/scim_outbound");
+  const body = request?.body;
+  if (typeof body !== "string") throw new Error("Expected a JSON request body");
+  expect(JSON.parse(body)).toEqual({
+    destination,
+    command: { apply: { proposal, confirmation } },
+  });
 });
 
 it.each([
@@ -90,7 +277,10 @@ it.each([
   { previous_threshold: 0 },
   { proposal: { ...proposal, revision: actor } },
   { proposal: { ...proposal, loss_threshold: 1 } },
+  { proposal: { ...proposal, rules: { [rule]: { ...proposal.rules[rule], name: "Different" } } } },
   { losses: [{ ...loss, rule: actor }] },
+  { additions: [{ ...loss, assignment: actor, rule: actor }] },
+  { additions: [loss] },
 ])("rejects a mismatched review %j", async (change) => {
   respond({ impact: { review: { ...review, ...change }, confirmation_required: false } });
   await expect(preview(status, actor, proposal)).rejects.toThrow(InvalidResponseError);

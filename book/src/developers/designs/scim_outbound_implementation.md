@@ -60,6 +60,7 @@ needs no dependency on an unfinished evaluator or writer.
 
 | Boundary              | Producer and consumer                       | Contract to test                                                                                                                                                                                                                                                               |
 | --------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Destination policy    | Administration API and storage to evaluator, writer and browser | Use the [canonical policy object](scim_outbound.md#destination-policy-api-handoff). Configure email logins separately from routing alias management. Read legacy input and stored values and emit the canonical policy in status. Test redacted status and keep policy fixed after creation. |
 | Assignment identity   | K1 to C1, C2 and K2                         | K1 alone derives the assignment UUID from the ordered destination, person and rule UUIDs. Freeze encoding and vectors in K1. C1 accepts supplied `externalId` strings and can use synthetic literals until integration. The provider's `id` is a separate opaque string.       |
 | Desired state         | K1 to K3 and C3                             | Given committed inputs, time and observations, distinguish assigned, confirmed removal and unknown. Include qualifying paths, desired managed values, missing evidence and proposed action. Render only authorised details to the viewer.                                      |
 | Provider observations | C1 examples and C2 responses to K1 and C3   | Preserve observation time, match count, completeness, opaque IDs, version where available, relevant fields and uncertain outcomes. Distinguish an empty complete lookup from an incomplete read. Keep test-only knowledge of actual delivery outside the writer.               |
@@ -95,6 +96,8 @@ both worktrees share the same repository. Use the [work table](#work-packages-an
 [continuation prompt](#later-waves) for subsequent packages.
 
 ### Claude handoff
+
+For the browser policy update, use the [destination policy API handoff](scim_outbound.md#destination-policy-api-handoff).
 
 ```text
 Implement C1 only, the outbound SCIM provider contract tests for andrewreid/kanidm.
@@ -200,9 +203,13 @@ test requests independently of the exporter. Stage 4 repeats these cases with th
 
 - Verify create without an `id`, exact `externalId` filtering, pagination, duplicate identifiers, conflicts,
   read-after-write visibility and whether a complete inventory can be obtained. Include incomplete pages and multiple
-  matches. Identify the evidence that distinguishes a managed User from a pre-existing account.
-- Exercise exact alias removal under `If-Match` with a concurrent local edit. Suspend a User, impose a separate
-  administrative hold and determine whether the independent hold is observable.
+  matches. Require usable HTTP `Date` on both pre-create lookups and verify `meta.created` for lost-create recovery.
+- Verify conditional display name updates with the provider's `ETag` in `If-Match`. For a managed-alias destination,
+  exercise exact alias removal under `If-Match` with a concurrent local edit and read back an explicit `emails`
+  array. The provider must return complete routing data for every User in an inventory, including locally managed
+  accounts. An omitted or `null` array must hold routing-dependent writes. For a contact destination, verify that
+  existing contact values survive display edits and suspension and that the provider may omit `emails`.
+- Suspend a User, impose a separate administrative hold and determine whether the independent hold is observable.
 - Run each failure below. Record the provider's actual outcome separately from evidence available to Kanidm. The writer
   must decide from its own evidence alone.
 
@@ -250,7 +257,8 @@ Review the following changes separately. Use the stage 1 evidence before finalis
    historical assignment tuples, opaque provider IDs, managed values, observation times, intent, uncertainty and pending
    suspensions. Persist login reservations atomically with create intent before dispatch. Preserve them across
    suspension, purge, rule retirement and reference cleanup by `server/lib/src/plugins/refint.rs`. Keep ambiguous claims
-   reserved. Specify mixed-version behaviour and leave destinations disabled on upgrade.
+   reserved. The policy reader accepts legacy stored objects. Older servers cannot read canonical policies, so upgrade
+   all servers before allowing canonical records into a deployment. Leave destinations disabled on upgrade.
 2. **Administration.** Follow the actor, identity validation and transaction pattern in
    `server/core/src/actors/v1_scim.rs`. Enforce destination, group source, attribute use and operation permissions.
    Require [confirmation of assignment losses](scim_outbound.md#confirm-large-changes-of-scope) on every applicable
@@ -374,6 +382,10 @@ Record mail access separately, by Stalwart build, topology, configuration, proto
 
 ### Disposable provider evidence on 26 December 2026
 
+These historical runs demonstrate capabilities of the tested provider configurations. They predate the canonical
+destination policy object. The Stalwart runs cover the mail pilot's managed routing behaviour and the SCIM Gateway
+runs cover unrestricted logins with contact data.
+
 The provider contract and rerun instructions in `server/testkit/tests/testkit/scim_outbound/README.md` record the
 single-node Stalwart Enterprise 1.3.2 checks, including the separate exporter transport and writer runs. The live writer
 used an in-memory Kanidm database and a test schema. A writer restart inside the test process leaves host restart,
@@ -427,6 +439,10 @@ The operator screens use the web client's session routes and shared request help
 server recomputes access before each operation. The mocked browser suite exercises sign-in, returning to a destination,
 unlocking editing, confirmations and rejected writes. Tests against a disposable 1.13 daemon check the origin guard and
 unavailable-schema response.
+
+The [destination policy API handoff](scim_outbound.md#destination-policy-api-handoff) gives the exact create and
+status payloads. Render alias controls only for `managed_aliases` with the existing effective access and editing
+checks. Destination creation remains in the authenticated HTTP API, and policy cannot be edited after creation.
 
 A separate Chromium rehearsal used a disposable daemon compiled locally with the guarded 1.14 target and
 `SCIM_OUTBOUND_REHEARSAL=1 pnpm test:kanidmd provisioning --workers=1 --trace=off` in `server/ui`. The domain
@@ -624,8 +640,8 @@ progresses. Require reviewed recovery procedures before release.
 ### Four-track regression checks
 
 - **SCIM.** `generic_user_names_are_independent_of_contact_emails` distinguishes a true login conflict from a matching
-  contact address. A display change preserves the contact on the provider. `stalwart_alias_reserves_a_login` keeps the
-  mail-specific collision check. Both use the local fixture. Compare the
+  contact address. A display change preserves the contact on the provider. `routing_alias_reserves_a_login`, originally
+  `stalwart_alias_reserves_a_login`, covers the managed routing collision. Both use the local fixture. Compare the
   [independent provider evidence](#disposable-provider-evidence-on-26-december-2026).
   `published_names_set_primary_only_at_creation` covers a group rule, missing surname, collision with a suspended login,
   confirmed creation and a later name change with the original link. The browser fixture checks preview, confirmation
@@ -797,8 +813,8 @@ submission and new approvals. A full refresh never delegates that authority.
 ### Remaining release gates
 
 1. **SCIM and schema.** Review 1.14 identifiers, permissions, replication and downgrade limits. Keep the current target
-   at 1.13 pending review. Upgrade all writers before admitting the new records. Verify both directions of a
-   mixed-version exchange reject incompatible changes and full refreshes without advancing the consumer cursor. On
+   at 1.13 pending review. Upgrade all servers and admin clients before admitting canonical policies. Verify both
+   directions of a mixed-version exchange reject incompatible changes and full refreshes without advancing the consumer cursor. On
    independent hosts, fence the prior writer, account for its last in-flight request and reconcile provider ownership
    before permitting new creates. Repeat with an unrelated destination still accepting changes.
 2. **Dynamic registration.** Complete the

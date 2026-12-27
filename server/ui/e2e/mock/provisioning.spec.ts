@@ -13,7 +13,6 @@ const path = `/ui/scim-outbound/${destination}`;
 const query = `/v1/scim_outbound/${destination}/_query`;
 const active = {
   ...ALICE,
-  ui_hints: ["experimentalfeatures"],
   privilege: { state: "active", expires_at: ALICE.expires_at },
 };
 const config = {
@@ -31,7 +30,12 @@ const status = {
   last_credential_test: null,
   configured: true,
   endpoint: null,
-  policy: { Stalwart: { domains: ["example.org"] } },
+  policy: {
+    username_format: "email",
+    allowed_domains: ["example.org"],
+    email_mode: "managed_aliases",
+    one_per_person_per_domain: true,
+  },
   designation: null,
   loss_threshold: 0,
   pending_suspensions: 1,
@@ -145,6 +149,43 @@ test("delegate reviews the exact loss and confirms it by keyboard", async ({ pag
   expect(writes).toBe(1);
 });
 
+test("assignment edits preserve the saved rule name and forward reviewed additions", async ({
+  page,
+}) => {
+  const addedPerson = "11111111-0000-4000-8000-000000000009";
+  const namedRule = { ...config, name: "Mail access" };
+  const changed = {
+    ...namedRule,
+    sources: [{ Person: person }, { Person: addedPerson }, { Group: group }],
+  };
+  const draft = { revision, rules: { [rule]: changed }, loss_threshold: null };
+  const confirmation = {
+    ...review,
+    proposal: draft,
+    losses: [],
+    additions: [{ person: addedPerson, rule, assignment }],
+  };
+  await page.route(query, (route) => {
+    const body: unknown = route.request().postDataJSON();
+    if (body === "status")
+      return json({ status: { ...status, rules: { [rule]: namedRule } } })(route);
+    expect(body).toEqual({ preview: draft });
+    return json({ impact: { review: confirmation, confirmation_required: false } })(route);
+  });
+  await page.route("/v1/scim_outbound", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      destination,
+      command: { apply: { proposal: draft, confirmation } },
+    });
+    return json({ applied: { destination, revision: next } })(route);
+  });
+  await page.goto(path);
+  await page.getByLabel("Direct person UUIDs").fill(`${person}\n${addedPerson}`);
+  await page.getByRole("button", { name: "Review changes" }).click();
+  await page.getByRole("button", { name: "Apply changes" }).click();
+  await expect(page.getByText(/Kanidm saved revision/)).toContainText(next);
+});
+
 for (const code of [403, 409]) {
   test(`rejected write (${code}) cannot reuse the review or report success`, async ({ page }) => {
     let writes = 0;
@@ -169,7 +210,9 @@ for (const code of [403, 409]) {
 
 test("explanation distinguishes hidden, unknown and confirmed removal with no mutations", async ({
   page,
+  api,
 }) => {
+  api.directory.administration.scim_outbound = { view: true, create: false };
   let hidden = true;
   await page.route(query, async (route) => {
     const body: unknown = route.request().postDataJSON();
@@ -308,6 +351,9 @@ test("a read-only session sees counts without rule details or any mutation actio
   await page.goto(path);
   await expect(page.getByText("Pending suspensions")).toBeVisible();
   await expect(page.getByText(/not enough visible/)).toBeVisible();
+  await expect(page.getByText("Address policy")).toHaveCount(0);
+  await expect(page.getByText("Allowed domains")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Explain provisioning" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Review changes" })).toHaveCount(0);
   await expect(page.getByLabel("Login mapping")).toHaveCount(0);
   await expect(page.getByRole("main")).not.toContainText(group);
@@ -391,7 +437,11 @@ for (const ownership of ["Authoritative", "InitialOnly", "ReportOnly"]) {
     const confirmation = { ...review, proposal: change };
     const current = {
       ...mapped,
-      policy: { Stalwart: { domains: ["example.org", "other.example.org"] } },
+      policy: {
+        ...mapped.policy,
+        allowed_domains: ["example.org", "other.example.org"],
+        one_per_person_per_domain: false,
+      },
     };
     await page.route(query, async (route) => {
       const body: unknown = route.request().postDataJSON();
@@ -510,13 +560,38 @@ test("routing rights alone cannot edit an existing group selector or change disp
   await expect(page.getByLabel("Display name ownership")).toBeDisabled();
   await expect(page.getByText(/Optional alias/)).toBeVisible();
   await expect(page.getByLabel("Remove this mapping")).toHaveCount(0);
+});
+
+test("email usernames with contact addresses have no managed alias controls", async ({ page }) => {
   await page.route(
     query,
-    json({ status: { ...mapped, policy: "Generic", rules: { [rule]: mapping } } }),
+    json({
+      status: {
+        ...mapped,
+        policy: { ...mapped.policy, email_mode: "contacts" },
+        rules: { [rule]: mapping },
+      },
+    }),
   );
-  await page.getByRole("button", { name: "Refresh status" }).click();
+  await page.goto(path);
   await expect(page.getByLabel("Display name ownership")).toBeEnabled();
+  await expect(page.getByText("Email usernames · Contact addresses")).toBeVisible();
+  await expect(page.getByText("example.org", { exact: true })).toBeVisible();
+  await expect(page.getByText("One account", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Remove this mapping")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Add alias mapping" })).toHaveCount(0);
+});
+
+test("an older managed-alias destination with an empty allowlist shows that no domains are allowed", async ({
+  page,
+}) => {
+  await page.route(
+    query,
+    json({ status: { ...mapped, policy: { ...mapped.policy, allowed_domains: [] }, rules: {} } }),
+  );
+  await page.goto(path);
+  await expect(page.getByText("Email usernames · Managed aliases")).toBeVisible();
+  await expect(page.getByText("No domains allowed")).toBeVisible();
 });
 
 const designation = { generation: assignment, replica: next };
@@ -860,6 +935,29 @@ test("displays an unresolved suspension and quarantine without suggesting recove
   await page.getByRole("button", { name: "Refresh status" }).click();
   await expect(panel).toContainText("Recovery remains unconfirmed");
   await expect(panel).toContainText("2026-01-01T10:00:00");
+});
+
+test("the writer explains when provider address evidence is incomplete", async ({ page }) => {
+  await page.route(
+    query,
+    json({
+      status: {
+        ...writer,
+        health: {
+          ...health,
+          failure: {
+            reason: "incomplete_addresses",
+            since: checkedAt,
+            quarantined_until: null,
+          },
+        },
+      },
+    }),
+  );
+  await page.goto(path);
+  await expect(healthPanel(page).getByRole("alert")).toContainText(
+    "The provider returned incomplete email address data. The writer could not verify address ownership.",
+  );
 });
 
 test("a planned drain requires separate confirmation and never queues behind a pass", async ({

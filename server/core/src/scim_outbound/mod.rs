@@ -3,10 +3,10 @@
 //! This module is the HTTP client. [`Writer`] uses it to reconcile a destination, if this host has
 //! an activation in its [`ActivationStore`]. The server doesn't start the writer yet.
 //!
-//! The client reports what a provider's responses prove, and decides nothing. It works with any
-//! provider that follows [RFC 7643](https://www.rfc-editor.org/rfc/rfc7643.html) and
-//! [RFC 7644](https://www.rfc-editor.org/rfc/rfc7644.html). Rules for one product, such as which
-//! addresses are valid, belong to the caller.
+//! The client reports what a provider's responses prove. It uses the configured email mode to
+//! identify routing evidence, while the caller decides what addresses to assign. It uses
+//! [RFC 7643](https://www.rfc-editor.org/rfc/rfc7643.html) and
+//! [RFC 7644](https://www.rfc-editor.org/rfc/rfc7644.html) for SCIM transport.
 //!
 //! The client doesn't check whether this server may write to the destination. The caller must check
 //! that before each call. It must also persist its intent before a call that
@@ -28,6 +28,7 @@ pub use writer::{
     DestinationMonitor, Hold, Monitor, RecoveryReview, Report, Status, Stopped, Writer,
 };
 
+use kanidm_proto::scim_outbound::EmailMode;
 use kanidmd_lib::prelude::Uuid;
 use reqwest::{
     header::{
@@ -251,8 +252,10 @@ pub enum ReadError {
     Malformed,
     /// The provider returned a User that doesn't match, so it may have ignored the filter.
     FilterIgnored,
-    /// The pages contradict each other or changed while they were read.
+    /// The response contradicts the requested identity or another page.
     Inconsistent,
+    /// The provider did not return all the address evidence required by managed alias mode.
+    IncompleteAddresses,
 }
 
 // Keep local authority and shutdown stops out of provider health observations.
@@ -273,6 +276,19 @@ pub struct Snapshot {
     pub user: ObservedUser,
     /// The version for a conditional update, if the provider has usable ones.
     pub etag: Option<EntityTag>,
+    aliases_compatible: bool,
+}
+
+impl Snapshot {
+    fn confirms_emails(&self, changes: &EmailChanges) -> bool {
+        let has = |value: &String| {
+            self.user
+                .emails
+                .iter()
+                .any(|email| same_ignoring_case(email, value))
+        };
+        self.aliases_compatible && changes.add.iter().all(has) && !changes.remove.iter().any(has)
+    }
 }
 
 /// What is known after attempting to create a User.
@@ -306,6 +322,8 @@ pub enum UpdateOutcome {
     Uncertain(Uncertainty),
     /// The provider reported success, but didn't show the result. Read the User to confirm it.
     Unconfirmed,
+    /// The provider returned the User with unusable routing evidence. The change is unconfirmed.
+    IncompleteAddresses,
     /// The provider returned the User with the requested change.
     Confirmed(Box<Snapshot>),
 }
@@ -349,10 +367,12 @@ impl Reply {
         )
     }
 
-    fn snapshot(&self) -> Option<Snapshot> {
+    fn snapshot(&self, email_mode: Option<EmailMode>) -> Option<Snapshot> {
+        let found = ObservedUser::parse(self.body.as_ref().ok()?, email_mode)?;
         Some(Snapshot {
-            user: ObservedUser::parse(self.body.as_ref().ok()?)?,
+            user: found.user,
             etag: single_header(&self.headers, &ETAG).and_then(EntityTag::new),
+            aliases_compatible: found.aliases_compatible,
         })
     }
 
@@ -428,6 +448,7 @@ impl From<ChangeError> for UpdateOutcome {
 pub struct ScimClient {
     http: reqwest::Client,
     credential: Credential,
+    email_mode: Option<EmailMode>,
 }
 
 impl ScimClient {
@@ -457,7 +478,16 @@ impl ScimClient {
             builder = builder.tls_certs_only(certificates);
         }
         let http = builder.build().map_err(|_| ConfigError::Unavailable)?;
-        Ok(ScimClient { http, credential })
+        Ok(ScimClient {
+            http,
+            credential,
+            email_mode: None,
+        })
+    }
+
+    fn with_email_mode(mut self, email_mode: EmailMode) -> Self {
+        self.email_mode = Some(email_mode);
+        self
     }
 
     pub fn endpoint(&self) -> &Url {
@@ -488,7 +518,7 @@ impl ScimClient {
         };
         // The body is optional, but `Location` isn't.
         match (
-            reply.snapshot(),
+            reply.snapshot(self.email_mode),
             self.credential.approved_location(&reply.headers),
         ) {
             (Some(created), _) => confirm_created(created, &user.external_id, &user.user_name),
@@ -514,7 +544,7 @@ impl ScimClient {
     pub async fn read(&self, id: &ProviderId) -> Result<Option<Snapshot>, ReadError> {
         let url = self.user_url(id).ok_or(ReadError::NotSent)?;
         match self.read_url(url).await {
-            Ok(snapshot) if snapshot.user.id == *id => Ok(Some(snapshot)),
+            Ok(found) if found.user.id == *id => Ok(Some(found)),
             Ok(_) => Err(ReadError::Inconsistent),
             Err(ReadError::Status(error)) if error.status == StatusCode::NOT_FOUND.as_u16() => {
                 Ok(None)
@@ -526,8 +556,8 @@ impl ScimClient {
     /// Set `active` to false. This is a fixed value, so it is safe without a version.
     pub async fn suspend(&self, id: &ProviderId, correlation_id: Uuid) -> UpdateOutcome {
         let operations = json!([{"op": "replace", "path": "active", "value": false}]);
-        self.patch(id, None, &operations, correlation_id, |user| {
-            user.active == Some(false)
+        self.patch(id, None, &operations, correlation_id, false, |found| {
+            found.user.active == Some(false)
         })
         .await
     }
@@ -542,8 +572,8 @@ impl ScimClient {
         correlation_id: Uuid,
     ) -> UpdateOutcome {
         let operations = json!([{"op": "replace", "path": "displayName", "value": display_name}]);
-        self.patch(id, version, &operations, correlation_id, |user| {
-            user.display_name.as_deref() == Some(display_name)
+        self.patch(id, version, &operations, correlation_id, false, |found| {
+            found.user.display_name.as_deref() == Some(display_name)
         })
         .await
     }
@@ -580,14 +610,8 @@ impl ScimClient {
             Some(version),
             &operations.into(),
             correlation_id,
-            |user| {
-                let has = |value: &String| {
-                    user.emails
-                        .iter()
-                        .any(|email| same_ignoring_case(email, value))
-                };
-                changes.add.iter().all(has) && !changes.remove.iter().any(has)
-            },
+            true,
+            |found| found.confirms_emails(changes),
         )
         .await
     }
@@ -601,7 +625,7 @@ impl ScimClient {
         let reply = self
             .send(self.request(Method::GET, url, Uuid::new_v4()))
             .await?;
-        Pages::default().add(Query::All, reply.read()?)?;
+        Pages::default().add(Query::All, reply.read()?, None)?;
         Ok(())
     }
 
@@ -653,7 +677,6 @@ impl ScimClient {
         let first = self.read_pages(query, provider_time, allowed).await?;
         if first.pages > 1 {
             let second = self.read_pages(query, &mut None, allowed).await?;
-            // The order may differ, because SCIM doesn't define one.
             if first.users != second.users {
                 return Err(ReadError::Inconsistent.into());
             }
@@ -690,7 +713,7 @@ impl ScimClient {
             remaining_bytes = remaining_bytes
                 .checked_sub(reply.size)
                 .ok_or(ReadError::TooLarge)?;
-            if pages.add(query, body)? {
+            if pages.add(query, body, self.email_mode)? {
                 return Ok(pages);
             }
         }
@@ -701,7 +724,7 @@ impl ScimClient {
         let request = self.request(Method::GET, url, Uuid::new_v4());
         let reply = self.send(request).await?;
         reply.read()?;
-        reply.snapshot().ok_or(ReadError::Malformed)
+        reply.snapshot(self.email_mode).ok_or(ReadError::Malformed)
     }
 
     fn user_url(&self, id: &ProviderId) -> Option<Url> {
@@ -714,7 +737,8 @@ impl ScimClient {
         version: Option<&EntityTag>,
         operations: &Value,
         correlation_id: Uuid,
-        is_changed: impl Fn(&ObservedUser) -> bool,
+        needs_addresses: bool,
+        is_changed: impl Fn(&Snapshot) -> bool,
     ) -> UpdateOutcome {
         let body = json!({"schemas": [PATCH_SCHEMA], "Operations": operations});
         let request = self
@@ -729,9 +753,14 @@ impl ScimClient {
             .change(request, &[StatusCode::OK, StatusCode::NO_CONTENT])
             .await
         {
-            Ok(reply) => match reply.snapshot() {
-                Some(snapshot) if snapshot.user.id == *id && is_changed(&snapshot.user) => {
-                    UpdateOutcome::Confirmed(Box::new(snapshot))
+            Ok(reply) => match reply.snapshot(self.email_mode) {
+                Some(found)
+                    if found.user.id == *id && needs_addresses && !found.aliases_compatible =>
+                {
+                    UpdateOutcome::IncompleteAddresses
+                }
+                Some(found) if found.user.id == *id && is_changed(&found) => {
+                    UpdateOutcome::Confirmed(Box::new(found))
                 }
                 _ => UpdateOutcome::Unconfirmed,
             },
@@ -845,7 +874,12 @@ struct Pages {
 
 impl Pages {
     /// Add the next page, and return whether it is the last one.
-    fn add(&mut self, query: Query<'_>, page: &Value) -> Result<bool, ReadError> {
+    fn add(
+        &mut self,
+        query: Query<'_>,
+        page: &Value,
+        email_mode: Option<EmailMode>,
+    ) -> Result<bool, ReadError> {
         page.get("schemas")
             .and_then(Value::as_array)
             .filter(|schemas| schemas.iter().any(|schema| schema == LIST_SCHEMA))
@@ -876,9 +910,14 @@ impl Pages {
             }
         }
         for resource in resources {
-            let user = ObservedUser::parse(resource).ok_or(ReadError::Malformed)?;
+            let found = ObservedUser::parse(resource, email_mode).ok_or(ReadError::Malformed)?;
+            let user = found.user;
             if !query.accepts(&user) {
                 return Err(ReadError::FilterIgnored);
+            }
+            // A filtered lookup can still identify the User of an uncertain create.
+            if matches!(query, Query::All) && !found.aliases_compatible {
+                return Err(ReadError::IncompleteAddresses);
             }
             if self.users.insert(user.id.clone(), user).is_some() {
                 return Err(ReadError::Inconsistent);
@@ -1007,5 +1046,157 @@ mod tests {
             Query::UserName(r#"a" or "\"#).filter().as_deref(),
             Some(r#"userName eq "a\" or \"\\""#)
         );
+    }
+
+    #[test]
+    fn paginated_inventory_compares_only_address_claims() {
+        let users = |mode, emails| {
+            let mut inventory = Pages::default();
+            for (index, user) in [
+                json!({"id": "one", "username": "sam@example.org", "emails": emails}),
+                json!({"id": "two", "username": "alex@example.org", "emails": []}),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let page = json!({
+                    "schemas": [LIST_SCHEMA],
+                    "totalresults": 2,
+                    "startindex": index + 1,
+                    "itemsperpage": 1,
+                    "resources": [user],
+                });
+                assert_eq!(inventory.add(Query::All, &page, mode), Ok(index == 1));
+            }
+            inventory.users
+        };
+        let first = json!([
+            {"value": "SAM@example.org", "primary": true},
+            {"value": "alias@example.org"},
+            {"value": "Alias@example.org"},
+            {"value": "alias@example.org"},
+        ]);
+        let reordered = json!([
+            {"value": "alias@example.org"},
+            {"value": "Alias@example.org"},
+            {"value": "alias@example.org"},
+            {"value": "SAM@example.org", "primary": true},
+        ]);
+        let removed_duplicate = json!([
+            {"value": "alias@example.org"},
+            {"value": "Alias@example.org"},
+            {"value": "SAM@example.org", "primary": true},
+        ]);
+        let changed = json!([{"value": "other@example.org"}]);
+        let contacts = Some(EmailMode::Contacts);
+        assert_eq!(users(contacts, first.clone()), users(contacts, changed));
+
+        let routes = Some(EmailMode::ManagedAliases);
+        let first = users(routes, first);
+        assert_eq!(first, users(routes, reordered));
+        assert_ne!(first, users(routes, removed_duplicate));
+    }
+
+    #[test]
+    fn distinct_primary_only_invalidates_routing_evidence() {
+        let user = json!({
+            "id": "one",
+            "externalid": "assignment",
+            "username": "sam@example.org",
+            "active": true,
+            "emails": [
+                {"value": "different@example.org", "primary": true},
+                {"value": "alias@example.org"},
+            ],
+        });
+        let page = json!({
+            "schemas": [LIST_SCHEMA],
+            "totalresults": 1,
+            "resources": [user.clone()],
+        });
+        let routes = Some(EmailMode::ManagedAliases);
+        let contacts = Some(EmailMode::Contacts);
+        assert_eq!(Pages::default().add(Query::All, &page, contacts), Ok(true));
+        assert_eq!(
+            Pages::default().add(Query::All, &page, routes),
+            Err(ReadError::IncompleteAddresses)
+        );
+        let mut filtered = Pages::default();
+        assert_eq!(
+            filtered.add(Query::ExternalId("assignment"), &page, routes),
+            Ok(true)
+        );
+        assert!(filtered.users.values().next().unwrap().emails.is_empty());
+
+        let reply = Reply {
+            status: StatusCode::OK,
+            headers: HeaderMap::new(),
+            body: Ok(user),
+            size: 0,
+        };
+        let found = reply.snapshot(contacts).expect("valid identity");
+        assert!(found.aliases_compatible);
+        assert!(found.user.emails.is_empty());
+        let raw = reply.snapshot(None).expect("valid identity");
+        assert_eq!(raw.user.emails.len(), 2);
+        let found = reply.snapshot(routes).expect("valid identity");
+        assert!(!found.aliases_compatible);
+        assert!(found.user.emails.is_empty());
+        assert_eq!(found.user.id.as_str(), "one");
+        assert_eq!(found.user.external_id.as_deref(), Some("assignment"));
+        assert_eq!(found.user.active, Some(true));
+    }
+
+    #[test]
+    fn alias_removal_requires_complete_email_evidence() {
+        let routes = Some(EmailMode::ManagedAliases);
+        let changes = EmailChanges {
+            add: Vec::new(),
+            remove: vec!["formerly-managed@example.org".into()],
+        };
+        for (emails, compatible) in [
+            (Some(json!([])), true),
+            (
+                Some(json!([{"value": "SAM@example.org", "primary": true}])),
+                true,
+            ),
+            (None, false),
+            (Some(Value::Null), false),
+            (Some(json!({"value": "alias@example.org"})), false),
+            (Some(json!([{"type": "work"}])), false),
+            (Some(json!([{"value": null}])), false),
+            (Some(json!([{"value": " "}])), false),
+            (Some(json!([{"value": 1}])), false),
+        ] {
+            let mut user = json!({"id": "one", "username": "sam@example.org", "active": true});
+            if let Some(emails) = emails {
+                user["emails"] = emails;
+            }
+            let page = json!({
+                "schemas": [LIST_SCHEMA],
+                "totalresults": 1,
+                "resources": [user.clone()],
+            });
+            let expected = if compatible {
+                Ok(true)
+            } else {
+                Err(ReadError::IncompleteAddresses)
+            };
+            assert_eq!(Pages::default().add(Query::All, &page, routes), expected);
+            assert_eq!(
+                Pages::default().add(Query::All, &page, Some(EmailMode::Contacts)),
+                Ok(true)
+            );
+
+            let reply = Reply {
+                status: StatusCode::OK,
+                headers: HeaderMap::new(),
+                body: Ok(user),
+                size: 0,
+            };
+            let found = reply.snapshot(routes).expect("valid identity");
+            assert_eq!(found.user.active, Some(true));
+            assert_eq!(found.confirms_emails(&changes), compatible);
+        }
     }
 }

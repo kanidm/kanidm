@@ -2,9 +2,9 @@
 
 > This SCIM-only extraction is dormant in 1.13. It retains the agreed 1.14 target; activation requires a separate schema and security review. DCR and private-profile runtime changes remain separate work. Evidence recorded below describes the source integration tree and its historical disposable rehearsals; current extraction validation is recorded in its PR. See [extraction provenance](scim_outbound_provenance.md).
 
-Kanidm exports SCIM Users and reconciles them as directory assignments change. Each destination has a verified
-compatibility profile. Stalwart is the first deployment. Its mail policies, sign-in experiments and client results are
-local deployment constraints. A provider limitation can block that deployment without blocking the exporter.
+Kanidm exports SCIM Users and reconciles them as directory assignments change. Each destination has an address policy
+and requires verified provider compatibility. Stalwart is the first mail pilot. Its mail and sign-in results apply to
+the tested configuration. A provider limitation can block that deployment without blocking the exporter.
 
 **Design status.** Decisions describe agreed behaviour for the downstream fork. Proposed implementation details and
 pilot criteria still need verification. Code references use `andrewreid/kanidm` at `616dea99` (1.13.0-dev). The
@@ -19,7 +19,8 @@ independently.
 
 - **Plan** — [MVP](#stalwart-mvp), [delivery phases](#implementation-plan) and
   [open decisions](#remaining-decisions-and-verification)
-- **Directory** — [administration](#provisioning-administration), [mappings](#attribute-mapping) and
+- **Directory** — [administration](#provisioning-administration), [destination policy API](#destination-policy-api-handoff),
+  [mappings](#attribute-mapping) and
   [profiles](#person-profiles)
 - **Operations** — [worker and recovery](#provisioning-architecture), [monitoring](#provisioning-status-and-monitoring)
   and [offboarding](#deprovisioning-and-retention)
@@ -38,8 +39,8 @@ membership, send-as rights and removal of access.
 | Concern    | SCIM User exporter                                                                                         | Our Stalwart pilot                                                                                              |
 | ---------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | Identity   | Persist the opaque provider `id`. Correlate by assignment `externalId` and verify ownership independently. | Duplicate external IDs were accepted in the lab. Hold ambiguous results.                                        |
-| Naming     | Require a unique non-empty `userName`. Support non-email logins.                                           | Render a full address at creation. Fix it thereafter and prohibit reassignment.                                 |
-| Addresses  | Treat `emails` as contact data unless the destination mapping specifies routing.                           | Use additional addresses as aliases in SCIM-enabled domains in the same tenant.                                 |
+| Naming     | Require a unique non-empty `userName`. Configure whether it must be an email address.                     | Render a full address at creation. Fix it thereafter and prohibit reassignment.                                 |
+| Addresses  | Configure `emails` as contact data or managed routing aliases.                                             | Use additional addresses as aliases in SCIM-enabled domains in the same tenant.                                 |
 | Suspension | Verify the provider's interpretation of `active` before relying on it.                                     | Retain the account, primary and incoming delivery. Require operator review for reinstatement or deletion.       |
 | Access     | Provisioning produces links. It issues no sign-in grants.                                                  | Withhold address-based OAuth until every administrative path enforces the [reuse restrictions](#address-reuse). |
 
@@ -52,7 +53,8 @@ provider modifications, private SCIM extensions and distributed address transfer
 | Responsibility                                                                                                                | Owner                                           |
 | ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
 | Who qualifies, which fields may leave the directory and which remote User belongs to each assignment                          | Kanidm outbound SCIM                            |
-| Primary address format, domain limits, SCIM alias representation and suspension semantics                                     | Destination configuration and Stalwart mapping  |
+| Login format, domain limits and optional mailbox cap                                                                          | Kanidm destination policy                       |
+| Alias interpretation and suspension semantics                                                                                | Provider configuration and verified behaviour    |
 | Delivery, shared mailbox access, local credentials, open sessions, administrative holds, deletion and retention               | Stalwart                                        |
 | Client registration, consent, grant inventory, revocation and authenticated introspection                                     | [Kanidm OAuth2](https://github.com/andrewreid/kanidm/blob/60a8f5af773c21c74870a78dae4627ce6ebd3f3f/book/src/developers/designs/oauth2_dynamic_registration.md) |
 | [Attribute sets, profiles](#person-profiles), [schema requirements](#directory-wide-mandatory-attributes) and group approvals | Kanidm directory                                |
@@ -128,6 +130,214 @@ routing or disclosure of directory data to that destination.
 | Define rules, approve their sources or assign people directly       | Check the specific configuration or assignment permission. An assignment operator cannot expand the permitted sources or rewrite a template. |
 | Manage membership or edit a person                                  | Preserve existing group delegation, approval requirements and attribute permissions. These grant no permission to configure provisioning.    |
 | View status, explain or reconcile                                   | Check status and source visibility for explanations. Require separate retry authority for reconciliation.                                    |
+
+### Destination policy API handoff
+
+#### Navigation and destination catalog
+
+Use `scim_outbound.view || scim_outbound.create` from `GET /v1/self/_administration` to show the provisioning
+navigation entry. The response includes `"scim_outbound": {"view": true, "create": false}` for a caller who can
+view an existing destination and lacks create authority. This is the same `EntryTypeAccess` shape as other
+administration sections. It replaces the experimental session hint for provisioning navigation. The API still checks
+access on every request. Both flags are false when the SCIM schema is dormant.
+
+`GET /v1/scim_outbound` accepts an authenticated user session. It returns only live destinations whose UUID and
+status the caller can read. An authorised caller with no matches receives `{"destinations":[]}`. A dormant schema
+returns HTTP 404. An example response with one visible destination follows.
+
+```json
+{
+  "destinations": [
+    {
+      "destination": "00000000-0000-4000-8000-000000000001",
+      "name": "Mail provisioning",
+      "revision": "00000000-0000-4000-8000-000000000002",
+      "enabled": false,
+      "paused": false
+    }
+  ]
+}
+```
+
+#### Creation, names and status
+
+Create a disabled destination with `POST /v1/scim_outbound`. Omit the top-level `destination` for creation. Send
+`application/json` through the existing authenticated request path with an active editing session. The example
+`command.create` request configures a provider that treats SCIM emails as routing aliases.
+
+```json
+{
+  "command": {
+    "create": {
+      "name": "Mail provisioning",
+      "endpoint": "https://scim.example.org/scim/v2",
+      "policy": {
+        "username_format": "email",
+        "allowed_domains": ["example.org", "consulting.example.org"],
+        "email_mode": "managed_aliases",
+        "one_per_person_per_domain": true
+      }
+    }
+  }
+}
+```
+
+Destination and rule names are optional labels. Where supplied, use a nonblank name of at most 128 characters with
+no control characters. Omit `command.create.name` or send `null` to create an unnamed destination. Status and the
+catalog use `name: null` for unnamed destinations. Rule names belong to the existing `rules` map keyed by rule UUID.
+Use the preview and apply flow to rename a live rule with rule editing authority. A replacement rule can omit its
+name or send `null` to clear it. Names leave existing assignment and provider identities intact.
+
+To rename a destination, send the following to `POST /v1/scim_outbound` with configuration authority and the latest
+revision. Use `"name": ""` to clear a destination name through `rename_destination`. Create and rule updates reject
+an empty name. A successful rename returns `applied.destination` and the new `applied.revision`. A stale revision
+returns HTTP 409 with `"invalidstate"`.
+
+```json
+{
+  "destination": "00000000-0000-4000-8000-000000000001",
+  "command": {
+    "rename_destination": {
+      "revision": "00000000-0000-4000-8000-000000000002",
+      "name": "Outbound mail"
+    }
+  }
+}
+```
+
+Read the returned `applied.destination` with `POST /v1/scim_outbound/{destination}/_query` and the JSON string
+`"status"` as the body. The following response fragment shows the name after the rename and the original policy.
+
+```json
+{
+  "status": {
+    "name": "Outbound mail",
+    "revision": "00000000-0000-4000-8000-000000000003",
+    "policy": {
+      "username_format": "email",
+      "allowed_domains": ["consulting.example.org", "example.org"],
+      "email_mode": "managed_aliases",
+      "one_per_person_per_domain": true
+    }
+  }
+}
+```
+
+Both policy objects have the same four required fields. For an authorised create with the schema available, malformed
+JSON or an invalid policy returns HTTP 400 with `"invalidvaluestate"` and leaves the destination uncreated.
+`status.policy` is `null` when hidden by the existing visibility checks.
+
+| Field | Values and constraints |
+| ----- | ---------------------- |
+| `username_format` | `unrestricted` allows non-email logins and requires `allowed_domains: []`, `email_mode: "contacts"` and `one_per_person_per_domain: false`. `email` requires a full email address as the login. |
+| `allowed_domains` | Array of DNS domain strings. Match exactly and case insensitively. In `email` with `contacts`, an empty list allows any valid domain. |
+| `email_mode` | `contacts` leaves `emails` as independent contact data. Creating a `managed_aliases` destination requires `email` and a nonempty allowlist for primary and alias domains. The provider derives the primary from `userName` and treats the remaining `emails` exclusively as routing aliases. Mixed contact and routing values are unsupported. |
+| `one_per_person_per_domain` | Boolean. `true` requires `email` and caps primary logins at one per person per domain within this destination. Aliases do not count toward the cap. |
+
+In `managed_aliases` mode, every User read as routing evidence must include an explicit, complete `emails` array.
+Each entry must have a nonblank `value`, and any entry marked primary must match `userName` case insensitively.
+A User without aliases may return `[]` or echo only its login address. Omitted or `null` arrays cannot establish
+alias absence or confirm a removal. A complete routing inventory requires this evidence for every User, including
+accounts managed outside Kanidm. Hold writes that depend on missing or conflicting routing evidence. Suspension can
+proceed when the writer independently verifies the linked User's identity. In `contacts` mode, the provider may omit
+`emails` because Kanidm leaves contact data unmanaged.
+
+Enable the existing alias editors only when `status.policy?.email_mode === "managed_aliases"` and the active editing
+session, effective rule and routing rights, source permissions and retirement checks permit the operation. The server
+verifies the same decisions on mutation. The browser reads policy through status and preserves `null` when it is
+hidden. Create destinations through the HTTP API with a policy that remains fixed after creation.
+
+The server reads legacy forms in creation requests and stored destination records. `"Generic"` maps to
+`unrestricted`, `[]`, `contacts` and `false`. `{"Stalwart":{"domains":[...]}}` maps to `email`, those
+domains, `managed_aliases` and `true`. A stored legacy routing policy with an empty allowlist remains readable as
+`email` plus `managed_aliases` and permits zero domains. Creation rejects an empty managed-alias allowlist in either
+input representation.
+
+When the schema is active and the policy is visible, status emits the canonical object. The browser also normalises
+legacy status from an older rehearsal daemon at the API boundary. Older clients that expect the legacy status shape
+cannot read the canonical response. Upgrade admin clients and all servers before writing canonical destination
+records. Older servers cannot read these stored policies, including when a record reaches them through replication.
+The experimental API remains dormant at domain level 1.13.
+
+#### Assignment review and details
+
+Send `application/json` to `POST /v1/scim_outbound/{destination}/_query`. The following example previews a named
+rule with an existing group source and keeps the current loss threshold. Supply the latest revision and full
+replacement rule objects.
+
+```json
+{
+  "preview": {
+    "revision": "00000000-0000-4000-8000-000000000003",
+    "rules": {
+      "00000000-0000-4000-8000-000000000004": {
+        "name": "Staff",
+        "sources": [{"Group": "00000000-0000-4000-8000-000000000005"}],
+        "primary": {"Template": "{name|lowercase}@example.org"},
+        "display_name": true,
+        "retired": false
+      }
+    },
+    "loss_threshold": null
+  }
+}
+```
+
+The reply uses `impact.review` and `impact.confirmation_required`. The review lists newly qualified assignments in
+`additions` and assignments losing their last qualifying path in `losses`. Both arrays contain
+`{assignment, person, rule}` UUID objects.
+
+The existing apply command takes the exact preview `review` as `command.apply.confirmation` when confirmation is
+required. Keep the same `command.apply.proposal`. The server recomputes additions and losses under current access and
+rejects stale confirmations with HTTP 409 and `"invalidstate"`. Only losses count toward confirmation, measured
+against the previous threshold.
+
+Send the JSON string `"preview_enable"` to return `enable_preview` with `revision` and `accounts`. Each row has the
+same three UUIDs plus an `issues` array. It covers qualified assignments without a confirmed link, including
+unresolved creates, and makes no provider requests. Enable preview requires an active editing session,
+configuration authority and saved rule and source access. For each qualifying assignment, the server checks the
+person's visibility and the attributes used by that assignment's rule. A nonempty preview also requires the same
+access for each live historical claimant and the rule under which they hold a claim, even when no claims collide.
+Insufficient access returns `{"enable_preview":null}` where the caller can read the destination. An unlinked
+candidate with unknown eligibility also withholds the preview. If the person is unknown and an authoritative
+directory lookup proves removal, such as after purge, the preview omits that person and still checks their opaque
+reservations for conflicts. The preview is advisory. The actual enable command checks the revision, generation
+and writer activation separately.
+
+Send the JSON string `"details"` to return `details` with the current `revision` and assignment UUID references for
+`outstanding`. Each `pending_suspensions` row also has a nullable Unix timestamp `due_since`. A `held` row has
+`assignment` with nullable `person` and `rule` UUIDs. An `unresolved` row has an opaque string `provider_id`,
+a UUIDv5 `external_id` in the format used for assignment IDs and nullable `active` state. Configuration authority
+is required to see unresolved provider identifiers or held IDs that lack a current assignment candidate. Keep
+provider identifiers out of application logs.
+
+`{"details":null}` means the required rules, sources or assignment rows cannot be disclosed. Access includes person
+scope and mapped attributes. A configuration administrator can read confirmed removal history after authoritative
+absence of the person is established. Each optional section requires saved evidence for the current revision,
+the matching health count and visibility of every row. Replicated writer evidence has a separate 64 KiB budget for
+each section. An incomplete inventory also withholds unlinked detail. A `null` section means unavailable or hidden.
+An empty list means the section has zero entries. This reply shows empty outstanding and suspension queues with
+unavailable held and unresolved detail.
+
+```json
+{
+  "details": {
+    "revision": "00000000-0000-4000-8000-000000000003",
+    "outstanding": [],
+    "pending_suspensions": [],
+    "held": null,
+    "unresolved": null
+  }
+}
+```
+
+`status.health.failure.reason` is `"incomplete_addresses"` when a `managed_aliases` destination encounters missing
+or unusable routing evidence in inventory reads, linked User reads or identified User representations returned by
+create and alias PATCH requests. Scheduled reconciliation and manual Retry can both record the diagnostic. The
+writer can settle a removal-only PATCH after a fresh, complete read confirms the linked User and the absence of
+all aliases requested for removal. A later read cannot attribute additions. The writer records the diagnostic even
+if the follow-up succeeds. It retries with backoff without quarantining for this reason, can still attempt
+independently verified suspensions and clears the diagnostic on a subsequent complete pass with usable evidence.
 
 ### Validating delegated control
 
@@ -210,9 +420,9 @@ attributes unchanged.
 | `uppercase`         | `Smith`   | `SMITH`  |
 | `remove_whitespace` | `Sam Lee` | `SamLee` |
 
-The same template can instead supply an optional alias. For that alternative, set the primary template to
-`{name|lowercase}@example.org`. Stalwart derives the primary from `userName`. Send only additional addresses in
-`emails`. The required flag belongs to Kanidm's mapping and stays out of the SCIM payload.
+For a destination in `managed_aliases` mode, the same template can instead supply an optional alias. Set the primary
+template to `{name|lowercase}@example.org`. The provider derives the primary from `userName`. Send only additional
+addresses in `emails`. The required flag belongs to Kanidm's mapping and stays out of the SCIM payload.
 
 ### Required and optional mappings
 
@@ -271,9 +481,9 @@ requirements for particular people without changing the directory schema.
 - At reconciliation, read only permitted attributes. Require a single string for each placeholder. Apply Rust's Unicode
   case conversion and whitespace rules. Build typed SCIM values and serialise once. Never interpret attribute contents
   as template syntax or insert them into raw JSON.
-- Validate the rendered values before sending them. For mail, check address syntax, allowed domains and uniqueness after
-  transformation. For example, `Sam Lee` and `SamLee` can generate the same alias. Report conflicts for review without
-  changing ownership.
+- Validate the rendered values against the destination policy before sending them. Check login uniqueness for every
+  mode and address syntax and domain constraints for email logins and managed aliases. For example, `Sam Lee` and
+  `SamLee` can generate the same alias. Report conflicts for review without changing ownership.
 - Never substitute an empty string for an unavailable input. Apply the
   [required and optional mapping rules](#required-and-optional-mappings) before sending a profile update.
 
@@ -914,9 +1124,10 @@ must never implicitly create a Finance mailbox.
 
 ### Stalwart address policy
 
-**Pilot policy.** Allow one mailbox per person per primary domain in a destination. Count only primary addresses towards
-this limit. A mailbox can have several aliases in its own domain and in other domains, including a domain where the
-person already owns a mailbox. Each exact address must have a single owner.
+**Example policy.** The pilot uses `email` usernames, the two enabled domains, `managed_aliases` and
+`one_per_person_per_domain: true`. Count only primary addresses towards this limit. A mailbox can have several
+aliases in its own domain and in other allowed domains, including a domain where the person already owns a mailbox.
+Each exact address must have a single owner.
 
 | Mailbox    | Primary address              | Aliases                                                 |
 | ---------- | ---------------------------- | ------------------------------------------------------- |

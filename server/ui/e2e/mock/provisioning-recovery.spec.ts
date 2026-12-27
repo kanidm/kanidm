@@ -11,7 +11,6 @@ const path = `/ui/scim-outbound/${destination}`;
 const query = `/v1/scim_outbound/${destination}/_query`;
 const active = {
   ...ALICE,
-  ui_hints: ["experimentalfeatures"],
   privilege: { state: "active", expires_at: ALICE.expires_at },
 };
 const status = {
@@ -23,7 +22,12 @@ const status = {
   last_credential_test: null,
   configured: true,
   endpoint: "https://provider.example/scim/v2",
-  policy: "Generic",
+  policy: {
+    username_format: "unrestricted",
+    allowed_domains: [],
+    email_mode: "contacts",
+    one_per_person_per_domain: false,
+  },
   designation: { replica, generation },
   loss_threshold: 0,
   outstanding: 2,

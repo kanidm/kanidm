@@ -4,9 +4,8 @@
 //! not imply the right to use them as sources for this destination.
 use super::{
     assignment_id, mapping,
-    storage::{self, AddressPolicy, Change, Config, Mapping, RuleConfig},
-    AliasRestrictions, Destination, Eligibility, Observation, Person, Policy, Provider, Rule,
-    Source,
+    storage::{self, Change, Config, Mapping, RuleConfig},
+    AliasRestrictions, Destination, Eligibility, Observation, Person, Provider, Rule, Source,
 };
 use crate::{
     prelude::*,
@@ -23,6 +22,8 @@ use std::{
 
 mod approval;
 pub(crate) use approval::{Inputs, Revalidation};
+pub mod catalog;
+mod details;
 mod review;
 mod view;
 
@@ -40,6 +41,10 @@ fn permits(access: &Access, attr: &Attribute) -> bool {
         Access::Deny => false,
         Access::Allow(attrs) => attrs.contains(attr),
     }
+}
+
+fn can_view_destination(search: &Access) -> bool {
+    permits(search, &STATUS.into()) && permits(search, &Attribute::Uuid)
 }
 
 fn effective<'a>(
@@ -71,10 +76,7 @@ impl DestinationAccess {
         storage::check_schema(tx).map_err(|_| OperationError::NoMatchingEntries)?;
         let entry = tx.impersonate_search_uuid(id, ident)?;
         let permissions = effective(tx, ident, &entry)?;
-        require(
-            permits(&permissions.search, &STATUS.into())
-                && permits(&permissions.search, &Attribute::Uuid),
-        )?;
+        require(can_view_destination(&permissions.search))?;
         Ok(Self(permissions))
     }
 
@@ -128,20 +130,6 @@ impl Target {
 
     fn visible(&self, right: &str) -> bool {
         self.permissions.visible(right)
-    }
-
-    fn policy<'a>(&self, domains: &'a [&'a str]) -> Policy<'a> {
-        match self.config.policy {
-            AddressPolicy::Generic => Policy::Generic,
-            AddressPolicy::Stalwart { .. } => Policy::Stalwart { domains },
-        }
-    }
-
-    fn domains(&self) -> Vec<&str> {
-        match &self.config.policy {
-            AddressPolicy::Generic => vec![],
-            AddressPolicy::Stalwart { domains } => domains.iter().map(String::as_str).collect(),
-        }
     }
 }
 
@@ -233,6 +221,7 @@ pub fn query<'a>(
     let target = Target::load(tx, ident, destination)?;
     match query {
         Query::Status => target.status(tx, ident),
+        Query::Details => target.details(tx, ident, now),
         Query::Explain { person } => target.explain(tx, ident, person, now),
         Query::Preview(proposal) => {
             let review = target.review(tx, ident, proposal, now)?;
@@ -241,6 +230,7 @@ pub fn query<'a>(
                 review,
             })
         }
+        Query::PreviewEnable => target.preview_enable(tx, ident, now),
     }
 }
 
@@ -378,16 +368,27 @@ pub fn mutate(
             && ident.access_scope() == AccessScope::ReadWrite,
     )?;
     let Some(id) = mutation.destination else {
-        let Command::Create { endpoint, policy } = mutation.command else {
+        let Command::Create {
+            name,
+            endpoint,
+            policy,
+        } = mutation.command
+        else {
             return Err(OperationError::InvalidValueState);
         };
         storage::check_schema(tx).map_err(|_| OperationError::NoMatchingEntries)?;
-        let config = Config::create_checked(tx, Uuid::new_v4(), endpoint, policy, Some(ident))?;
+        let config =
+            Config::create_checked(tx, Uuid::new_v4(), endpoint, policy, name, Some(ident))?;
         return Ok(applied(&config));
     };
     let target = Target::load(tx, ident, id)?;
     let change = match mutation.command {
         Command::Create { .. } => return Err(OperationError::InvalidValueState),
+        Command::RenameDestination { revision, name } => {
+            require(target.can(CONFIGURE))?;
+            target.revision(revision)?;
+            Change::Name((!name.is_empty()).then_some(name))
+        }
         Command::Apply {
             proposal,
             confirmation,
@@ -395,6 +396,7 @@ pub fn mutate(
             let review = target.review(tx, ident, proposal, tx.get_curtime())?;
             let confirmed = confirmation.as_ref() == Some(&review);
             security_info!(actor = %ident.get_uuid(), destination = %id, losses = review.losses.len(),
+                           additions = review.additions.len(),
                            ?confirmed, rules = ?review.proposal.rules.keys(), "Outbound SCIM scope review");
             if (review.requires_confirmation() || confirmation.is_some()) && !confirmed {
                 return Err(OperationError::InvalidState);

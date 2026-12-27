@@ -1,7 +1,6 @@
 use super::*;
-use crate::idm::scim_outbound::{
-    Destination, Issue, Observation, Person, Policy, Primary, Provider, Rule,
-};
+use crate::idm::scim_outbound::{Destination, Issue, Observation, Person, Primary, Provider, Rule};
+use kanidm_proto::scim_outbound::{AliasConfig, EmailMode, UsernameFormat};
 
 const DEST: Uuid = uuid!("20b251c4-f496-4b05-9429-71296e73ce05");
 const SAM: Uuid = uuid!("4ad544d0-46bb-4a62-82cb-1bc68bb9c27d");
@@ -24,8 +23,18 @@ pub(crate) fn install(tx: &mut QueryServerWriteTransaction) {
     assert!(tx.schema.validate().is_empty());
 }
 
+pub(crate) fn managed_alias_policy(domains: &[&str]) -> AddressPolicy {
+    AddressPolicy {
+        username_format: UsernameFormat::Email,
+        allowed_domains: domains.iter().map(|domain| (*domain).to_string()).collect(),
+        email_mode: EmailMode::ManagedAliases,
+        one_per_person_per_domain: true,
+    }
+}
+
 fn rule() -> RuleConfig {
     RuleConfig {
+        name: None,
         sources: BTreeSet::from([Source::Person(SAM)]),
         primary: Mapping::LowercaseName {
             suffix: "@example.org".to_string(),
@@ -45,9 +54,7 @@ async fn setup(server: &QueryServer) -> Config {
         &mut tx,
         DEST,
         Url::parse(ENDPOINT).unwrap(),
-        AddressPolicy::Stalwart {
-            domains: BTreeSet::from(["example.org".into(), "consulting.example.org".into()]),
-        },
+        managed_alias_policy(&["example.org", "consulting.example.org"]),
     )
     .unwrap();
     let config = config.change(&mut tx, Change::Rule(STAFF, rule())).unwrap();
@@ -105,6 +112,7 @@ fn create_request(t: u64) -> Request {
 }
 
 fn evaluate<'a>(
+    config: &Config,
     person: &'a EntrySealedCommitted,
     id: Uuid,
     login: &str,
@@ -120,12 +128,10 @@ fn evaluate<'a>(
         aliases: None,
         restricted: Default::default(),
     };
-    let external = assignment_id(DEST, SAM, id);
+    let external = assignment_id(config.id, SAM, id);
     let dest = Destination {
-        id: DEST,
-        policy: Policy::Stalwart {
-            domains: &["example.org", "consulting.example.org"],
-        },
+        id: config.id,
+        policy: config.policy.clone(),
         observations: BTreeMap::from([(
             external,
             Observation {
@@ -145,7 +151,7 @@ fn evaluate<'a>(
 
 fn prepare(config: &Config, tx: &mut QueryServerWriteTransaction) -> Assignment {
     let person = tx.internal_search_uuid(SAM).unwrap();
-    let evaluation = evaluate(&person, STAFF, LOGIN, &[]);
+    let evaluation = evaluate(config, &person, STAFF, LOGIN, &[]);
     config
         .prepare(tx, None, &evaluation, create_request(10), 13)
         .unwrap()
@@ -197,7 +203,7 @@ async fn scim_outbound_upgrade_and_reload(server: &QueryServer) {
         &mut tx,
         DEST,
         Url::parse(ENDPOINT).unwrap(),
-        AddressPolicy::Generic,
+        AddressPolicy::default(),
     )
     .unwrap();
     assert!(!config.enabled && !config.configured() && config.designation.is_none());
@@ -238,7 +244,7 @@ async fn upgrade_does_not_install_or_enable_draft(server: &QueryServer) {
         &mut tx,
         DEST,
         Url::parse(ENDPOINT).unwrap(),
-        AddressPolicy::Generic
+        AddressPolicy::default()
     )
     .is_err());
     assert!(!tx.internal_exists_uuid(DEST).unwrap());
@@ -247,7 +253,7 @@ async fn upgrade_does_not_install_or_enable_draft(server: &QueryServer) {
         &mut tx,
         DEST,
         Url::parse(ENDPOINT).unwrap(),
-        AddressPolicy::Generic,
+        AddressPolicy::default(),
     )
     .unwrap();
     assert!(!config.enabled && !config.configured() && config.designation.is_none());
@@ -371,10 +377,10 @@ async fn intent_and_reservations_are_atomic(server: &QueryServer) {
         .unwrap();
     let person = tx.internal_search_uuid(SAM).unwrap();
     let claims = row.claims().collect::<Vec<_>>();
-    let conflict = evaluate(&person, CONSULTING, "other@example.org", &claims);
+    let conflict = evaluate(&config, &person, CONSULTING, "other@example.org", &claims);
     assert!(conflict.issues.contains(&Issue::DomainConflict));
     let other = "other@example.org";
-    let unchecked = evaluate(&person, CONSULTING, other, &[]);
+    let unchecked = evaluate(&config, &person, CONSULTING, other, &[]);
     let mut request = create_request(15);
     if let Request::Create {
         login, preflight, ..
@@ -386,18 +392,76 @@ async fn intent_and_reservations_are_atomic(server: &QueryServer) {
     assert!(config
         .prepare(&mut tx, None, &unchecked, request, 18)
         .is_err());
-    let own = evaluate(&person, STAFF, LOGIN, &claims);
+    let own = evaluate(&config, &person, STAFF, LOGIN, &claims);
     assert!(own.issues.is_empty());
     assert!(config
         .prepare(&mut tx, Some(&row), &own, create_request(15), 18)
         .is_err());
-    let unchecked = evaluate(&person, CONSULTING, LOGIN, &[]);
+    let unchecked = evaluate(&config, &person, CONSULTING, LOGIN, &[]);
     assert!(config
         .prepare(&mut tx, None, &unchecked, create_request(15), 18)
         .is_err());
     assert_eq!(Config::assignments(&mut tx, DEST).unwrap().len(), 1);
     assert_eq!(load(&mut tx), pending);
     tx.commit().unwrap();
+}
+
+#[qs_test]
+async fn intent_domain_cap_is_independent_of_alias_mode(server: &QueryServer) {
+    setup(server).await;
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let person = tx.internal_search_uuid(SAM).unwrap();
+    for (email_mode, capped) in [
+        (EmailMode::Contacts, true),
+        (EmailMode::ManagedAliases, false),
+    ] {
+        let config = Config::create(
+            &mut tx,
+            Uuid::new_v4(),
+            Url::parse(ENDPOINT).unwrap(),
+            AddressPolicy {
+                email_mode,
+                one_per_person_per_domain: capped,
+                ..managed_alias_policy(&["example.org"])
+            },
+        )
+        .unwrap()
+        .change(&mut tx, Change::Rule(STAFF, rule()))
+        .unwrap()
+        .change(&mut tx, Change::Rule(CONSULTING, rule()))
+        .unwrap();
+        // The evaluations predate the durable claim and cannot see it.
+        let other = "other@example.org";
+        let exact = evaluate(&config, &person, CONSULTING, LOGIN, &[]);
+        let second = evaluate(&config, &person, CONSULTING, other, &[]);
+        assert_eq!(exact.action, Action::Create);
+        assert_eq!(second.action, Action::Create);
+        let pending = prepare(&config, &mut tx);
+        assert_eq!(
+            config.prepare(&mut tx, None, &exact, create_request(15), 18),
+            Err(OperationError::InvalidState)
+        );
+        let request = Request::Create {
+            login: other.into(),
+            display_name: second.create_display_name(),
+            aliases: BTreeSet::new(),
+            preflight: Evidence {
+                login: other.into(),
+                ..evidence(None, 15)
+            },
+        };
+        let result = config.prepare(&mut tx, None, &second, request, 18);
+        let assignments = Config::assignments(&mut tx, config.id).unwrap();
+        assert_eq!(assignments.get(&pending.external_id()), Some(&pending));
+        if capped {
+            assert_eq!(result, Err(OperationError::InvalidState));
+            assert_eq!(assignments.len(), 1);
+        } else {
+            let second = result.unwrap();
+            assert_eq!(assignments.get(&second.external_id()), Some(&second));
+            assert_eq!(assignments.len(), 2);
+        }
+    }
 }
 
 fn correlation(row: &Assignment) -> Uuid {
@@ -682,7 +746,7 @@ async fn retry_requires_fresh_absence_eligibility_and_deadline(server: &QuerySer
     assert_eq!(row.recovery(&evidence(None, 15), false, 15), Recovery::Hold);
     assert_eq!(row.recovery(&evidence(None, 15), true, 15), Recovery::Retry);
     let person = tx.internal_search_uuid(SAM).unwrap();
-    let decision = evaluate(&person, STAFF, LOGIN, &[]);
+    let decision = evaluate(&config, &person, STAFF, LOGIN, &[]);
     let row = config
         .prepare(&mut tx, Some(&row), &decision, create_request(15), 18)
         .unwrap();
@@ -1061,6 +1125,194 @@ async fn late_create_never_completes_newer_work_or_adopts_provider_rename(server
 }
 
 #[qs_test]
+async fn legacy_address_policies_preserve_format_one_configuration(server: &QueryServer) {
+    #[derive(Serialize)]
+    enum LegacyPolicy {
+        Generic,
+        Stalwart { domains: BTreeSet<String> },
+    }
+
+    // Format 1 embedded this externally tagged enum in the configuration record.
+    #[derive(Serialize)]
+    struct LegacyConfig<'a> {
+        id: Uuid,
+        revision: Uuid,
+        endpoint: &'a Url,
+        policy: LegacyPolicy,
+        rules: &'a BTreeMap<Uuid, RuleConfig>,
+        approvals: &'a BTreeMap<Uuid, Approvals>,
+        designation: Option<Designation>,
+        predecessors: &'a [Designation],
+        enabled: bool,
+        paused: bool,
+        credential_revision: Option<Uuid>,
+        loss_threshold: u32,
+    }
+
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    install(&mut tx);
+    let mut configs = Vec::new();
+    for (legacy_policy, policy) in [
+        (LegacyPolicy::Generic, AddressPolicy::default()),
+        (
+            LegacyPolicy::Stalwart {
+                domains: ["example.org".into(), "consulting.example.org".into()].into(),
+            },
+            managed_alias_policy(&["example.org", "consulting.example.org"]),
+        ),
+    ] {
+        let mut settings = rule();
+        if policy.manages_aliases() {
+            settings.aliases.insert(
+                CONSULTING,
+                AliasConfig {
+                    value: Mapping::Fixed("staff@consulting.example.org".into()),
+                    required: true,
+                    sources: Some([Source::Person(SAM)].into()),
+                },
+            );
+        } else {
+            settings.primary = Mapping::Fixed("sam".into());
+        }
+        let config = Config::create(
+            &mut tx,
+            Uuid::new_v4(),
+            Url::parse(ENDPOINT).unwrap(),
+            policy,
+        )
+        .unwrap()
+        .apply_rules(&mut tx, UUID_ADMIN, [(STAFF, settings)].into(), 2)
+        .unwrap()
+        .change(&mut tx, Change::Credential(Some(TOKEN.into())))
+        .unwrap()
+        .change(&mut tx, Change::Designate(Uuid::new_v4()))
+        .unwrap()
+        .change(&mut tx, Change::Designate(Uuid::new_v4()))
+        .unwrap();
+        let generation = config.designation.unwrap().generation;
+        let config = config
+            .enable(&mut tx, generation)
+            .unwrap()
+            .change(&mut tx, Change::Paused(true))
+            .unwrap();
+        let legacy = LegacyConfig {
+            id: config.id,
+            revision: config.revision,
+            endpoint: &config.endpoint,
+            policy: legacy_policy,
+            rules: &config.rules,
+            approvals: &config.approvals,
+            designation: config.designation,
+            predecessors: &config.predecessors,
+            enabled: config.enabled,
+            paused: config.paused,
+            credential_revision: config.credential_revision,
+            loss_threshold: config.loss_threshold,
+        };
+        let bytes = serde_cbor::to_vec(&(1u8, legacy)).unwrap();
+        tx.internal_modify_uuid(
+            config.id,
+            &ModifyList::new_set(CONFIG.into(), ValueSetPrivateBinary::new(bytes)),
+        )
+        .unwrap();
+        configs.push(config);
+    }
+    tx.commit().unwrap();
+
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    for config in &mut configs {
+        let (decoded, credential) = Config::read_with_credential(&mut tx, config.id).unwrap();
+        assert_eq!(decoded.name, None);
+        assert_eq!(decoded.rules[&STAFF].name, None);
+        assert_eq!(decoded, *config);
+        assert!(credential.is_some_and(|token| token.expose() == TOKEN));
+        let resumed = decoded.change(&mut tx, Change::Paused(false)).unwrap();
+        assert_ne!(resumed.revision, config.revision);
+        config.revision = resumed.revision;
+        config.paused = false;
+        assert_eq!(resumed, *config);
+    }
+    tx.commit().unwrap();
+
+    let mut tx = server.read().await.unwrap();
+    for config in configs {
+        let (decoded, credential) = Config::read_with_credential(&mut tx, config.id).unwrap();
+        assert_eq!(decoded, config);
+        assert!(credential.is_some_and(|token| token.expose() == TOKEN));
+    }
+}
+
+#[qs_test]
+async fn destination_and_rule_names_are_validated_and_persisted(server: &QueryServer) {
+    let config = setup(server).await;
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let mut settings = rule();
+    settings.name = Some("Employees".into());
+    let config = config
+        .apply_rules(&mut tx, UUID_ADMIN, [(STAFF, settings)].into(), 0)
+        .unwrap()
+        .change(&mut tx, Change::Credential(Some(TOKEN.into())))
+        .unwrap()
+        .change(&mut tx, Change::Designate(Uuid::new_v4()))
+        .unwrap();
+    let generation = config.designation.unwrap().generation;
+    let config = config.enable(&mut tx, generation).unwrap();
+    let assignment = prepare(&config, &mut tx);
+    let original = bound_record(&mut tx);
+    let too_long = "é".repeat(129);
+    for name in ["", "  \u{2003}", "Mail\u{7f}", "Mail\nService", &too_long] {
+        let id = Uuid::new_v4();
+        assert_eq!(
+            Config::create_checked(
+                &mut tx,
+                id,
+                Url::parse(ENDPOINT).unwrap(),
+                AddressPolicy::default(),
+                Some(name.into()),
+                None,
+            ),
+            Err(OperationError::InvalidValueState)
+        );
+        assert!(!tx.internal_exists_uuid(id).unwrap());
+        assert_eq!(
+            config.change(&mut tx, Change::Name(Some(name.into()))),
+            Err(OperationError::InvalidValueState)
+        );
+        let rule = RuleConfig {
+            name: Some(name.into()),
+            ..config.rules[&STAFF].clone()
+        };
+        assert_eq!(
+            config.apply_rules(&mut tx, UUID_ADMIN, [(STAFF, rule)].into(), 0),
+            Err(OperationError::InvalidValueState)
+        );
+        assert!(bound_record(&mut tx) == original);
+    }
+
+    let name = "é".repeat(128);
+    let renamed = config
+        .change(&mut tx, Change::Name(Some(name.clone())))
+        .unwrap();
+    assert_ne!(renamed.revision, config.revision);
+    assert_eq!(load(&mut tx), assignment);
+    assert!(bound_record(&mut tx).1 == original.1);
+    let expected = Config {
+        revision: renamed.revision,
+        name: Some(name),
+        ..config
+    };
+    assert_eq!(renamed, expected);
+    tx.commit().unwrap();
+
+    let mut tx = server.read().await.unwrap();
+    let (stored, credential) = Config::read_with_credential(&mut tx, DEST).unwrap();
+    assert_eq!(stored, expected);
+    assert_eq!(stored.rules[&STAFF].name.as_deref(), Some("Employees"));
+    assert_eq!(load(&mut tx), assignment);
+    assert!(credential.is_some_and(|token| token.expose() == TOKEN));
+}
+
+#[qs_test]
 async fn unsupported_encoding_and_stale_credential_fail_closed(server: &QueryServer) {
     let config = setup(server).await;
     let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
@@ -1101,7 +1353,7 @@ async fn absent_alias_can_lose_ownership_without_losing_its_reservation(server: 
     let mut settings = rule();
     settings.aliases.insert(
         CONSULTING,
-        kanidm_proto::scim_outbound::AliasConfig {
+        AliasConfig {
             value: Mapping::Fixed(address.clone()),
             required: false,
             sources: None,
@@ -1115,9 +1367,7 @@ async fn absent_alias_can_lose_ownership_without_losing_its_reservation(server: 
     let create = Rule::from_config(STAFF, &settings, &sources, Default::default());
     let mut dest = Destination {
         id: DEST,
-        policy: Policy::Stalwart {
-            domains: &["example.org", "consulting.example.org"],
-        },
+        policy: managed_alias_policy(&["example.org", "consulting.example.org"]),
         observations: BTreeMap::from([(
             EXTERNAL,
             Observation {
@@ -1359,7 +1609,7 @@ async fn rejected_binding_endpoints_leave_records_unchanged(server: &QueryServer
         let endpoint = Url::parse(raw).unwrap();
         let id = Uuid::new_v4();
         assert_eq!(
-            Config::create(&mut tx, id, endpoint.clone(), AddressPolicy::Generic),
+            Config::create(&mut tx, id, endpoint.clone(), AddressPolicy::default()),
             Err(OperationError::InvalidValueState)
         );
         assert!(!tx.internal_exists_uuid(id).unwrap());

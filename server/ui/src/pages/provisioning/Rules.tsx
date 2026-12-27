@@ -120,7 +120,7 @@ export function Rules({ status, active, save }: Props) {
                   rule={rule}
                   access={editable ? access : null}
                   isNew={id === newId}
-                  stalwart={!!status.policy && status.policy !== "Generic"}
+                  managedAliases={status.policy?.email_mode === "managed_aliases"}
                 />
               ))}
               {editable && (
@@ -262,13 +262,13 @@ function RuleEditor({
   rule,
   access,
   isNew,
-  stalwart,
+  managedAliases,
 }: {
   id: string;
   rule: Rule;
   access: Status["access"] | null;
   isNew: boolean;
-  stalwart: boolean;
+  managedAliases: boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -276,7 +276,12 @@ function RuleEditor({
       <legend className="max-w-full font-semibold">{t("scim.rule", { id })}</legend>
       {rule.retired && <p>{t("scim.retired")}</p>}
       <Selectors id={id} sources={rule.sources} access={rule.retired ? null : access} />
-      <Mappings id={id} rule={rule} access={rule.retired ? null : access} stalwart={stalwart} />
+      <Mappings
+        id={id}
+        rule={rule}
+        access={rule.retired ? null : access}
+        managedAliases={managedAliases}
+      />
       {rule.retired &&
         access?.rules &&
         selectorSources(rule).length > 0 &&
@@ -284,7 +289,7 @@ function RuleEditor({
           "Person" in source ? access.assign : access.group,
         ) &&
         (!Object.values(rule.aliases ?? {}).some((alias) => alias.sources?.length) ||
-          access.routing) && (
+          (managedAliases && access.routing)) && (
           <label className="[overflow-wrap:anywhere]">
             <input type="checkbox" name={id + "clearSources"} />{" "}
             {t("scim.clearRetiredSources", { id })}

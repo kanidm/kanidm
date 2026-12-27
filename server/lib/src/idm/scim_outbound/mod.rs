@@ -4,14 +4,16 @@
 
 use crate::idm::account::Account;
 use crate::prelude::*;
-use crate::value::VALIDATE_EMAIL_RE;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod admin;
 mod aliases;
 mod mapping;
+mod policy;
 pub use aliases::AliasPlan;
-use kanidm_proto::scim_outbound::{AliasConfig, DisplayOwnership, Mapping, RuleConfig};
+use kanidm_proto::scim_outbound::{
+    AddressPolicy, AliasConfig, DisplayOwnership, Mapping, RuleConfig,
+};
 pub use mapping::AliasRestrictions;
 pub mod storage;
 
@@ -57,11 +59,6 @@ pub struct Rule<'a> {
     pub display_ownership: DisplayOwnership,
     pub aliases: Option<&'a BTreeMap<Uuid, AliasConfig>>,
     pub restricted: AliasRestrictions,
-}
-
-pub enum Policy<'a> {
-    Generic,
-    Stalwart { domains: &'a [&'a str] },
 }
 
 #[derive(Clone, Copy)]
@@ -113,7 +110,7 @@ pub enum Claim<'a> {
 
 pub struct Destination<'a> {
     pub id: Uuid,
-    pub policy: Policy<'a>,
+    pub policy: AddressPolicy,
     /// Keyed by assignment UUID. Missing evidence never implies a free login.
     pub observations: BTreeMap<Uuid, Observation<'a>>,
     /// None if the competing claims, reservations or inventory are incomplete.
@@ -142,7 +139,13 @@ pub struct Evaluation<'a> {
 }
 
 impl<'a> Evaluation<'a> {
-    fn qualify(&mut self, entry: &'a EntrySealedCommitted, rule: &Rule, now: Duration) {
+    fn qualify(
+        &mut self,
+        entry: &'a EntrySealedCommitted,
+        rule: &Rule,
+        policy: &AddressPolicy,
+        now: Duration,
+    ) {
         if entry.mask_recycled_ts().is_none() {
             self.eligibility = Eligibility::ConfirmedRemoval;
             return;
@@ -209,7 +212,11 @@ impl<'a> Evaluation<'a> {
         } else {
             self.issues.push(Issue::UnapprovedDisplayName);
         }
-        self.render_aliases(entry, rule);
+        if policy.manages_aliases() {
+            self.render_aliases(entry, rule);
+        } else if rule.aliases.is_some_and(|aliases| !aliases.is_empty()) {
+            self.issues.push(Issue::InvalidAlias);
+        }
     }
 
     pub fn create_display_name(&self) -> Option<String> {
@@ -284,35 +291,6 @@ impl<'a> Evaluation<'a> {
     }
 }
 
-impl Policy<'_> {
-    fn validate(&self, login: &str) -> Result<(), Issue> {
-        if login.trim().is_empty() || login.chars().any(char::is_control) {
-            return Err(Issue::InvalidPrimary);
-        }
-        if let Self::Stalwart { domains } = self {
-            let Some((local, domain)) = login.split_once('@') else {
-                return Err(Issue::InvalidPrimary);
-            };
-            if !VALIDATE_EMAIL_RE.is_match(login)
-                || local.starts_with('.')
-                || local.ends_with('.')
-                || local.contains("..")
-                || local.len() > 64
-                || login.len() > 254
-            {
-                return Err(Issue::InvalidPrimary);
-            }
-            if !domains
-                .iter()
-                .any(|allowed| domain.eq_ignore_ascii_case(allowed))
-            {
-                return Err(Issue::DomainNotAllowed);
-            }
-        }
-        Ok(())
-    }
-}
-
 impl<'a> Destination<'a> {
     /// Supply all candidate rules (including historical assignments) for
     /// each person once. Include other people's claims even for a preview.
@@ -349,7 +327,7 @@ impl<'a> Destination<'a> {
             match person {
                 Person::Unknown(_) => result.issues.push(Issue::UnknownPerson),
                 Person::PreviouslyRemoved(_) => result.eligibility = Eligibility::ConfirmedRemoval,
-                Person::Committed(entry) => result.qualify(entry, rule, now),
+                Person::Committed(entry) => result.qualify(entry, rule, &self.policy, now),
             }
             results.insert(id, result);
         }
@@ -374,10 +352,11 @@ impl<'a> Destination<'a> {
         let mut domains = BTreeMap::<(Uuid, String), BTreeSet<Uuid>>::new();
         let mut provider_ids = BTreeMap::<&str, usize>::new();
         for (login, claim) in self.claims.into_iter().flatten() {
+            if !self.policy.manages_aliases() && matches!(claim, Claim::ProviderAlias(_)) {
+                continue;
+            }
             if let Claim::Attempt { assignment, person } = claim {
-                if let (Policy::Stalwart { .. }, Some((_, domain))) =
-                    (&self.policy, login.rsplit_once('@'))
-                {
+                if let Some(domain) = policy::capped_domain(&self.policy, login) {
                     domains
                         .entry((*person, domain.to_ascii_lowercase()))
                         .or_default()
@@ -407,9 +386,8 @@ impl<'a> Destination<'a> {
             }
         }
 
-        // Count the whole proposal before deciding any action. Scope loss
-        // and suspension retain the mailbox. Attempted, confirmed or proposed
-        // primaries occupy a Stalwart domain, never aliases or template drift.
+        // Count attempted, confirmed and proposed primaries across the entire
+        // proposal before deciding any action. Scope loss and suspension retain claims.
         let mut primaries = BTreeMap::<String, usize>::new();
         for (assignment, result) in results.iter_mut() {
             if let Some(id) = result.provider_id {
@@ -422,27 +400,25 @@ impl<'a> Destination<'a> {
                     result.issues.push(Issue::UnknownClaims);
                 }
                 if let Some(value) = &result.primary_difference {
-                    if let Err(issue) = self.policy.validate(value) {
+                    if let Err(issue) = policy::validate_login(&self.policy, value) {
                         result.issues.push(issue);
                     }
                 }
                 let Some(login) = &result.login else { continue };
-                if let Err(issue) = self.policy.validate(login) {
+                if let Err(issue) = policy::validate_login(&self.policy, login) {
                     result.issues.push(issue);
-                    // A retained mailbox can predate the current policy.
+                    // A retained link can predate the current policy.
                     if result.provider_id.is_none() {
                         continue;
                     }
                 }
                 *primaries.entry(login.to_lowercase()).or_default() += 1;
             }
-            if let (Policy::Stalwart { .. }, Some((_, domain))) = (
-                &self.policy,
-                result
-                    .login
-                    .as_deref()
-                    .and_then(|login| login.rsplit_once('@')),
-            ) {
+            if let Some(domain) = result
+                .login
+                .as_deref()
+                .and_then(|login| policy::capped_domain(&self.policy, login))
+            {
                 domains
                     .entry((result.person, domain.to_ascii_lowercase()))
                     .or_default()
@@ -461,7 +437,7 @@ impl<'a> Destination<'a> {
             if primaries.get(&login).is_some_and(|count| *count > 1) {
                 result.issues.push(Issue::LoginConflict);
             }
-            if let Some((_, domain)) = login.split_once('@') {
+            if let Some(domain) = policy::capped_domain(&self.policy, &login) {
                 if domains
                     .get(&(result.person, domain.to_owned()))
                     .is_some_and(|owners| owners.iter().any(|owner| owner != id))

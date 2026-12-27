@@ -29,16 +29,17 @@ fn user(policy: &AddressPolicy, observed: &ObservedUser, etag: Option<&EntityTag
         login: observed.user_name.clone(),
         display_name: observed.display_name.clone(),
         active: observed.active,
-        // Only Stalwart treats contact emails as login claims. Its primary
-        // address can also appear in emails and must never become an alias.
-        aliases: match policy {
-            AddressPolicy::Generic => Default::default(),
-            AddressPolicy::Stalwart { .. } => observed
+        // Managed-alias destinations derive their primary from userName and can echo it in
+        // emails. Every other value in that mode is a routing claim.
+        aliases: if policy.manages_aliases() {
+            observed
                 .emails
                 .iter()
                 .filter(|email| !super::response::same_ignoring_case(email, &observed.user_name))
                 .cloned()
-                .collect(),
+                .collect()
+        } else {
+            Default::default()
         },
         created: observed.created,
         // Only the `ETag` header is a validator, not `meta.version`.
@@ -123,7 +124,9 @@ pub(super) fn updated(policy: &AddressPolicy, outcome: UpdateOutcome, ended: u64
         },
         UpdateOutcome::Rejected(error) => rejected(error, ended),
         // Reading the User settles both of these if the change was applied.
-        UpdateOutcome::Uncertain(_) | UpdateOutcome::Unconfirmed => Outcome::Uncertain,
+        UpdateOutcome::Uncertain(_)
+        | UpdateOutcome::Unconfirmed
+        | UpdateOutcome::IncompleteAddresses => Outcome::Uncertain,
         UpdateOutcome::Confirmed(updated) => Outcome::Confirmed(snapshot(policy, &updated)),
     }
 }
@@ -132,6 +135,7 @@ pub(super) fn updated(policy: &AddressPolicy, outcome: UpdateOutcome, ended: u64
 mod tests {
     use super::super::{ProviderId, ReadError, Uncertainty};
     use super::*;
+    use kanidm_proto::scim_outbound::EmailMode;
 
     fn observed() -> ObservedUser {
         ObservedUser {
@@ -140,23 +144,35 @@ mod tests {
             user_name: "sam@example.org".into(),
             display_name: None,
             active: None,
-            emails: vec!["SAM@example.org".into(), "alias@example.org".into()],
+            emails: vec![
+                "SAM@example.org".into(),
+                "alias@example.org".into(),
+                "Alias@example.org".into(),
+            ],
             created: Some(7),
         }
     }
 
     #[test]
     fn missing_evidence_stays_missing() {
-        let policy = AddressPolicy::Stalwart {
-            domains: Default::default(),
+        let policy = AddressPolicy {
+            email_mode: EmailMode::ManagedAliases,
+            ..Default::default()
         };
         let found = user(&policy, &observed(), None);
         assert_eq!(
             (found.active, found.etag, found.version),
             (None, None, None)
         );
-        // The login isn't an alias.
-        assert_eq!(found.aliases, ["alias@example.org".to_string()].into());
+        // Preserve spellings that can collide, excluding the echoed primary.
+        assert_eq!(
+            found.aliases,
+            [
+                "Alias@example.org".to_string(),
+                "alias@example.org".to_string()
+            ]
+            .into()
+        );
 
         let at = |seconds, users| Lookup {
             started_at: UNIX_EPOCH + Duration::from_millis(seconds),
@@ -166,7 +182,7 @@ mod tests {
         let complete = at(20_900, Ok(vec![observed()]));
         let failed = at(19_900, Err(ReadError::Interrupted));
         let evidence = evidence(
-            &AddressPolicy::Generic,
+            &AddressPolicy::default(),
             "sam@example.org".into(),
             &complete,
             &failed,
@@ -182,7 +198,7 @@ mod tests {
 
     #[test]
     fn outcomes_keep_their_meaning() {
-        let policy = &AddressPolicy::Generic;
+        let policy = &AddressPolicy::default();
         let error = |status, retry_after| ErrorResponse {
             status,
             scim_type: None,

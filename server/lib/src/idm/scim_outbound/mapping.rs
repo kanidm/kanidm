@@ -156,7 +156,7 @@ impl AliasRestrictions {
     }
 }
 
-pub(super) fn validate(config: &RuleConfig, policy: &Policy) -> Result<(), Issue> {
+pub(super) fn validate(config: &RuleConfig, policy: &AddressPolicy) -> Result<(), Issue> {
     let sample = render((&config.primary).into(), |attr| {
         if attr == Attribute::Name || DomainSchemaManifest::is_extension(&attr) {
             Ok("sample")
@@ -164,7 +164,7 @@ pub(super) fn validate(config: &RuleConfig, policy: &Policy) -> Result<(), Issue
             Err(Issue::UnapprovedRouting)
         }
     })?;
-    policy.validate(&sample)?;
+    policy::validate_login(policy, &sample)?;
     if !config.display_name {
         return Err(Issue::UnapprovedDisplayName);
     }
@@ -175,11 +175,11 @@ pub(super) fn validate(config: &RuleConfig, policy: &Policy) -> Result<(), Issue
         }
     }
     for (id, alias) in &config.aliases {
-        if id.is_nil() || !matches!(policy, Policy::Stalwart { .. }) {
+        if id.is_nil() {
             return Err(Issue::InvalidAlias);
         }
         let sample = render((&alias.value).into(), |_| Ok("sample"))?;
-        policy.validate(&sample)?;
+        policy::validate_alias(policy, &sample)?;
     }
     Ok(())
 }

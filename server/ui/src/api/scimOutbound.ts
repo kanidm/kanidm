@@ -20,6 +20,7 @@ const Alias = v.strictObject({
   sources: v.nullable(v.array(Source)),
 });
 const Rule = v.strictObject({
+  name: v.nullish(v.string()),
   sources: v.array(Source),
   primary: Mapping,
   aliases: v.optional(v.record(Id, Alias)),
@@ -50,7 +51,12 @@ const Health = v.object({
   suspension_due_since: UnixSeconds,
   failure: v.nullable(
     v.object({
-      reason: v.picklist(["credential_rejected", "unreachable", "unavailable"]),
+      reason: v.picklist([
+        "credential_rejected",
+        "unreachable",
+        "unavailable",
+        "incomplete_addresses",
+      ]),
       since: Timestamp,
       quarantined_until: UnixSeconds,
     }),
@@ -59,10 +65,50 @@ const Health = v.object({
   drained: v.boolean(),
 });
 
+// An older destination can have managed aliases and an empty list that permits no domains.
+const AddressPolicy = v.pipe(
+  v.strictObject({
+    username_format: v.picklist(["unrestricted", "email"]),
+    allowed_domains: v.array(v.string()),
+    email_mode: v.picklist(["contacts", "managed_aliases"]),
+    one_per_person_per_domain: v.boolean(),
+  }),
+  v.check(
+    ({ username_format, allowed_domains, email_mode, one_per_person_per_domain }) =>
+      username_format === "email" ||
+      (allowed_domains.length === 0 && email_mode === "contacts" && !one_per_person_per_domain),
+  ),
+);
+export type AddressPolicy = v.InferOutput<typeof AddressPolicy>;
+
+// Older rehearsal daemons publish the vendor enum. Normalize it at the wire boundary.
+const AddressPolicyReply = v.union([
+  AddressPolicy,
+  v.pipe(
+    v.literal("Generic"),
+    v.transform((): AddressPolicy => ({
+      username_format: "unrestricted",
+      allowed_domains: [],
+      email_mode: "contacts",
+      one_per_person_per_domain: false,
+    })),
+  ),
+  v.pipe(
+    v.strictObject({ Stalwart: v.strictObject({ domains: v.array(v.string()) }) }),
+    v.transform(({ Stalwart: { domains } }): AddressPolicy => ({
+      username_format: "email",
+      allowed_domains: domains,
+      email_mode: "managed_aliases",
+      one_per_person_per_domain: true,
+    })),
+  ),
+]);
+
 const Status = v.object({
   // A replica may have no health report yet, or predate health reporting.
   health: v.nullish(Health),
   destination: Id,
+  name: v.nullish(v.string()),
   revision: Id,
   enabled: v.boolean(),
   paused: v.boolean(),
@@ -71,12 +117,7 @@ const Status = v.object({
   last_credential_test: UnixSeconds,
   configured: v.boolean(),
   endpoint: v.nullable(v.pipe(v.string(), v.url(), v.startsWith("https://"))),
-  policy: v.nullable(
-    v.union([
-      v.literal("Generic"),
-      v.object({ Stalwart: v.object({ domains: v.array(v.string()) }) }),
-    ]),
-  ),
+  policy: v.nullable(AddressPolicyReply),
   designation: v.nullable(v.object({ replica: Id, generation: Id })),
   loss_threshold: Threshold,
   outstanding: Count,
@@ -84,6 +125,14 @@ const Status = v.object({
   access: Access,
   rules: v.nullable(Rules),
 });
+const DestinationSummary = v.object({
+  destination: Id,
+  name: v.nullable(v.string()),
+  revision: Id,
+  enabled: v.boolean(),
+  paused: v.boolean(),
+});
+const AssignmentRef = v.strictObject({ assignment: Id, person: Id, rule: Id });
 const Issue = v.picklist([
   "UnknownPerson",
   "UnknownScope",
@@ -111,6 +160,23 @@ const Issue = v.picklist([
   "UnmanagedAlias",
   "DisplayNameDifference",
 ]);
+const Details = v.object({
+  revision: Id,
+  outstanding: v.array(AssignmentRef),
+  pending_suspensions: v.array(v.object({ ...AssignmentRef.entries, due_since: UnixSeconds })),
+  held: v.nullable(
+    v.array(v.object({ assignment: Id, person: v.nullable(Id), rule: v.nullable(Id) })),
+  ),
+  unresolved: v.nullable(
+    v.array(
+      v.object({ provider_id: v.string(), external_id: Id, active: v.nullable(v.boolean()) }),
+    ),
+  ),
+});
+const EnablePreview = v.object({
+  revision: Id,
+  accounts: v.array(v.object({ ...AssignmentRef.entries, issues: v.array(Issue) })),
+});
 const Explanation = v.object({
   rule: Id,
   assignment: Id,
@@ -141,7 +207,8 @@ const Review = v.strictObject({
   actor: Id,
   destination: Id,
   proposal: Proposal,
-  losses: v.array(v.strictObject({ assignment: Id, person: Id, rule: Id })),
+  losses: v.array(AssignmentRef),
+  additions: v.optional(v.array(AssignmentRef)),
   previous_threshold: Threshold,
 });
 export type Alias = v.InferOutput<typeof Alias>;
@@ -149,9 +216,24 @@ export type Mapping = v.InferOutput<typeof Mapping>;
 export type Rule = v.InferOutput<typeof Rule>;
 export type Source = v.InferOutput<typeof Source>;
 export type Status = v.InferOutput<typeof Status>;
+export type DestinationSummary = v.InferOutput<typeof DestinationSummary>;
+export type Details = v.InferOutput<typeof Details>;
+export type EnablePreview = v.InferOutput<typeof EnablePreview>;
 export type Explanation = v.InferOutput<typeof Explanation>;
 export type Proposal = v.InferOutput<typeof Proposal>;
 export type Review = v.InferOutput<typeof Review>;
+
+export function listDestinations(signal?: AbortSignal) {
+  return request(
+    "GET",
+    "/v1/scim_outbound",
+    v.pipe(
+      v.object({ destinations: v.array(DestinationSummary) }),
+      v.transform(({ destinations }) => destinations),
+    ),
+    signal && { signal },
+  );
+}
 
 export function getStatus(destination: string, signal: AbortSignal) {
   return request(
@@ -163,6 +245,37 @@ export function getStatus(destination: string, signal: AbortSignal) {
       v.transform((r) => r.status),
     ),
     { signal, body: "status" },
+  );
+}
+
+type DestinationRevision = Pick<Status, "destination" | "revision">;
+
+export function getDetails({ destination, revision }: DestinationRevision, signal?: AbortSignal) {
+  return request(
+    "POST",
+    `/v1/scim_outbound/${destination}/_query`,
+    v.pipe(
+      v.object({ details: v.nullable(Details) }),
+      v.transform(({ details }) => details),
+      v.check((details) => details === null || details.revision === revision),
+    ),
+    { body: "details", ...(signal && { signal }) },
+  );
+}
+
+export function previewEnable(
+  { destination, revision }: DestinationRevision,
+  signal?: AbortSignal,
+) {
+  return request(
+    "POST",
+    `/v1/scim_outbound/${destination}/_query`,
+    v.pipe(
+      v.object({ enable_preview: v.nullable(EnablePreview) }),
+      v.transform(({ enable_preview }) => enable_preview),
+      v.check((result) => result === null || result.revision === revision),
+    ),
+    { body: "preview_enable", ...(signal && { signal }) },
   );
 }
 
@@ -183,6 +296,7 @@ function sourceSet(sources: Source[]) {
 export function canonicalRule(rule: Rule) {
   const aliases = rule.aliases ?? {};
   return JSON.stringify([
+    rule.name ?? null,
     rule.primary,
     rule.display_name,
     rule.retired,
@@ -222,17 +336,19 @@ export function preview(status: Status, actor: string, proposal: Proposal) {
     v.pipe(
       v.object({ impact: v.object({ review: Review, confirmation_required: v.boolean() }) }),
       v.transform((r) => r.impact),
-      v.check(
-        ({ review, confirmation_required }) =>
+      v.check(({ review, confirmation_required }) => {
+        const assignments = [...review.losses, ...(review.additions ?? [])];
+        return (
           review.actor === actor &&
           review.destination === destination &&
           review.previous_threshold === status.loss_threshold &&
           review.proposal.revision === status.revision &&
           canonical(review.proposal) === canonical(proposal) &&
           confirmation_required === review.losses.length > review.previous_threshold &&
-          review.losses.every((loss) => Object.hasOwn(proposal.rules, loss.rule)) &&
-          new Set(review.losses.map((loss) => loss.assignment)).size === review.losses.length,
-      ),
+          assignments.every(({ rule }) => Object.hasOwn(proposal.rules, rule)) &&
+          new Set(assignments.map(({ assignment }) => assignment)).size === assignments.length
+        );
+      }),
     ),
     { body: { preview: proposal } },
   );
@@ -318,11 +434,30 @@ type Command =
   | { pause: { revision: string } }
   | { resume: { revision: string } }
   | { apply: { proposal: Proposal; confirmation: Review } }
+  | { rename_destination: { revision: string; name: string } }
   | { reapprove: { revision: string; rule: string } }
   | { endpoint: { revision: string; endpoint: string } }
   | { designate: { revision: string; replica: string } }
   | { set_credential: { revision: string; token: string } }
   | { clear_credential: { revision: string } };
+
+const Applied = v.object({ applied: v.object({ destination: Id, revision: Id }) });
+
+export function createDestination(settings: {
+  name?: string | null;
+  endpoint: string;
+  policy: AddressPolicy;
+}) {
+  return request("POST", "/v1/scim_outbound", Applied, {
+    body: { command: { create: settings } },
+  });
+}
+
+export function renameDestination(status: DestinationRevision, name: string) {
+  return applyDestinationChange(status, {
+    rename_destination: { revision: status.revision, name },
+  });
+}
 
 function writerSuccess(command: Command) {
   if ("activate" in command) return "activated";
@@ -351,14 +486,17 @@ export async function commit(status: Status, command: Command) {
       { body: { destination, command } },
     );
   }
+  return applyDestinationChange(status, command);
+}
+
+function applyDestinationChange({ destination, revision }: DestinationRevision, command: Command) {
   return request(
     "POST",
     "/v1/scim_outbound",
     v.pipe(
-      v.object({ applied: v.object({ destination: Id, revision: Id }) }),
+      Applied,
       v.check(
-        ({ applied }) =>
-          applied.destination === destination && applied.revision !== status.revision,
+        ({ applied }) => applied.destination === destination && applied.revision !== revision,
       ),
     ),
     { body: { destination, command } },

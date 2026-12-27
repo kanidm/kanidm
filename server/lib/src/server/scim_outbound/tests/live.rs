@@ -63,7 +63,7 @@ async fn generic_users() {
         &proxy.credential(),
         sam,
         &name,
-        AddressPolicy::Generic,
+        AddressPolicy::default(),
         ["", "@example.org"],
     )
     .await;
@@ -196,12 +196,18 @@ async fn run_case(fault: Fault) {
     let name = format!("sam{}", &sam.simple().to_string()[..16]);
     let id = assignment_id(DEST, sam, STAFF);
     let second_id = assignment_id(DEST, sam, CONSULTING);
+    let domains =
+        [staff.as_str(), consulting.as_str()].map(|suffix| suffix.strip_prefix('@').unwrap());
+    let policy = AddressPolicy {
+        one_per_person_per_domain: true,
+        ..routing_policy(&domains)
+    };
     configure(
         &server,
         &proxy.credential(),
         sam,
         &name,
-        stalwart([&staff, &consulting]),
+        policy,
         [&staff, &consulting],
     )
     .await;

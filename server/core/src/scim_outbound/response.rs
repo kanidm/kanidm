@@ -3,6 +3,7 @@
 //! Everything here comes from the provider, so nothing is trusted to be valid. Text that the
 //! provider wrote for people, such as `detail`, is dropped because it can contain personal data.
 
+use kanidm_proto::scim_outbound::EmailMode;
 use reqwest::header::{HeaderMap, HeaderName, DATE, RETRY_AFTER};
 use serde::{
     de::{Error, MapAccess, SeqAccess, Visitor},
@@ -89,6 +90,11 @@ pub struct ObservedUser {
     pub created: Option<i64>,
 }
 
+pub(super) struct ParsedUser {
+    pub user: ObservedUser,
+    pub aliases_compatible: bool,
+}
+
 /// This omits everything that can identify a person.
 impl fmt::Debug for ObservedUser {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -101,27 +107,22 @@ impl fmt::Debug for ObservedUser {
 }
 
 impl ObservedUser {
-    /// This expects the result of [`parse_json`]. An attribute with the wrong type makes the User
-    /// invalid, because treating it as missing could hide a conflict.
-    pub(super) fn parse(value: &Value) -> Option<Self> {
-        let emails = match value.get("emails") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(emails)) => emails
-                .iter()
-                .filter_map(|email| match email {
-                    Value::Object(_) => match optional_text(email, "value") {
-                        Some(None) => None,
-                        value => Some(value.flatten()),
-                    },
-                    _ => Some(None),
-                })
-                .collect::<Option<_>>()?,
-            Some(_) => return None,
+    /// This expects the result of [`parse_json`]. Preserve strict identity parsing. A User with
+    /// unusable alias evidence can still be identified for recovery or suspension.
+    pub(super) fn parse(value: &Value, email_mode: Option<EmailMode>) -> Option<ParsedUser> {
+        let user_name = optional_text(value, "username")??;
+        let (emails, aliases_compatible) = match email_mode {
+            Some(EmailMode::ManagedAliases) => match routed_emails(value, &user_name) {
+                Some(emails) => (emails, true),
+                None => (Vec::new(), false),
+            },
+            Some(EmailMode::Contacts) => (Vec::new(), true),
+            None => (email_values(value)?, true),
         };
-        Some(ObservedUser {
+        let user = ObservedUser {
             id: ProviderId::new(value.get("id")?.as_str()?)?,
             external_id: optional_text(value, "externalid")?,
-            user_name: optional_text(value, "username")??,
+            user_name,
             display_name: optional_text(value, "displayname")?,
             active: match value.get("active") {
                 None | Some(Value::Null) => None,
@@ -133,8 +134,51 @@ impl ObservedUser {
                 .and_then(|meta| meta.get("created")?.as_str())
                 .and_then(|created| OffsetDateTime::parse(created, &Rfc3339).ok())
                 .map(OffsetDateTime::unix_timestamp),
+        };
+        Some(ParsedUser {
+            user,
+            aliases_compatible,
         })
     }
+}
+
+fn email_values(value: &Value) -> Option<Vec<String>> {
+    match value.get("emails") {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(emails)) => emails
+            .iter()
+            .filter_map(|email| match email {
+                Value::Object(_) => match optional_text(email, "value") {
+                    Some(None) => None,
+                    value => Some(value.flatten()),
+                },
+                _ => Some(None),
+            })
+            .collect(),
+        Some(_) => None,
+    }
+}
+
+/// Routing requires the complete email array, including proof that it is empty when no values
+/// are present. A routed-alias provider can echo the login as its primary email.
+fn routed_emails(value: &Value, user_name: &str) -> Option<Vec<String>> {
+    let mut emails = value
+        .get("emails")?
+        .as_array()?
+        .iter()
+        .map(|email| {
+            let address = email.get("value")?.as_str()?;
+            let supported = match email.get("primary") {
+                None | Some(Value::Null | Value::Bool(false)) => true,
+                Some(Value::Bool(true)) => same_ignoring_case(address, user_name),
+                _ => false,
+            };
+            (supported && !address.trim().is_empty()).then(|| address.to_string())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // SCIM gives no ordering guarantee. Keep the exact spellings and duplicate entries.
+    emails.sort_unstable();
+    Some(emails)
 }
 
 /// Text that may be missing. The outer option is empty if the attribute isn't text.
@@ -311,7 +355,9 @@ mod tests {
     #[test]
     fn users_need_valid_attributes() {
         let valid = json!({"id": "1", "username": "sam"});
-        let user = ObservedUser::parse(&valid).expect("Invalid user");
+        let user = ObservedUser::parse(&valid, None)
+            .expect("Invalid user")
+            .user;
         assert_eq!(user.id.as_str(), "1");
         assert_eq!((user.external_id, user.active), (None, None));
 
@@ -329,14 +375,14 @@ mod tests {
         ] {
             let mut user = valid.clone();
             user[name] = value;
-            assert_eq!(ObservedUser::parse(&user), None, "{user}");
+            assert!(ObservedUser::parse(&user, None).is_none(), "{user}");
         }
 
         // An unusable creation time proves nothing, but the User still exists.
         let mut user = valid;
         user["meta"] = json!({"created": "yesterday"});
         user["emails"] = json!([{"type": "work"}, {"value": "sam@example.org"}]);
-        let user = ObservedUser::parse(&user).expect("Invalid user");
+        let user = ObservedUser::parse(&user, None).expect("Invalid user").user;
         assert_eq!(user.created, None);
         assert_eq!(user.emails, ["sam@example.org"]);
     }
@@ -350,7 +396,7 @@ mod tests {
             "displayname": "private-name",
             "emails": [{"value": "private-email"}],
         });
-        let user = ObservedUser::parse(&user).expect("Invalid user");
+        let user = ObservedUser::parse(&user, None).expect("Invalid user").user;
         assert!(!format!("{user:?}").contains("private"));
     }
 

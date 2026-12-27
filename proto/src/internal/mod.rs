@@ -67,6 +67,8 @@ pub struct AdministrationAccess {
     pub service_account: EntryTypeAccess,
     /// These are not entries. Whether the user can see how the fields are set up, and add one.
     pub custom_field: EntryTypeAccess,
+    #[serde(default)]
+    pub scim_outbound: EntryTypeAccess,
 }
 
 #[derive(

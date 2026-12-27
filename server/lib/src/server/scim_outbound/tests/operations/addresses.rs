@@ -202,12 +202,57 @@ async fn suspended_former_primary_is_only_a_contact_on_a_generic_provider(server
     let lab = Lab::configured(
         server,
         Behaviour::default(),
-        AddressPolicy::Generic,
+        AddressPolicy::default(),
         ["@example.org", "@consulting.example.org"],
     )
     .await;
     lab.designate_and_activate().await;
     already_suspended(lab, Reuse::Contact).await;
+}
+
+#[qs_test]
+async fn incompatible_routing_primary_holds_updates_but_allows_suspension(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.only_staff().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let staff_id = provider_id(&lab.row(STAFF_ID).await);
+    let different_address = "different@example.org";
+    lab.fixture
+        .set_local_primary_email(&staff_id, different_address);
+    let client = direct(&lab);
+    let before = client.get(&staff_id).await;
+    let expected_emails = json!([{"value": different_address, "primary": true}]);
+    assert_eq!(before.body["emails"], expected_emails);
+    let before = before.user.unwrap();
+    assert_eq!(before.active, Some(true));
+    assert_eq!(before.user_name, LOGIN);
+
+    lab.modify(
+        SAM,
+        Modify::Set(Attribute::DisplayName, ValueSetUtf8::new("Sam L".into())),
+    )
+    .await;
+    let statuses = lab.pass().await;
+    assert!(matches!(
+        &statuses[&STAFF_ID],
+        Status::Held(Hold::Issues(issues)) if issues.contains(&Issue::IncompleteProvider)
+    ));
+    assert_eq!(lab.forwarded("PATCH"), 0);
+    assert_eq!(client.get(&staff_id).await.user.unwrap(), before);
+
+    lab.leave_staff().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let staff = lab.row(STAFF_ID).await;
+    assert_eq!(provider_id(&staff), staff_id);
+    assert_eq!(active(&staff), Some(false));
+    assert!(!is_pending(&staff));
+    let after = client.get(&staff_id).await;
+    assert_eq!(after.body["emails"], expected_emails);
+    let after = after.user.unwrap();
+    assert_eq!(after.user_name, before.user_name);
+    assert_eq!(after.display_name, before.display_name);
+    assert_eq!(after.active, Some(false));
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (1, 1));
 }
 
 #[qs_test]

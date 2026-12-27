@@ -2,6 +2,8 @@
 //! is separate from the configuration, which administrators change on any replica.
 use super::*;
 pub use kanidm_proto::scim_outbound::FailureReason;
+use kanidm_proto::scim_outbound::UnlinkedAccount;
+use std::fmt;
 
 /// How many failures in a row quarantine a destination. A rejected credential does so at once.
 const QUARANTINE_AFTER: u32 = 3;
@@ -10,7 +12,7 @@ const MAX_CHECK: u64 = 3600;
 /// How often to save that nothing changed, in seconds. Every save is replicated.
 const SEEN_INTERVAL: u64 = 300;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Health {
     /// The writer generation that may create Users. Any other one must first find out what its
     /// predecessors sent.
@@ -28,10 +30,35 @@ pub struct Health {
     pub held: usize,
     /// Users at the provider with an assignment's identifier, but without a link to it.
     pub unresolved: usize,
+    /// Configuration observed by the report that produced the detail lists.
+    #[serde(default)]
+    pub detail_revision: Option<Uuid>,
+    /// Exact held assignments from that report, when available.
+    #[serde(default)]
+    pub held_ids: Option<BTreeSet<Uuid>>,
+    /// Exact unlinked provider Users from its inventory, when available.
+    #[serde(default)]
+    pub unlinked: Option<Vec<UnlinkedAccount>>,
     pub failure: Option<Failure>,
 }
 
-/// The whole destination fails. This lasts until a pass succeeds, so it keeps the first time.
+impl fmt::Debug for Health {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Health")
+            .field("ready", &self.ready)
+            .field("drained", &self.drained)
+            .field("restored", &self.restored)
+            .field("seen_at", &self.seen_at)
+            .field("completed_at", &self.completed_at)
+            .field("held", &self.held)
+            .field("unresolved", &self.unresolved)
+            .field("detail_revision", &self.detail_revision)
+            .field("failure", &self.failure)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An observation of failing requests or incomplete address evidence.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
     pub reason: FailureReason,
@@ -89,6 +116,12 @@ impl Health {
         self.failure.as_ref()?.quarantine.as_ref()
     }
 
+    pub fn clear_details(&mut self) {
+        self.detail_revision = None;
+        self.held_ids = None;
+        self.unlinked = None;
+    }
+
     /// Whether the designated writer may create Users. `history` is whether the destination has
     /// any assignments.
     ///
@@ -138,6 +171,14 @@ impl Health {
     /// Record that the whole destination failed. Returns whether this started a quarantine.
     pub fn fail(&mut self, reason: FailureReason, config: &Config, now: u64) -> bool {
         self.seen_at = Some(now);
+        if reason == FailureReason::IncompleteAddresses {
+            self.record_incomplete_addresses(now);
+            return false;
+        }
+        self.clear_details();
+        if self.has_incomplete_addresses() {
+            self.failure = None;
+        }
         let failure = self.failure.get_or_insert(Failure {
             reason,
             first_at: now,
@@ -165,6 +206,35 @@ impl Health {
         since.is_none()
     }
 
+    fn has_incomplete_addresses(&self) -> bool {
+        self.failure
+            .as_ref()
+            .is_some_and(|failure| failure.reason == FailureReason::IncompleteAddresses)
+    }
+
+    fn record_incomplete_addresses(&mut self, now: u64) {
+        // Address evidence can be incomplete for many passes while the provider still answers
+        // requests, including independently verified suspensions.
+        match &mut self.failure {
+            Some(failure) if failure.reason == FailureReason::IncompleteAddresses => {
+                if now >= failure.last_at.saturating_add(SEEN_INTERVAL) {
+                    failure.last_at = now;
+                    failure.count = failure.count.saturating_add(1);
+                }
+            }
+            failure => {
+                *failure = Some(Failure {
+                    reason: FailureReason::IncompleteAddresses,
+                    first_at: now,
+                    last_at: now,
+                    count: 1,
+                    checks: 0,
+                    quarantine: None,
+                });
+            }
+        }
+    }
+
     /// The provider answered a check. The failure itself remains until a pass succeeds, and the
     /// next one quarantines the destination again.
     pub fn answered(&mut self) {
@@ -178,6 +248,8 @@ impl Health {
         self.seen_at = Some(now);
         if complete {
             self.completed_at = Some(now);
+        } else if self.has_incomplete_addresses() {
+            return None;
         }
         self.failure.take()
     }
@@ -218,8 +290,9 @@ mod tests {
         Config {
             id: Uuid::new_v4(),
             revision: Uuid::new_v4(),
+            name: None,
             endpoint: Url::parse("https://provider.example.org").unwrap(),
-            policy: AddressPolicy::Generic,
+            policy: AddressPolicy::default(),
             rules: BTreeMap::new(),
             approvals: BTreeMap::new(),
             paused: false,
@@ -332,5 +405,57 @@ mod tests {
         health.held = 1;
         assert!(health.differs(&saved));
         assert!(saved.differs(&Health::default()));
+    }
+
+    #[test]
+    fn incomplete_addresses_do_not_quarantine_and_need_a_complete_pass_to_clear() {
+        let config = config(&[on(A)]);
+        let mut health = Health::default();
+        health.finish(true, 900);
+        let reason = FailureReason::IncompleteAddresses;
+        assert!(!health.fail(reason, &config, 1000));
+        let saved = health.clone();
+        for now in [1030, 1090, 1210, 1299] {
+            assert!(!health.fail(reason, &config, now));
+            assert!(!health.differs(&saved));
+        }
+        assert!(!health.fail(reason, &config, 1300));
+        assert!(health.differs(&saved));
+        assert_eq!(health.failure.as_ref().unwrap().first_at, 1000);
+        assert!(health.quarantine().is_none());
+        assert_eq!(health.finish(false, 1310), None);
+        assert_eq!(health.completed_at, Some(900));
+        assert_eq!(health.finish(true, 1320).unwrap().reason, reason);
+        assert_eq!(health.completed_at, Some(1320));
+        assert!(health.failure.is_none());
+
+        assert!(!health.fail(reason, &config, 1350));
+        assert!(!health.fail(reason, &config, 1650));
+        assert!(!health.fail(reason, &config, 1950));
+        assert!(!health.fail(FailureReason::Unavailable, &config, 1960));
+        let failure = health.failure.as_ref().unwrap();
+        assert_eq!((failure.count, failure.first_at), (1, 1960));
+        assert!(health.quarantine().is_none());
+    }
+
+    #[test]
+    fn earlier_health_records_have_unknown_details() {
+        let earlier = serde_json::json!({
+            "ready": null,
+            "drained": false,
+            "restored": false,
+            "seen_at": 100,
+            "completed_at": 100,
+            "held": 2,
+            "unresolved": 1,
+            "failure": null,
+        });
+        let bytes = encode(&earlier).unwrap();
+        let (version, health): (u8, Health) = serde_cbor::from_slice(&bytes).unwrap();
+        assert_eq!(version, FORMAT);
+        assert_eq!((health.held, health.unresolved), (2, 1));
+        assert_eq!(health.detail_revision, None);
+        assert_eq!(health.held_ids, None);
+        assert_eq!(health.unlinked, None);
     }
 }

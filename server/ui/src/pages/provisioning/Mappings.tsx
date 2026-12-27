@@ -196,10 +196,10 @@ interface Props {
   id: string;
   rule: Rule;
   access: Access;
-  stalwart: boolean;
+  managedAliases: boolean;
 }
 
-export function Mappings({ id, rule, access, stalwart }: Props) {
+export function Mappings({ id, rule, access, managedAliases }: Props) {
   const { t } = useTranslation();
   const [added, setAdded] = useState<string[]>([]);
   const display = access?.rules && access.display;
@@ -238,7 +238,7 @@ export function Mappings({ id, rule, access, stalwart }: Props) {
       {Object.entries(aliases).map(([key, alias]) => {
         // The server checks both the previous and proposed selectors even for a value-only change.
         const editable =
-          stalwart &&
+          managedAliases &&
           routing &&
           (alias.sources ?? []).every((source) =>
             "Person" in source ? access.assign : access.group,
@@ -256,7 +256,7 @@ export function Mappings({ id, rule, access, stalwart }: Props) {
           </div>
         );
       })}
-      {stalwart && routing && (
+      {managedAliases && routing && (
         <Button
           type="button"
           variant="ghost"

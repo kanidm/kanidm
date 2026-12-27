@@ -542,7 +542,7 @@ mod tests {
             destination: Uuid::new_v4(),
             revision: Uuid::new_v4(),
             client: ScimClient::new(credential, TrustedCas::System).unwrap(),
-            policy: AddressPolicy::Generic,
+            policy: AddressPolicy::default(),
             operator: None,
             retry_after: None,
             purpose: Purpose::Reconcile,

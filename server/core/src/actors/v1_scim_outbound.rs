@@ -1,7 +1,7 @@
 //! Outbound provisioning uses regular user authentication, never inbound
 //! synchronisation tokens. Validate again on apply, in the write transaction.
 use super::{QueryServerReadV1, QueryServerWriteV1};
-use kanidm_proto::scim_outbound::{Command, Mutation, Query, Reply};
+use kanidm_proto::scim_outbound::{Command, Destinations, Mutation, Query, Reply};
 use kanidmd_lib::{
     idm::{
         scim_outbound::admin::{self, MutationResult},
@@ -11,6 +11,17 @@ use kanidmd_lib::{
 };
 
 impl QueryServerReadV1 {
+    #[instrument(level = "info", skip_all, fields(uuid = ?eventid))]
+    pub async fn outbound_list(
+        &self,
+        auth: ClientAuthInfo,
+        eventid: Uuid,
+    ) -> Result<Destinations, OperationError> {
+        let mut tx = self.idms.proxy_read().await?;
+        let ident = tx.validate_client_auth_info_to_ident(auth, duration_from_epoch_now())?;
+        admin::catalog::list(&mut tx.qs_read, &ident)
+    }
+
     #[instrument(level = "info", skip_all, fields(uuid = ?eventid))]
     pub async fn outbound_query(
         &self,
@@ -50,6 +61,7 @@ impl QueryServerWriteV1 {
         };
         let operation = match &request.command {
             Command::Create { .. } => "create",
+            Command::RenameDestination { .. } => "rename_destination",
             Command::Apply { .. } => "apply",
             Command::Reapprove { .. } => "reapprove",
             Command::Endpoint { .. } => "endpoint",

@@ -401,20 +401,58 @@ impl Writer {
                             })
                             .await?;
                         if let Err(error) = &inventory.users {
-                            check_read(error)?;
+                            session.read_failed(error)?;
                         }
                         evidence::users(&session.policy, &inventory)
                     }
                     Some(Eligibility::ConfirmedRemoval) => None,
                     _ => return Ok(Reply::WriterBlocked(WriterBlock::Held)),
                 };
-                let result = self.settle(&session, id, inventory.as_deref()).await?;
-                drop(self.check(&session).await?);
-                Ok(match result {
+                let result = self.settle(&session, id, inventory.as_deref()).await;
+                let recorded = if session.read_failures().incomplete_addresses
+                    && !matches!(
+                        &result,
+                        Err(Stopped::CredentialRejected
+                            | Stopped::Unreachable
+                            | Stopped::Unavailable)
+                    ) {
+                    self.record_retry_address_failure(&session).await
+                } else if result.is_ok() {
+                    self.check(&session).await.map(drop)
+                } else {
+                    Ok(())
+                };
+                let status = result?;
+                recorded?;
+                Ok(match status {
                     Status::Settled => Reply::Reconciled,
                     Status::Held(_) => Reply::WriterBlocked(WriterBlock::Held),
                 })
             }
         }
+    }
+
+    async fn record_retry_address_failure(&self, session: &Session) -> Result<(), Stopped> {
+        let mut tx = self.write_session(session).await?;
+        let config = Config::read(&mut tx, session.destination)?;
+        let saved = Health::read(&mut tx, session.destination)?;
+        self.check_config(session, tx.scim_outbound_replica(), &config, &saved)?;
+
+        // A targeted retry has no new destination-wide counts or details, and cannot establish
+        // that an existing provider-wide failure has ended.
+        if saved
+            .failure
+            .as_ref()
+            .is_some_and(|failure| failure.reason != FailureReason::IncompleteAddresses)
+        {
+            return Ok(());
+        }
+        let mut health = saved.clone();
+        health.fail(FailureReason::IncompleteAddresses, &config, now_seconds());
+        if health.differs(&saved) {
+            health.save(&mut tx, session.destination)?;
+            tx.commit()?;
+        }
+        Ok(())
     }
 }

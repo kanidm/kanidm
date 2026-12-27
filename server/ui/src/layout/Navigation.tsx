@@ -37,12 +37,6 @@ export function Navigation({ session, onNavigate }: Props) {
       icon: KeyIcon,
       visible: session.ui_hints.includes("credentialupdate"),
     },
-    {
-      to: "/scim-outbound",
-      label: t("scim.title"),
-      icon: WaypointsIcon,
-      visible: session.ui_hints.includes("experimentalfeatures"),
-    },
   ] as const;
   const administration = [
     { to: "/people", label: t("people.title"), icon: UsersIcon, visible: isOffered(data?.person) },
@@ -64,6 +58,12 @@ export function Navigation({ session, onNavigate }: Props) {
       label: t("fields.title"),
       icon: ListPlusIcon,
       visible: isOffered(data?.custom_field),
+    },
+    {
+      to: "/scim-outbound",
+      label: t("scim.title"),
+      icon: WaypointsIcon,
+      visible: isOffered(data?.scim_outbound),
     },
   ] as const;
   const listOf = (items: typeof own | typeof administration) => (

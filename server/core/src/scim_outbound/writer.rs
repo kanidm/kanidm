@@ -13,8 +13,9 @@
 use super::{
     activation::{ActivationError, ActivationStore},
     evidence, ConfigError, CreateOutcome, Credential, EmailChanges, EntityTag, NewUser, ProviderId,
-    Query, ReadError, ScimClient, TrustedCas,
+    Query, ReadError, ScimClient, TrustedCas, UpdateOutcome,
 };
+use kanidm_proto::scim_outbound::UnlinkedAccount;
 use kanidmd_lib::{
     idm::scim_outbound::{
         storage::{
@@ -56,6 +57,11 @@ const CREATE_DELAY: Duration = Duration::from_secs(3);
 const MAX_ROUNDS: usize = 8;
 /// How often to try to record an outcome, because losing it can leave an assignment on hold.
 const RECORD_ATTEMPTS: usize = 5;
+/// Keep each replicated detail list below this budget. These estimates bound the bytes of
+/// each encoded item, including CBOR keys and headers.
+const DETAIL_BYTES: usize = 64 * 1024;
+const HELD_ID_BYTES: usize = 32;
+const UNLINKED_ACCOUNT_BYTES: usize = 128;
 
 /// Why nothing more was sent to a destination.
 #[derive(Debug, PartialEq)]
@@ -98,16 +104,6 @@ impl Stopped {
                 | Stopped::CredentialRejected
                 | Stopped::Storage(_)
         )
-    }
-}
-
-impl From<FailureReason> for Stopped {
-    fn from(reason: FailureReason) -> Self {
-        match reason {
-            FailureReason::CredentialRejected => Stopped::CredentialRejected,
-            FailureReason::Unreachable => Stopped::Unreachable,
-            FailureReason::Unavailable => Stopped::Unavailable,
-        }
     }
 }
 
@@ -169,10 +165,39 @@ pub struct Report {
     pub complete: bool,
     /// How many Users carry an assignment's identifier without a link to it.
     pub unresolved: usize,
+    unlinked: Option<Vec<UnlinkedAccount>>,
     /// A read failed without establishing a destination-wide failure.
     pub incomplete_read: bool,
+    /// Managed alias mode requires address evidence the provider did not supply.
+    pub incomplete_addresses: bool,
     /// Earliest permitted read retry, since the epoch.
     pub read_retry_at: Option<Duration>,
+}
+
+impl Report {
+    fn observe_inventory(&mut self, snapshot: &Snapshot, inventory: &[User]) {
+        self.complete = true;
+        let mut remaining = Some(DETAIL_BYTES);
+        let mut unlinked = Vec::new();
+        for (external_id, user) in snapshot.unresolved(inventory) {
+            self.unresolved += 1;
+            remaining = remaining
+                .and_then(|bytes| bytes.checked_sub(UNLINKED_ACCOUNT_BYTES + user.id.len()));
+            if remaining.is_some() {
+                unlinked.push(UnlinkedAccount {
+                    provider_id: user.id.clone(),
+                    external_id,
+                    active: user.active,
+                });
+            }
+        }
+        if remaining.is_some() {
+            unlinked.sort_unstable_by(|a, b| {
+                (a.external_id, &a.provider_id).cmp(&(b.external_id, &b.provider_id))
+            });
+            self.unlinked = Some(unlinked);
+        }
+    }
 }
 
 /// What permits sending to a destination, from when the pass started.
@@ -188,9 +213,10 @@ struct Session {
     reads: Mutex<ReadFailures>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct ReadFailures {
     incomplete: bool,
+    incomplete_addresses: bool,
     retry_at: Option<Duration>,
 }
 
@@ -198,6 +224,7 @@ impl Session {
     fn read_failed(&self, error: &ReadError) -> Result<(), Stopped> {
         let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
         reads.incomplete = true;
+        reads.incomplete_addresses |= matches!(error, ReadError::IncompleteAddresses);
         if let ReadError::Status(error) = error {
             if let Some(wait) = error.retry_after {
                 let until = duration_from_epoch_now().saturating_add(Duration::from_secs(wait));
@@ -209,9 +236,14 @@ impl Session {
     }
 
     fn report_reads(&self, report: &mut Report) {
-        let reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
+        let reads = self.read_failures();
         report.incomplete_read = reads.incomplete;
+        report.incomplete_addresses = reads.incomplete_addresses;
         report.read_retry_at = reads.retry_at;
+    }
+
+    fn read_failures(&self) -> ReadFailures {
+        *self.reads.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -227,7 +259,11 @@ enum Read {
     /// Lookups for an assignment without a User.
     Lookups(Evidence),
     /// The linked User. `at` is when the read started.
-    Linked { at: u64, user: Observed },
+    Linked {
+        at: u64,
+        user: Observed,
+        aliases_compatible: bool,
+    },
 }
 
 enum Step {
@@ -273,7 +309,8 @@ async fn wait_until(time: Option<u64>) {
 /// incomplete.
 fn check_read(error: &ReadError) -> Result<(), Stopped> {
     match quarantine::failure(error) {
-        Some(reason) if reason != FailureReason::Unavailable => Err(reason.into()),
+        Some(FailureReason::CredentialRejected) => Err(Stopped::CredentialRejected),
+        Some(FailureReason::Unreachable) => Err(Stopped::Unreachable),
         _ => Ok(()),
     }
 }
@@ -379,10 +416,9 @@ impl Writer {
             for destination in destinations(&mut tx)? {
                 let config = Config::read(&mut tx, destination)?;
                 generations.extend(config.designation.map(|found| found.generation));
-                let health = Health {
-                    restored: true,
-                    ..Health::read(&mut tx, destination)?
-                };
+                let mut health = Health::read(&mut tx, destination)?;
+                health.restored = true;
+                health.clear_details();
                 health.save(&mut tx, destination)?;
             }
             tx.commit()?;
@@ -450,7 +486,8 @@ impl Writer {
         };
         let client = Credential::bind(config.endpoint, token.expose())
             .and_then(|credential| ScimClient::new(credential, trusted))
-            .map_err(Stopped::Client)?;
+            .map_err(Stopped::Client)?
+            .with_email_mode(config.policy.email_mode);
         Ok(Session {
             destination,
             revision: config.revision,
@@ -559,6 +596,7 @@ impl Writer {
         report.revision = Some(session.revision);
         let result = self.pass_session(&session, report).await;
         session.report_reads(report);
+        report.complete &= result.is_ok() && !report.incomplete_read;
         result
     }
 
@@ -669,10 +707,9 @@ impl Writer {
             duration_from_epoch_now(),
         )?;
         let now = snapshot.read_at;
-        report.complete = inventory.is_some();
-        report.unresolved = inventory
-            .as_deref()
-            .map_or(0, |users| snapshot.unresolved(users).count());
+        if let Some(users) = &inventory {
+            report.observe_inventory(&snapshot, users);
+        }
         let mut found = snapshot.evaluate(now, &BTreeMap::new(), inventory.as_deref(), |all| {
             all.into_iter()
                 .map(|(id, found)| (id, found.eligibility, found.action, found.issues))
@@ -838,12 +875,17 @@ impl Writer {
     ) -> Result<Read, Stopped> {
         drop(self.check(session).await?);
         let at = now_seconds();
+        let mut aliases_compatible = true;
         let user = match ProviderId::new(provider_id) {
             Some(provider_id) => match session.client.read(&provider_id).await {
                 Ok(Some(found)) => {
                     // The identifier could name another User, such as after the endpoint changed.
                     // Changing that one would suspend somebody else.
                     if found.user.external_id == Some(id.to_string()) {
+                        aliases_compatible = found.aliases_compatible;
+                        if !aliases_compatible {
+                            session.read_failed(&ReadError::IncompleteAddresses)?;
+                        }
                         Observed::User(evidence::snapshot(&session.policy, &found))
                     } else {
                         Observed::Uncertain
@@ -857,7 +899,11 @@ impl Writer {
             },
             None => Observed::Incomplete,
         };
-        Ok(Read::Linked { at, user })
+        Ok(Read::Linked {
+            at,
+            user,
+            aliases_compatible,
+        })
     }
 
     async fn look_up(
@@ -927,6 +973,9 @@ impl Writer {
                 .await;
             match verified {
                 Ok(CreateOutcome::Created(created)) => {
+                    if !created.aliases_compatible {
+                        session.read_failed(&ReadError::IncompleteAddresses)?;
+                    }
                     let outcome = Outcome::Confirmed(evidence::snapshot(&session.policy, &created));
                     self.record(row, last.correlation_id, outcome).await?;
                     return Ok(None);
@@ -1031,7 +1080,32 @@ impl Writer {
                         operator_retry,
                     )
                 }
-                (Some(found), Read::Linked { at, user }, Some(row)) if row.link().is_some() => {
+                (
+                    Some(found),
+                    Read::Linked {
+                        at,
+                        user,
+                        aliases_compatible,
+                    },
+                    Some(row),
+                ) if row.link().is_some() => {
+                    if !aliases_compatible && found.eligibility == Eligibility::Assigned {
+                        return Ok(held(Hold::Issues(vec![Issue::IncompleteProvider])));
+                    }
+                    if let (true, Eligibility::Assigned, Observed::User(user)) =
+                        (aliases_compatible, &found.eligibility, &user)
+                    {
+                        if snapshot.config.observe_alias_removals(
+                            &mut tx,
+                            row,
+                            at,
+                            user,
+                            now.as_secs(),
+                        )? {
+                            // Recompute the planned changes with only the remaining ownership.
+                            return Ok(Step::Again);
+                        }
+                    }
                     prepare_change(
                         &mut tx,
                         &snapshot.config,
@@ -1145,6 +1219,9 @@ impl Writer {
                     emails: aliases.iter().cloned().collect(),
                 };
                 let outcome = session.client.create(&user, correlation_id).await;
+                if matches!(&outcome, CreateOutcome::Created(user) if !user.aliases_compatible) {
+                    session.read_failed(&ReadError::IncompleteAddresses)?;
+                }
                 evidence::created(
                     &session.policy,
                     outcome,
@@ -1185,6 +1262,9 @@ impl Writer {
                         .client
                         .change_emails(&id, &etag, &changes, correlation_id)
                         .await;
+                    if matches!(&outcome, UpdateOutcome::IncompleteAddresses) {
+                        session.read_failed(&ReadError::IncompleteAddresses)?;
+                    }
                     evidence::updated(
                         &session.policy,
                         outcome,
@@ -1421,6 +1501,9 @@ fn prepare_change(
         });
     };
     if found.action == Action::UpdateAliases && found.aliases.metadata_only() {
+        if matches!(blocked(&row, read_at), Some(Hold::AttemptOutstanding)) {
+            return Ok(held(Hold::AttemptOutstanding));
+        }
         row.reconcile_alias_ownership(tx, &found, user)?;
         return Ok(Step::Again);
     }

@@ -3,6 +3,7 @@
 use super::*;
 use exporter::Monitor;
 use fixture::Outage;
+use kanidm_proto::scim_outbound::{FailureReason, Reply, UnlinkedAccount, WriterBlock};
 
 const OTHER_DEST: Uuid = uuid!("20b251c4-f496-4b05-9429-71296e73ce06");
 
@@ -160,6 +161,389 @@ async fn failing_lists_do_not_stop_suspensions(server: &QueryServer) {
     let health = lab.health().await;
     assert_eq!(health.failure, None);
     assert_eq!((health.held, health.completed_at), (1, completed_at));
+    assert_eq!(health.held_ids, Some(BTreeSet::from([STAFF_ID])));
+    assert_eq!(health.unlinked, None);
+}
+
+#[qs_test]
+async fn incomplete_managed_addresses_are_reported_and_do_not_stop_suspensions(
+    server: &QueryServer,
+) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    let completed = lab.health().await.completed_at;
+    let staff = provider_id(&lab.row(STAFF_ID).await);
+    let consulting = provider_id(&lab.row(CONSULTING_ID).await);
+    lab.fixture
+        .set_local_primary_email(&staff, "different@example.org");
+    for _ in 0..4 {
+        let report = lab.writer.reconcile(DEST).await;
+        assert_eq!(report.stopped, None);
+        assert!(report.incomplete_read && report.incomplete_addresses);
+        let health = lab.health().await;
+        assert_eq!(
+            health.failure.as_ref().map(|failure| failure.reason),
+            Some(FailureReason::IncompleteAddresses)
+        );
+        assert!(health.quarantine().is_none());
+        assert_eq!(health.completed_at, completed);
+        assert_eq!(health.unlinked, None);
+    }
+    assert_eq!(lab.forwarded("PATCH"), 0);
+    assert_eq!(lab.writer.check_destination(DEST).await, Ok(()));
+
+    // The linked read must report the same problem even if the inventory fails for another reason.
+    lab.fixture
+        .set_local_primary_email(&consulting, "different@consulting.example.org");
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.list_fault = Some(ListFault::Malformed));
+    lab.leave_consulting().await;
+    let report = lab.writer.reconcile(DEST).await;
+    assert!(report.incomplete_addresses);
+    assert_eq!(
+        report.assignments.get(&CONSULTING_ID),
+        Some(&Status::Settled)
+    );
+    assert_eq!(active(&lab.row(CONSULTING_ID).await), Some(false));
+    assert_eq!(lab.forwarded("PATCH"), 1);
+    assert_eq!(
+        lab.health().await.held_ids,
+        Some(BTreeSet::from([STAFF_ID]))
+    );
+
+    lab.fixture
+        .set_local_primary_email(&staff, "sam@example.org");
+    lab.fixture
+        .set_local_primary_email(&consulting, "sam@consulting.example.org");
+    let report = lab.writer.reconcile(DEST).await;
+    assert!(report.incomplete_read);
+    assert!(!report.incomplete_addresses);
+    assert!(lab.health().await.failure.is_some());
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.list_fault = None);
+    let report = lab.writer.reconcile(DEST).await;
+    assert!(report.complete);
+    assert!(!report.incomplete_read);
+    assert!(lab.health().await.failure.is_none());
+}
+
+#[qs_test]
+async fn mutation_representations_without_managed_addresses_are_diagnosed(server: &QueryServer) {
+    let lab = Lab::start(
+        server,
+        Behaviour {
+            omit_change_emails: true,
+            ..Behaviour::default()
+        },
+    )
+    .await;
+    lab.only_staff().await;
+    let report = lab.writer.reconcile(DEST).await;
+    assert_eq!(report.stopped, None);
+    assert!(report.incomplete_addresses);
+    assert_eq!(lab.forwarded("POST"), 1);
+    let row = lab.row(STAFF_ID).await.unwrap();
+    assert!(row.link().is_some());
+    assert!(row.managed_aliases.is_empty());
+    assert_eq!(
+        lab.health().await.failure.unwrap().reason,
+        FailureReason::IncompleteAddresses
+    );
+
+    let report = lab.writer.reconcile(DEST).await;
+    assert!(report.complete);
+    assert_eq!(report.assignments[&STAFF_ID], Status::Settled);
+    assert!(lab.health().await.failure.is_none());
+
+    set_staff_alias(server, "staff@consulting.example.org").await;
+    let report = lab.writer.reconcile(DEST).await;
+    assert_eq!(report.stopped, None);
+    assert!(report.incomplete_addresses);
+    assert_eq!(lab.forwarded("PATCH"), 1);
+    let row = lab.row(STAFF_ID).await.unwrap();
+    assert_eq!(row.attempts.last().unwrap().outcome, Outcome::Uncertain);
+    assert!(row.managed_aliases.is_empty());
+    assert_eq!(
+        lab.health().await.failure.unwrap().reason,
+        FailureReason::IncompleteAddresses
+    );
+    let report = lab.writer.reconcile(DEST).await;
+    assert!(report.complete);
+    assert_eq!(report.assignments[&STAFF_ID], issue(Issue::UnmanagedAlias));
+    assert_eq!(lab.row(STAFF_ID).await.unwrap(), row);
+    assert!(lab.health().await.failure.is_none());
+    assert_eq!(lab.forwarded("PATCH"), 1);
+
+    lab.leave_staff().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let suspended = lab.row(STAFF_ID).await;
+    assert_eq!(active(&suspended), Some(false));
+    assert!(suspended.unwrap().managed_aliases.is_empty());
+    assert_eq!(lab.forwarded("PATCH"), 2);
+}
+
+#[qs_test]
+async fn incomplete_create_reply_does_not_establish_alias_ownership(server: &QueryServer) {
+    let lab = Lab::start(
+        server,
+        Behaviour {
+            omit_change_emails: true,
+            ..Behaviour::default()
+        },
+    )
+    .await;
+    lab.only_staff().await;
+    let alias = "staff@consulting.example.org";
+    set_staff_alias(server, alias).await;
+
+    let report = lab.writer.reconcile(DEST).await;
+    assert_eq!(report.stopped, None);
+    assert!(report.incomplete_addresses);
+    assert_eq!(
+        lab.health().await.failure.unwrap().reason,
+        FailureReason::IncompleteAddresses
+    );
+    let row = lab.row(STAFF_ID).await;
+    assert!(row.as_ref().unwrap().managed_aliases.is_empty());
+    let id = provider_id(&row);
+    let observer =
+        client::ScimClient::new(lab.fixture.credential(), Some(&lab.ca.certificate_path()));
+    assert!(observer
+        .get(&id)
+        .await
+        .user
+        .unwrap()
+        .aliases
+        .contains(alias));
+
+    let report = lab.writer.reconcile(DEST).await;
+    assert!(report.complete);
+    assert_eq!(report.assignments[&STAFF_ID], issue(Issue::UnmanagedAlias));
+    let row = lab.row(STAFF_ID).await.unwrap();
+    assert!(row.managed_aliases.is_empty());
+    assert_eq!(row.link().unwrap().provider_id, id);
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (1, 0));
+}
+
+const REMOVED_ALIAS: &str = "staff@consulting.example.org";
+const UNMANAGED_ALIAS: &str = "local@example.org";
+
+async fn remove_alias_with_incomplete_reply(server: &QueryServer) -> (Lab, String) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.only_staff().await;
+    set_staff_alias(server, REMOVED_ALIAS).await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let row = lab.row(STAFF_ID).await;
+    assert_eq!(
+        row.as_ref().unwrap().managed_aliases[&STAFF_GROUP],
+        REMOVED_ALIAS
+    );
+    assert_eq!(lab.forwarded("PATCH"), 0);
+    let id = provider_id(&row);
+    lab.fixture.add_local_alias(&id, UNMANAGED_ALIAS);
+    lab.modify(STAFF_GROUP, m_purge(Attribute::Member)).await;
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.omit_change_emails = true);
+    (lab, id)
+}
+
+async fn assert_alias_removal_completed(lab: &Lab, id: &str) {
+    let row = lab.row(STAFF_ID).await.unwrap();
+    assert!(row.managed_aliases.is_empty());
+    assert_eq!(row.completed_revision, Some(row.revision));
+    assert!(matches!(
+        &row.attempts.last().unwrap().request,
+        Request::UpdateAliases { add, remove, .. }
+            if add.is_empty() && remove == &BTreeSet::from([REMOVED_ALIAS.into()])
+    ));
+    assert_eq!(lab.forwarded("PATCH"), 1);
+    let observer =
+        client::ScimClient::new(lab.fixture.credential(), Some(&lab.ca.certificate_path()));
+    let remote = observer.get(id).await.user.unwrap();
+    assert_eq!(remote.active, Some(true));
+    assert_eq!(remote.aliases, BTreeSet::from([UNMANAGED_ALIAS.into()]));
+}
+
+#[qs_test]
+async fn complete_read_settles_remove_only_alias_update_without_repeating_it(server: &QueryServer) {
+    let (lab, id) = remove_alias_with_incomplete_reply(server).await;
+    let report = lab.writer.reconcile(DEST).await;
+    assert_eq!(report.stopped, None);
+    assert_eq!(report.assignments[&STAFF_ID], Status::Settled);
+    assert!(report.incomplete_addresses);
+    assert_eq!(
+        lab.health().await.failure.unwrap().reason,
+        FailureReason::IncompleteAddresses
+    );
+
+    let report = lab.writer.reconcile(DEST).await;
+    assert!(report.complete);
+    assert_eq!(report.assignments[&STAFF_ID], Status::Settled);
+    assert_alias_removal_completed(&lab, &id).await;
+}
+
+#[qs_test]
+async fn operator_retry_settles_remove_only_alias_update_and_records_diagnostic(
+    server: &QueryServer,
+) {
+    let (lab, id) = remove_alias_with_incomplete_reply(server).await;
+    let actor = lab.operator().await;
+    let revision = lab.status(&actor).await.revision;
+    assert!(matches!(
+        lab.administer(
+            &actor,
+            Command::Retry {
+                revision,
+                person: SAM,
+                rule: STAFF,
+            },
+        )
+        .await,
+        Ok(Reply::Reconciled)
+    ));
+    let failure = lab.status(&actor).await.health.failure.unwrap();
+    assert_eq!(failure.reason, FailureReason::IncompleteAddresses);
+    assert_eq!(failure.quarantined_until, None);
+    assert_alias_removal_completed(&lab, &id).await;
+
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    assert!(lab.health().await.failure.is_none());
+    assert_eq!(lab.forwarded("PATCH"), 1);
+}
+
+#[qs_test]
+async fn operator_retry_reports_incomplete_addresses_without_changing_aggregate_health(
+    server: &QueryServer,
+) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.only_staff().await;
+    let orphan = assignment_id(DEST, Uuid::new_v4(), STAFF);
+    lab.fixture
+        .add_local_user("orphan@example.org", Some(&orphan.to_string()));
+    lab.pass().await;
+    let before = lab.health().await;
+    assert_eq!((before.held, before.unresolved), (1, 1));
+
+    set_staff_alias(server, "staff@consulting.example.org").await;
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.omit_change_emails = true);
+    let actor = lab.operator().await;
+    let revision = lab.status(&actor).await.revision;
+    let retry = || Command::Retry {
+        revision,
+        person: SAM,
+        rule: STAFF,
+    };
+    let readonly = actor.project_with_scope(AccessScope::ReadOnly);
+    assert!(matches!(
+        lab.administer(&readonly, retry()).await,
+        Err(OperationError::AccessDenied)
+    ));
+    assert!(lab.health().await.failure.is_none());
+    assert_eq!(lab.forwarded("PATCH"), 0);
+
+    assert!(matches!(
+        lab.administer(&actor, retry()).await,
+        Ok(Reply::WriterBlocked(WriterBlock::Held))
+    ));
+    assert_eq!(lab.forwarded("PATCH"), 1);
+    let status = lab.status(&actor).await;
+    let failure = status.health.failure.unwrap();
+    assert_eq!(failure.reason, FailureReason::IncompleteAddresses);
+    assert_eq!(failure.quarantined_until, None);
+    let after = lab.health().await;
+    assert_eq!(
+        (after.held, after.unresolved),
+        (before.held, before.unresolved)
+    );
+    assert_eq!(after.completed_at, before.completed_at);
+    assert_eq!(after.detail_revision, before.detail_revision);
+    assert_eq!(after.held_ids, before.held_ids);
+    assert_eq!(after.unlinked, before.unlinked);
+
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.outage = Outage::Everything);
+    assert_eq!(lab.stopped().await, Some(Stopped::Unavailable));
+    let outage = lab.health().await.failure.unwrap();
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.outage = Outage::None);
+    let staff = provider_id(&lab.row(STAFF_ID).await);
+    lab.fixture
+        .set_local_primary_email(&staff, "different@example.org");
+    assert!(matches!(
+        lab.administer(&actor, retry()).await,
+        Ok(Reply::WriterBlocked(WriterBlock::Held))
+    ));
+    assert_eq!(lab.health().await.failure, Some(outage));
+    assert_eq!(lab.forwarded("PATCH"), 1);
+}
+
+#[qs_test]
+async fn health_details_preserve_all_unlinked_accounts_and_exact_held_ids(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.only_staff().await;
+    let report = lab.writer.reconcile(DEST).await;
+    assert!(report.complete);
+    let health = lab.health().await;
+    let mut tx = server.read().await.unwrap();
+    let revision = Config::read(&mut tx, DEST).unwrap().revision;
+    drop(tx);
+    assert_eq!(health.detail_revision, Some(revision));
+    assert_eq!(health.held_ids, Some(BTreeSet::new()));
+    assert_eq!(health.unlinked, Some(Vec::new()));
+
+    let external_id = assignment_id(DEST, Uuid::new_v4(), STAFF);
+    let external = external_id.to_string();
+    let first = lab
+        .fixture
+        .add_local_user("first@example.org", Some(&external));
+    let second = lab
+        .fixture
+        .add_local_user("second@example.org", Some(&external));
+    assert!(lab.row(external_id).await.is_none());
+    let report = lab.writer.reconcile(DEST).await;
+    assert!(report.complete);
+    assert_eq!(
+        report.assignments.get(&external_id),
+        Some(&issue(Issue::UnverifiedOwnership))
+    );
+    let health = lab.health().await;
+    assert_eq!((health.held, health.unresolved), (1, 2));
+    assert_eq!(health.held_ids, Some(BTreeSet::from([external_id])));
+    let mut expected = [first.clone(), second].map(|provider_id| UnlinkedAccount {
+        provider_id,
+        external_id,
+        active: Some(true),
+    });
+    expected.sort_unstable_by(|a, b| a.provider_id.cmp(&b.provider_id));
+    assert_eq!(health.unlinked.as_deref(), Some(expected.as_slice()));
+
+    lab.fixture.hold(&first);
+    assert!(lab.writer.reconcile(DEST).await.complete);
+    let changed = lab.health().await;
+    assert_eq!(changed.unresolved, health.unresolved);
+    assert_eq!(
+        changed
+            .unlinked
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|user| user.provider_id == first)
+            .unwrap()
+            .active,
+        Some(false)
+    );
+
+    // A large list is omitted as a whole, while the writer still reports its actual count.
+    for n in 0..512 {
+        lab.fixture
+            .add_local_user(&format!("synthetic-{n}@example.org"), Some(&external));
+    }
+    assert!(lab.writer.reconcile(DEST).await.complete);
+    let health = lab.health().await;
+    assert_eq!(health.unresolved, 514);
+    assert_eq!(health.unlinked, None);
+    assert_eq!(health.held_ids, Some(BTreeSet::from([external_id])));
 }
 
 /// Sam is removed and purged before the provider accepts the suspension.
@@ -266,7 +650,7 @@ async fn replicated_progress_does_not_wake(server_a: &QueryServer, server_b: &Qu
     tx.commit().unwrap();
     let mut tx = write(server_a).await;
     let endpoint = "https://provider.example.org/scim".parse().unwrap();
-    Config::create(&mut tx, DEST, endpoint, AddressPolicy::Generic).unwrap();
+    Config::create(&mut tx, DEST, endpoint, AddressPolicy::default()).unwrap();
     tx.commit().unwrap();
 
     let wake = server_b.scim_outbound_wake();
@@ -315,6 +699,7 @@ async fn slow_destination_does_not_delay_another(server: &QueryServer) {
 
     let behaviour = Behaviour {
         domains: vec!["example.org".into()],
+        emails_are_aliases: true,
         ..Behaviour::default()
     };
     let slow = Fixture::start(&lab.ca, behaviour).await;
@@ -323,7 +708,7 @@ async fn slow_destination_does_not_delay_another(server: &QueryServer) {
     let mut tx = write(server).await;
     let credential = slow_proxy.credential();
     let endpoint = credential.endpoint().clone();
-    Config::create(&mut tx, OTHER_DEST, endpoint, AddressPolicy::Generic).unwrap();
+    Config::create(&mut tx, OTHER_DEST, endpoint, AddressPolicy::default()).unwrap();
     let staff = rule([Source::Person(SAM)], "@example.org");
     apply_destination_rule(&mut tx, OTHER_DEST, STAFF, staff);
     let config = Config::read(&mut tx, OTHER_DEST).unwrap();

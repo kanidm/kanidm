@@ -89,19 +89,11 @@ impl Target {
                 let saved = if let Source::Person(person) = source {
                     config.sources.contains(&source)
                         && !alias_sources(config).any(|alias| *alias == source)
-                        && self.can(CONFIGURE)
                         && records
                             .and_then(|rows| {
                                 rows.get(&assignment_id(self.config.id, person, *rule))
                             })
-                            .is_some_and(Assignment::confirmed_removal)
-                        && matches!(
-                            tx.internal_exists(&filter_all!(f_eq(
-                                Attribute::Uuid,
-                                PartialValue::Uuid(person)
-                            ))),
-                            Ok(false)
-                        )
+                            .is_some_and(|row| self.saved_removal(tx, row))
                 } else {
                     false
                 };
@@ -143,6 +135,7 @@ impl Target {
         };
         Ok(Reply::Status(Box::new(Status {
             destination: self.config.id,
+            name: self.config.name.clone(),
             revision: self.config.revision,
             enabled: self.config.enabled,
             paused: self.config.paused,
@@ -193,10 +186,9 @@ impl Target {
         }
         let person = tx.internal_search_uuid(person)?;
         let records = Config::assignments(tx, self.config.id)?;
-        let domains = self.domains();
         let dest = Destination {
             id: self.config.id,
-            policy: self.policy(&domains),
+            policy: self.config.policy.clone(),
             observations: records
                 .iter()
                 .map(|(id, row)| (*id, observation(row)))

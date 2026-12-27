@@ -16,6 +16,7 @@ const Administration = v.object({
   oauth2_client: TypeAccess,
   service_account: TypeAccess,
   custom_field: TypeAccess,
+  scim_outbound: v.optional(TypeAccess),
 });
 export type Administration = v.InferOutput<typeof Administration>;
 
