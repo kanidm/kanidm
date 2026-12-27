@@ -935,6 +935,8 @@ pub enum DbValueSetV2 {
 
     #[serde(rename = "OS")]
     OauthScope(Vec<String>),
+    #[serde(rename = "RI")]
+    ResourceIndicator(Vec<String>),
     #[serde(rename = "OM")]
     OauthScopeMap(Vec<DbValueOauthScopeMapV1>),
     #[serde(rename = "OC")]
@@ -1026,6 +1028,7 @@ impl DbValueSetV2 {
             DbValueSetV2::Url(set) => set.len(),
             DbValueSetV2::OauthClaimMap(set) => set.len(),
             DbValueSetV2::OauthScope(set) => set.len(),
+            DbValueSetV2::ResourceIndicator(set) => set.len(),
             DbValueSetV2::OauthScopeMap(set) => set.len(),
             DbValueSetV2::PrivateBinary(set) => set.len(),
             DbValueSetV2::PublicBinary(set) => set.len(),

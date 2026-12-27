@@ -875,6 +875,7 @@ pub(crate) mod sealed {
                         DomainSchemaManifest::normalise_edit(value).map(Value::new_utf8)
                     }
                     SyntaxType::Utf8String => Ok(Value::new_utf8(value.to_string())),
+                    SyntaxType::ResourceIndicator => Ok(Value::ResourceIndicator(value.to_string())),
                     SyntaxType::Utf8StringInsensitiveN => Ok(Value::new_iutf8n(value)),
                     SyntaxType::Utf8StringInsensitive => Ok(Value::new_iutf8(value)),
                     SyntaxType::Utf8StringInameN => Ok(Value::new_inamen(value)),
@@ -991,7 +992,9 @@ pub(crate) mod sealed {
             match schema.get_attributes().get(attr) {
                 Some(schema_a) => {
                     match schema_a.syntax {
-                        SyntaxType::Utf8String | SyntaxType::TotpSecret => {
+                        SyntaxType::Utf8String
+                        | SyntaxType::TotpSecret
+                        | SyntaxType::ResourceIndicator => {
                             Ok(PartialValue::new_utf8(value.to_string()))
                         }
                         SyntaxType::Utf8StringInsensitive
@@ -1254,7 +1257,7 @@ pub(crate) mod sealed {
             debug!(schema_syntax = ?schema_a.syntax, ?value);
 
             match schema_a.syntax {
-                SyntaxType::Utf8String => {
+                SyntaxType::Utf8String | SyntaxType::ResourceIndicator => {
                     let JsonValue::String(value) = value else {
                         return Err(OperationError::InvalidAttribute(attr.to_string()));
                     };

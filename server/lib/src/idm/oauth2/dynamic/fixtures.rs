@@ -405,7 +405,7 @@ impl Fixture {
                 SERVICE,
                 &ModifyList::new_purge_and_set(
                     Attribute::OAuth2RsResourceIndicators,
-                    Value::new_utf8s(resource),
+                    Value::ResourceIndicator(resource.to_string()),
                 ),
             )
             .unwrap();

@@ -239,7 +239,9 @@ impl SchemaAttribute {
             SyntaxType::Utf8StringInameN | SyntaxType::Utf8StringIname => {
                 matches!(v, PartialValue::Iname(_))
             }
-            SyntaxType::Utf8String => matches!(v, PartialValue::Utf8(_)),
+            SyntaxType::Utf8String | SyntaxType::ResourceIndicator => {
+                matches!(v, PartialValue::Utf8(_))
+            }
             SyntaxType::JsonFilter => matches!(v, PartialValue::JsonFilt(_)),
             SyntaxType::Credential => matches!(v, PartialValue::Cred(_)),
             SyntaxType::SecretUtf8String => matches!(v, PartialValue::SecretValue),
@@ -356,6 +358,7 @@ impl SchemaAttribute {
                 SyntaxType::UrlN => matches!(v, Value::UrlN(_)),
                 SyntaxType::Url => matches!(v, Value::Url(_)),
                 SyntaxType::OauthScope => matches!(v, Value::OauthScope(_)),
+                SyntaxType::ResourceIndicator => matches!(v, Value::ResourceIndicator(_)),
                 SyntaxType::OauthScopeMap => matches!(v, Value::OauthScopeMap(_, _)),
                 SyntaxType::OauthClaimMap => {
                     matches!(v, Value::OauthClaimValue(_, _, _))

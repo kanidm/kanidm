@@ -1309,7 +1309,7 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
                     origin_secure_required,
                     allowed_resources: ent
                         .get_ava_set(Attribute::OAuth2RsResourceIndicators)
-                        .and_then(|values| values.as_utf8_set())
+                        .and_then(|values| values.as_resource_indicator_set())
                         .cloned()
                         .unwrap_or_default(),
                     scope_maps,
@@ -9020,11 +9020,11 @@ mod tests {
         let modlist = ModifyList::new_list(vec![
             Modify::Present(
                 Attribute::OAuth2RsResourceIndicators,
-                Value::new_utf8s(RESOURCE),
+                Value::ResourceIndicator(RESOURCE.to_string()),
             ),
             Modify::Present(
                 Attribute::OAuth2RsResourceIndicators,
-                Value::new_utf8s(OTHER_ALLOWED_RESOURCE),
+                Value::ResourceIndicator(OTHER_ALLOWED_RESOURCE.to_string()),
             ),
         ]);
         idms_prox_write

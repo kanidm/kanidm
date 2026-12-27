@@ -1,7 +1,7 @@
 use crate::{
     prelude::*,
     schema::SchemaAttribute,
-    utils::{trigraph_iter, valid_resource_indicator},
+    utils::trigraph_iter,
     valueset::{DbValueSetV2, ScimResolveStatus, ValueSet, ValueSetResolveStatus, ValueSetScimPut},
 };
 use kanidm_proto::scim_v1::{client::ScimStrings, JsonValue};
@@ -161,13 +161,9 @@ impl ValueSetT for ValueSetUtf8 {
         SyntaxType::Utf8String
     }
 
-    fn validate(&self, schema_attr: &SchemaAttribute) -> bool {
+    fn validate(&self, _schema_attr: &SchemaAttribute) -> bool {
         self.set.iter().all(|s| {
-            !s.is_empty()
-                && Value::validate_str_escapes(s)
-                && Value::validate_singleline(s)
-                && (schema_attr.name != Attribute::OAuth2RsResourceIndicators
-                    || valid_resource_indicator(s))
+            !s.is_empty() && Value::validate_str_escapes(s) && Value::validate_singleline(s)
         })
     }
 

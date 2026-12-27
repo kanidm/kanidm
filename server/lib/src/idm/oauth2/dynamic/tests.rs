@@ -1199,7 +1199,7 @@ async fn browser_consent_has_the_resource(idms: &IdmServer, _delayed: &mut IdmSe
         SERVICE,
         Modify::Present(
             Attribute::OAuth2RsResourceIndicators,
-            Value::new_utf8s(RESOURCE),
+            Value::ResourceIndicator(RESOURCE.to_string()),
         ),
         ct,
     )

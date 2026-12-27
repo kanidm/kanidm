@@ -1096,7 +1096,7 @@ impl QueryServerWriteTransaction<'_> {
             uuid: uuid!("8310ad5e-e666-480f-89df-82809065a608"),
             description: "Explicit resource indicator URIs allowed for OAuth2 grants".into(),
             multivalue: true,
-            syntax: SyntaxType::Utf8String,
+            syntax: SyntaxType::ResourceIndicator,
             ..Default::default()
         });
         classes.extend(scim_outbound::classes());

@@ -9,6 +9,7 @@ use crate::{
     prelude::*,
     repl::cid::Cid,
     server::{identity::IdentityId, keys::KeyId},
+    utils::valid_resource_indicator,
     valueset::{image::ImageValueThings, uuid_to_proto_string},
 };
 use compact_jwt::{crypto::JwsRs256Signer, JwsEs256Signer};
@@ -300,6 +301,7 @@ pub enum SyntaxType {
 
     AsymmetricAlg = 52,
     Oauth2DcrState = 53,
+    ResourceIndicator = 54,
 }
 
 impl TryFrom<&str> for SyntaxType {
@@ -364,6 +366,7 @@ impl TryFrom<&str> for SyntaxType {
 
             "ASYMMETRIC_ALG" => Ok(SyntaxType::AsymmetricAlg),
             "OAUTH2_DCR_STATE" => Ok(SyntaxType::Oauth2DcrState),
+            "RESOURCE_INDICATOR" => Ok(SyntaxType::ResourceIndicator),
 
             _ => Err(()),
         }
@@ -429,6 +432,7 @@ impl fmt::Display for SyntaxType {
 
             SyntaxType::AsymmetricAlg => "ASYMMETRIC_ALG",
             SyntaxType::Oauth2DcrState => "OAUTH2_DCR_STATE",
+            SyntaxType::ResourceIndicator => "RESOURCE_INDICATOR",
         })
     }
 }
@@ -436,7 +440,9 @@ impl fmt::Display for SyntaxType {
 impl SyntaxType {
     pub fn index_types(&self) -> &[IndexType] {
         match self {
-            SyntaxType::Utf8String => &[IndexType::Equality, IndexType::Presence],
+            SyntaxType::Utf8String | SyntaxType::ResourceIndicator => {
+                &[IndexType::Equality, IndexType::Presence]
+            }
             // Used by classes, needs to change ...
             // Probably need an attrname syntax too
             SyntaxType::Utf8StringInsensitiveN | SyntaxType::Utf8StringInsensitive => {
@@ -1604,6 +1610,7 @@ pub enum Value {
     Url(Url),
     UrlN(Url),
     OauthScope(String),
+    ResourceIndicator(String),
     OauthScopeMap(Uuid, BTreeSet<String>),
     PrivateBinary(Vec<u8>),
     PublicBinary(String, Vec<u8>),
@@ -1664,6 +1671,7 @@ impl PartialEq for Value {
             | (Value::EmailAddress(a, _), Value::EmailAddress(b, _))
             | (Value::PhoneNumber(a, _), Value::PhoneNumber(b, _))
             | (Value::OauthScope(a), Value::OauthScope(b))
+            | (Value::ResourceIndicator(a), Value::ResourceIndicator(b))
             | (Value::PublicBinary(a, _), Value::PublicBinary(b, _)) => a.eq(b),
             // Spn - need to check both name and domain.
             (Value::Spn(a, c), Value::Spn(b, d)) => a.eq(b) && c.eq(d),
@@ -2477,6 +2485,7 @@ impl Value {
             Value::DateTime(odt) => odt.offset() == time::UtcOffset::UTC,
             Value::EmailAddress(mail, _) => VALIDATE_EMAIL_RE.is_match(mail.as_str()),
             Value::OauthScope(s) => OAUTHSCOPE_RE.is_match(s),
+            Value::ResourceIndicator(s) => valid_resource_indicator(s),
             Value::OauthScopeMap(_, m) => m.iter().all(|s| OAUTHSCOPE_RE.is_match(s)),
 
             Value::OauthClaimMap(name, _) => OAUTH_CLAIMNAME_RE.is_match(name),

@@ -55,6 +55,7 @@ pub use self::{
     nsuniqueid::ValueSetNsUniqueId,
     oauth::{OauthClaimMapping, ValueSetOauthClaimMap, ValueSetOauthScope, ValueSetOauthScopeMap},
     oauth2_dcr::ValueSetOauth2DcrState,
+    resource_indicator::ValueSetResourceIndicator,
     revoked::RevokedIds,
     s256::ValueSetSha256,
     secret::ValueSetSecret,
@@ -95,6 +96,7 @@ mod message;
 mod nsuniqueid;
 mod oauth;
 mod oauth2_dcr;
+mod resource_indicator;
 mod revoked;
 mod s256;
 mod secret;
@@ -365,6 +367,11 @@ pub trait ValueSetT: std::fmt::Debug + DynClone {
     }
 
     fn as_oauthscope_set(&self) -> Option<&BTreeSet<String>> {
+        debug_assert!(false);
+        None
+    }
+
+    fn as_resource_indicator_set(&self) -> Option<&BTreeSet<String>> {
         debug_assert!(false);
         None
     }
@@ -918,6 +925,7 @@ pub fn from_result_value_iter(
         Value::DateTime(u) => ValueSetDateTime::new(u),
         Value::PrivateBinary(u) => ValueSetPrivateBinary::new(u),
         Value::OauthScope(u) => ValueSetOauthScope::new(u),
+        Value::ResourceIndicator(u) => ValueSetResourceIndicator::new(u),
         Value::Address(u) => ValueSetAddress::new(u),
         Value::Cred(t, c) => ValueSetCredential::new(t, c),
         Value::SshKey(t, k) => ValueSetSshKey::new(t, k),
@@ -992,6 +1000,7 @@ pub fn from_value_iter(mut iter: impl Iterator<Item = Value>) -> Result<ValueSet
         Value::DateTime(u) => ValueSetDateTime::new(u),
         Value::PrivateBinary(u) => ValueSetPrivateBinary::new(u),
         Value::OauthScope(u) => ValueSetOauthScope::new(u),
+        Value::ResourceIndicator(u) => ValueSetResourceIndicator::new(u),
         Value::Address(u) => ValueSetAddress::new(u),
         Value::Cred(t, c) => ValueSetCredential::new(t, c),
         Value::SshKey(t, k) => ValueSetSshKey::new(t, k),
@@ -1078,6 +1087,7 @@ pub fn from_db_valueset_v2(dbvs: DbValueSetV2) -> Result<ValueSet, OperationErro
         DbValueSetV2::DateTime(set) => ValueSetDateTime::from_dbvs2(set),
         DbValueSetV2::PrivateBinary(set) => ValueSetPrivateBinary::from_dbvs2(set),
         DbValueSetV2::OauthScope(set) => ValueSetOauthScope::from_dbvs2(set),
+        DbValueSetV2::ResourceIndicator(set) => ValueSetResourceIndicator::from_dbvs2(set),
         DbValueSetV2::Address(set) => ValueSetAddress::from_dbvs2(set),
         DbValueSetV2::Credential(set) => ValueSetCredential::from_dbvs2(set),
         DbValueSetV2::SshKey(set) => ValueSetSshKey::from_dbvs2(set),
