@@ -27,8 +27,8 @@ use kanidmd_lib::{
         },
         event::{GeneratePasswordEvent, RegenerateRadiusSecretEvent, UnixPasswordChangeEvent},
         oauth2::{
-            dynamic::TokenEndpointError, AccessTokenRequest, AccessTokenResponse,
-            AuthorisePermitSuccess, Oauth2Error, TokenRevokeRequest,
+            dynamic::TokenEndpointError, AccessTokenRequest, AccessTokenResponse, Oauth2Error,
+            TokenRevokeRequest,
         },
         server::IdmServerTransaction,
         serviceaccount::{DestroyApiTokenEvent, GenerateApiTokenEvent},
@@ -1719,31 +1719,6 @@ impl QueryServerWriteV1 {
             .qs_write
             .modify(&mdf)
             .and_then(|_| idms_prox_write.commit().map(|_| ()))
-    }
-
-    #[instrument(
-        level = "info",
-        skip_all,
-        fields(uuid = ?eventid)
-    )]
-    pub async fn handle_oauth2_authorise_permit(
-        &self,
-        client_auth_info: ClientAuthInfo,
-        consent_req: String,
-        eventid: Uuid,
-    ) -> Result<AuthorisePermitSuccess, OperationError> {
-        let ct = duration_from_epoch_now();
-        let mut idms_prox_write = self.idms.proxy_write(ct).await?;
-
-        let ident = idms_prox_write
-            .validate_client_auth_info_to_ident(client_auth_info, ct)
-            .inspect_err(|err| {
-                error!(?err, "Invalid identity");
-            })?;
-
-        idms_prox_write
-            .check_oauth2_authorise_permit(&ident, &consent_req, ct)
-            .and_then(|r| idms_prox_write.commit().map(|()| r))
     }
 
     #[instrument(

@@ -8,7 +8,6 @@ import {
   PASSWORD,
   denied,
   expect,
-  expectOtherUi,
   expectSignedIn,
   json,
   returnToPage,
@@ -669,14 +668,6 @@ test.describe("external provider that failed", () => {
     await expect(page.getByRole("link", { name: "Try again" })).toHaveCount(0);
     await page.getByRole("link", { name: "Go to applications" }).click();
     await expectSignedIn(page);
-  });
-
-  test("links that another UI answers until cutover", async ({ page, api }) => {
-    await page.goto(address);
-    await expectOtherUi(page, "Try again", "/ui/login");
-    api.session = json(ALICE);
-    await page.goto(address);
-    await expectOtherUi(page, "Go to applications", "/ui");
   });
 
   for (const opid of ["Call 555-0100", "<b>x</b>", `${OPERATION_ID}0`, "1", ""]) {

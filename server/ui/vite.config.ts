@@ -40,7 +40,7 @@ function kanidmdProxy(): CommonServerOptions {
   };
 }
 
-/** Serve the client from `/ui` as well as `/ui/`, as kanidmd will. Vite only does the latter. */
+/** Serve the client from `/ui` as well as `/ui/`, as kanidmd does. Vite only does the latter. */
 function serveWithoutTrailingSlash(): Plugin {
   const rewrite: Connect.NextHandleFunction = (request, _, next) => {
     request.url = request.url?.replace(/^\/ui(?=$|\?)/, "/ui/");

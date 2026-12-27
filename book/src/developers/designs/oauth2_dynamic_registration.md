@@ -2,13 +2,11 @@
 
 **Component scope.** In the downstream 1.14 release candidate, domain functional level 18 loads the compiled schema for
 dynamic client registration (DCR) and authenticated introspection. The migration makes the typed administration API
-available and creates no DCR policies, keys, grants or introspection credentials. Every existing and new OAuth2
-resource server starts with DCR off until an authorised administrator opts in for that resource server. The React client
-in `server/ui` exposes **Connected apps** when the installation reports that the DCR administration API is available.
-Until its [cutover](web_client_api.md#pages-served-before-cutover), `kanidmd` serves only the pages of that client that
-people need to authorise an application. **Connected apps** then runs only in development, so use the CLI or HTTP API.
-The server supports interactive access without refresh and optional DPoP background access with key-bound refresh,
-stateless registration, explicit browser consent, replicated grants, an authenticated relay and local restore containment.
+available and creates no DCR policies, keys, grants or introspection credentials. Every existing and new OAuth2 resource
+server starts with DCR off until an authorised administrator opts in for that resource server. The React client in
+`server/ui` exposes **Connected apps** when the installation reports that the DCR administration API is available. The
+server supports interactive access without refresh and optional DPoP background access with key-bound refresh, stateless
+registration, explicit browser consent, replicated grants, an authenticated relay and local restore containment.
 
 **Release work.** Independent-host and load-balancer recovery rehearsals, real native and mail client compatibility,
 and maximum-observed last-use telemetry remain open. The 1.13 fixture results
@@ -35,17 +33,16 @@ resource server. Administrators may assign individual users, groups or both.
 2. Start the upgraded peers with traffic still drained. Normal startup upgrades a supported 1.13 database to level 18
    and loads the compiled schema on a database already at level 18. A new domain also starts at level 18. No custom
    schema manifest, DCR fixture, manual domain raise or per-peer activation flag is needed. Check `kanidmd domain show`
-   on each peer, verify replication and the [relay configuration](../../repl/deployment.md#explicit-public-oauth-relay-peers-downstream-development)
-   if used, and check `GET /v1/self/_administration` in an authenticated session on each server for
-   `dynamic_registration_available: true`. Resolve any [local restore hold](#local-restore-recovery), including one
-   from a first full-refresh join, before admitting dynamic traffic. With no policy, check that neither discovery
-   document advertises `registration_endpoint` and a direct registration request with valid metadata receives `404`.
-   Check that migration has left introspection behaviour unchanged. Verify a manual client against each issuer in scope.
-   People can only authorise an application on a server with the `WriteReplica` or `ReadOnlyReplica` role, because
-   `WriteReplicaNoUI` serves no pages. If they sign in through an external provider, register both
-   `https://<origin>/oauth2/callback` and `https://<origin>/ui/login/oauth2_landing` with that provider. The pages for
-   dynamic clients [use the first address](web_client_api.md#address-registered-with-the-provider), and the current UI
-   uses the second.
+   on each peer, verify replication and the
+   [relay configuration](../../repl/deployment.md#explicit-public-oauth-relay-peers-downstream-development) if used, and
+   check `GET /v1/self/_administration` in an authenticated session on each server for
+   `dynamic_registration_available: true`. Resolve any [local restore hold](#local-restore-recovery), including one from
+   a first full-refresh join, before admitting dynamic traffic. With no policy, check that neither discovery document
+   advertises `registration_endpoint` and a direct registration request with valid metadata receives `404`. Check that
+   migration has left introspection behaviour unchanged. Verify a manual client against each issuer in scope. People can
+   only authorise an application on a server with the `WriteReplica` or `ReadOnlyReplica` role, because
+   `WriteReplicaNoUI` serves no pages. If they sign in through an external provider, register
+   `https://<origin>/oauth2/callback` [with that provider](web_client_api.md#address-registered-with-the-provider).
 3. Choose one responding replica for the policy change. Review the resource server's scope maps and callback URLs, the
    intended native application profile, and the minimum scope ceiling. Use **Connected apps**, the
    [CLI](#cli-administration), or the [typed HTTP API](#administration-api) to enable the reviewed resource server.
@@ -587,11 +584,9 @@ token introspection (separate mail/provisioning program) returns the selected ma
 #### Browser transaction compatibility
 
 In the [browser authorisation flow](web_client_api.md#slice-3-oauth2-sign-in-and-consent), a generic dynamic client uses
-the existing transaction cookie and endpoints. Discovery advertises `/ui/oauth2` until cutover. For a dynamic client ID,
-that address [begins this flow](web_client_api.md#pages-served-before-cutover) as `GET /oauth2/authorise` does. Manual
-clients keep the current pages there. Login, verification and denial show the administrator's service name.
-When consent is required, `POST /v1/authorise/{tx}/_next` returns a distinct step. A client that does not understand
-this step must stop.
+the existing transaction cookie and endpoints, and begins at `/oauth2/authorise` like any other client. Login,
+verification and denial show the administrator's service name. When consent is required, `POST /v1/authorise/{tx}/_next`
+returns a distinct step. A client that does not understand this step must stop.
 
 ```json
 {

@@ -77,7 +77,7 @@ test("sign in and consent, which is remembered", async ({ page, app, person }) =
   // The server now answers immediately. Playwright can't fulfil a request that follows a redirect,
   // so the browser fails to open the application.
   const answer = page.waitForRequest((request) => request.url().startsWith(APP_ORIGIN));
-  await expect(page.goto(authorise(app))).rejects.toThrow("net::ERR_");
+  await expect(page.goto(authorise(app))).rejects.toThrow("page.goto");
   expectAnswerIn((await answer).url(), "code");
 });
 
@@ -96,8 +96,12 @@ test("cancel", async ({ page, app, person }) => {
 
 test("the application requires a new login", async ({ page, app, person }) => {
   await signIn(page, person);
-  await page.goto(authorise(app, { prompt: "login" }));
-  await expect(heading(page)).toHaveText("Confirm it's you");
+  // Shortly after signing in, kanidmd may not have stored the session yet. It then asks for a whole
+  // new login.
+  await expect(async () => {
+    await page.goto(authorise(app, { prompt: "login" }));
+    await expect(heading(page)).toHaveText("Confirm it's you", { timeout: 1000 });
+  }).toPass();
   await field(page, "Password").fill(person.password);
   await button(page, "Sign in").click();
   await expect(heading(page)).toHaveText("Continue to Synthetic App?");

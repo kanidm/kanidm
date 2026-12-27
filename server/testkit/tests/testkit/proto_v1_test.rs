@@ -917,7 +917,7 @@ async fn test_server_rest_oauth2_basic_lifecycle(rsclient: &KanidmClient) {
     //test getting the image
     let response = rsclient
         .client()
-        .get(rsclient.make_url("/ui/images/oauth2/test_integration"))
+        .get(rsclient.make_url("/v1/oauth2/test_integration/_image"))
         .bearer_auth(rsclient.get_token().await.unwrap());
 
     let response = response
@@ -927,6 +927,7 @@ async fn test_server_rest_oauth2_basic_lifecycle(rsclient: &KanidmClient) {
         .unwrap();
 
     assert!(response.status().is_success());
+    assert_eq!(response.headers()["content-type"], "image/png");
 
     // check we can upload a *replacement* image
 

@@ -1,5 +1,6 @@
 import * as v from "valibot";
 import { ApiError, requestWithOperationId } from "./request";
+import { parseUrl } from "./url";
 
 /**
  * Everything that depends on the contract of `/v1/authorise`. See "Slice 3: OAuth2 sign-in and
@@ -32,7 +33,7 @@ export interface AppLocation {
 
 export const AppLocation = v.pipe(
   v.string(),
-  v.transform((value) => URL.parse(value)),
+  v.transform((value) => parseUrl(value)),
   v.instance(URL),
   v.check(({ protocol }) => !isRefusedScheme(protocol)),
   v.transform(({ href, protocol }): AppLocation => {

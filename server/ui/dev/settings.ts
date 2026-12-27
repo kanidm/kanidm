@@ -7,8 +7,9 @@ export const SERVER_ORIGIN = `https://localhost:${SERVER_PORT}`;
 export const SERVER_ROLE = process.env["SERVER_ROLE"] ?? "WriteReplica";
 
 /**
- * The address of the client. The development kanidmd is configured to use this as its origin. With
- * `UI_SERVED=1` there is no server for the client, and the origin is the address of kanidmd itself.
+ * The address of the client. The development kanidmd is configured to use this as its origin. Vite
+ * serves the client there while you work on it. With `UI_SERVED=1`, which the browser tests use, it
+ * is the address of kanidmd itself.
  */
 export const CLIENT_PORT = 5173;
 export const CLIENT_ORIGIN =

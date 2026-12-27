@@ -1,15 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{errors::WebError, generic::image_response, middleware::KOpId, ServerState};
-use crate::config::ServerRole;
-use crate::https::extractors::{AuthorisationHeaders, VerifiedClientInformation};
+use super::{errors::WebError, middleware::KOpId, ServerState};
+use crate::https::extractors::AuthorisationHeaders;
 use axum::{
     body::Body,
-    extract::{Path, Query, RawQuery, State},
+    extract::{Path, Query, State},
     http::{
         header::{
             ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_ORIGIN,
-            ACCESS_CONTROL_EXPOSE_HEADERS, CONTENT_TYPE, LOCATION, WWW_AUTHENTICATE,
+            ACCESS_CONTROL_EXPOSE_HEADERS, CONTENT_TYPE, WWW_AUTHENTICATE,
         },
         HeaderMap, HeaderValue, StatusCode,
     },
@@ -19,19 +18,12 @@ use axum::{
     Extension, Form, Json, Router,
 };
 use axum_macros::debug_handler;
-use kanidm_proto::{
-    constants::{
-        uri::{OAUTH2_AUTHORISE, OAUTH2_AUTHORISE_PERMIT, OAUTH2_AUTHORISE_REJECT},
-        APPLICATION_JSON,
-    },
-    oauth2::{AuthorisationResponse, DpopJktCapture},
-};
+use kanidm_proto::{constants::APPLICATION_JSON, oauth2::DpopJktCapture};
 use kanidmd_lib::{
     idm::oauth2::{
-        dynamic::{admin::Introspection, is_dynamic, TokenEndpointError},
-        name_with_resource, AccessTokenIntrospectRequest, AccessTokenRequest, AuthorisationRequest,
-        AuthorisationRequestContext, AuthoriseResponse, ErrorResponse, Oauth2Error,
-        TokenRevokeRequest,
+        dynamic::{admin::Introspection, TokenEndpointError},
+        AccessTokenIntrospectRequest, AccessTokenRequest, AuthorisationRequest, ErrorResponse,
+        Oauth2Error, TokenRevokeRequest,
     },
     prelude::{f_eq, *},
     value::PartialValue,
@@ -109,92 +101,6 @@ fn authorisation_query_fields(raw: Option<&str>) -> (Vec<serde_json::Value>, Dpo
     (resources, capture.finish())
 }
 
-/// A JSON sidecar, leaving the ordinary request deserializer in control of all
-/// other parameters, including its duplicate-field and type errors.
-pub(crate) struct CapturedAuthorisationRequest {
-    request: AuthorisationRequest,
-    capture: DpopJktCapture,
-}
-
-impl<'de> Deserialize<'de> for CapturedAuthorisationRequest {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = CapturedAuthorisationRequest;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("an authorisation request")
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                map: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut capture = JktCapture::default();
-                let mut resource_count = 0;
-                let mut request = AuthorisationRequest::deserialize(
-                    serde::de::value::MapAccessDeserializer::new(CaptureMap {
-                        map,
-                        capture: &mut capture,
-                        is_jkt: false,
-                        resource_count: &mut resource_count,
-                    }),
-                )?;
-                if resource_count > 1 {
-                    // Keep duplicate selectors invalid even if a map retains only the last value.
-                    request
-                        .unknown_keys
-                        .insert("resource".into(), serde_json::Value::Null);
-                }
-                Ok(CapturedAuthorisationRequest {
-                    request,
-                    capture: capture.finish(),
-                })
-            }
-        }
-        deserializer.deserialize_map(Visitor)
-    }
-}
-
-struct CaptureMap<'a, A> {
-    map: A,
-    capture: &'a mut JktCapture,
-    is_jkt: bool,
-    resource_count: &'a mut usize,
-}
-
-impl<'de, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de> for CaptureMap<'_, A> {
-    type Error = A::Error;
-
-    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
-        &mut self,
-        seed: K,
-    ) -> Result<Option<K::Value>, Self::Error> {
-        let Some(key) = self.map.next_key::<String>()? else {
-            return Ok(None);
-        };
-        self.is_jkt = key == "dpop_jkt";
-        if key == "resource" {
-            *self.resource_count += 1;
-        }
-        seed.deserialize(serde::de::value::StringDeserializer::<A::Error>::new(key))
-            .map(Some)
-    }
-
-    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
-        &mut self,
-        seed: V,
-    ) -> Result<V::Value, Self::Error> {
-        if self.is_jkt {
-            let value = self.map.next_value::<serde_json::Value>()?;
-            self.capture.member(value.as_str());
-            seed.deserialize(value).map_err(serde::de::Error::custom)
-        } else {
-            self.map.next_value_seed(seed)
-        }
-    }
-}
-
 /// Get a filter matching a given OAuth2 Resource Server, by its name or UUID. No name has the form of
 /// a UUID.
 pub(crate) fn oauth2_id(id: &str) -> Filter<FilterInvalid> {
@@ -206,41 +112,6 @@ pub(crate) fn oauth2_id(id: &str) -> Filter<FilterInvalid> {
         f_eq(Attribute::Class, EntryClass::OAuth2ResourceServer.into()),
         id
     ]))
-}
-
-#[utoipa::path(
-    get,
-    path = "/ui/images/oauth2/{rs_name}",
-    operation_id = "oauth2_image_get",
-    responses(
-        (status = 200, description = "Ok", body=&[u8]),
-        (status = 401, description = "Authorization required"),
-        (status = 403, description = "Not Authorized"),
-    ),
-    security(("token_jwt" = [])),
-    tag = "ui",
-)]
-/// This returns the image for the OAuth2 Resource Server if the user has permissions
-///
-pub(crate) async fn oauth2_image_get(
-    State(state): State<ServerState>,
-    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
-    Path(rs_name): Path<String>,
-) -> Response {
-    let rs_filter = oauth2_id(&rs_name);
-    let res = state
-        .qe_r_ref
-        .handle_oauth2_rs_image_get_image(client_auth_info, rs_filter)
-        .await;
-
-    match res {
-        Ok(Some(image)) => image_response(image),
-        Ok(None) => {
-            warn!(?rs_name, "No image set for OAuth2 client");
-            (StatusCode::NOT_FOUND, "").into_response()
-        }
-        Err(err) => WebError::from(err).into_response(),
-    }
 }
 
 // == OAUTH2 PROTOCOL FLOW HANDLERS ==
@@ -289,10 +160,10 @@ pub(crate) async fn oauth2_image_get(
 //
 //  In this diagram, kanidm is the authorisation server. Each step is handled by:
 //
-//  * Client Identifier  A)  oauth2_authorise_get
-//  * User authenticates B)  normal kanidm auth flow
-//  * Authorization Code C)  oauth2_authorise_permit_get
-//                           oauth2_authorise_reject_get
+//  * Client Identifier  A)  api_authorise::authorise_begin_get
+//  * User authenticates B)  api_authorise::authorise_next_post, and the normal kanidm auth flow
+//  * Authorization Code C)  api_authorise::authorise_permit_post
+//                           api_authorise::authorise_reject_post
 //  * Authorization Code / Access Token
 //                     D/E)  oauth2_token_post
 //
@@ -303,405 +174,6 @@ pub(crate) async fn oauth2_image_get(
 //  cases. As a result, we must have our state in localised tokens so that any
 //  valid Kanidm instance in the topology can handle these request.
 //
-
-// Need to skip all to prevent leaking credentials to logs. This applies to every handler here.
-#[instrument(level = "debug", skip_all, fields(uuid = ?kopid.eventid, client_id = ?auth_req.request.client_id))]
-pub async fn oauth2_authorise_post(
-    State(state): State<ServerState>,
-    Extension(kopid): Extension<KOpId>,
-    AuthorisationHeaders(client_auth_info): AuthorisationHeaders,
-    Json(auth_req): Json<CapturedAuthorisationRequest>,
-) -> impl IntoResponse {
-    let mut res = oauth2_authorise(
-        state,
-        auth_req.request,
-        auth_req.capture,
-        kopid,
-        client_auth_info,
-    )
-    .await
-    .into_response();
-    if res.status() == StatusCode::FOUND {
-        // in post, we need the redirect not to be issued, so we mask 302 to 200
-        *res.status_mut() = StatusCode::OK;
-    }
-    res
-}
-
-#[instrument(level = "debug", skip_all, fields(uuid = ?kopid.eventid, client_id = ?auth_req.client_id))]
-pub async fn oauth2_authorise_get(
-    State(state): State<ServerState>,
-    Extension(kopid): Extension<KOpId>,
-    AuthorisationHeaders(client_auth_info): AuthorisationHeaders,
-    Query(auth_req): Query<AuthorisationRequest>,
-    RawQuery(raw): RawQuery,
-) -> impl IntoResponse {
-    // Start the oauth2 authorisation flow to present to the user.
-    let (auth_req, capture) = capture_authorisation_query(auth_req, raw.as_deref());
-    oauth2_authorise(state, auth_req, capture, kopid, client_auth_info).await
-}
-
-async fn oauth2_authorise(
-    state: ServerState,
-    auth_req: AuthorisationRequest,
-    capture: DpopJktCapture,
-    kopid: KOpId,
-    client_auth_info: ClientAuthInfo,
-) -> impl IntoResponse {
-    let auth_req_ctx = AuthorisationRequestContext::default();
-
-    let res: Result<AuthoriseResponse, Oauth2Error> = if is_dynamic(&auth_req.client_id) {
-        state
-            .qe_r_ref
-            .handle_oauth2_dynamic_authorise(
-                client_auth_info,
-                auth_req,
-                Some(capture),
-                kopid.eventid,
-            )
-            .await
-    } else {
-        state
-            .qe_r_ref
-            .handle_oauth2_authorise(client_auth_info, auth_req, auth_req_ctx, kopid.eventid)
-            .await
-    };
-
-    match res {
-        Ok(AuthoriseResponse::DynamicConsentRequested {
-            service_name,
-            unverified_label,
-            registration,
-            account,
-            scopes,
-            pii_scopes,
-            background_access,
-            resource,
-            consent_token,
-        }) => Json(AuthorisationResponse::DynamicConsentRequested {
-            service_name: name_with_resource(service_name, resource.as_deref()),
-            unverified_label,
-            registration,
-            account,
-            scopes,
-            pii_scopes,
-            background_access,
-            consent_token,
-        })
-        .into_response(),
-        Ok(AuthoriseResponse::ConsentRequested {
-            client_name,
-            scopes,
-            pii_scopes,
-            resource,
-            consent_token,
-        }) => {
-            // Render a redirect to the consent page for the user to interact with
-            // to authorise this session-id
-            // This is json so later we can expand it with better detail.
-            #[allow(clippy::unwrap_used)]
-            let body = serde_json::to_string(&AuthorisationResponse::ConsentRequested {
-                client_name: name_with_resource(client_name, resource.as_deref()),
-                scopes,
-                pii_scopes,
-                consent_token,
-            })
-            .unwrap();
-            #[allow(clippy::unwrap_used)]
-            Response::builder()
-                .status(StatusCode::OK)
-                .body(body.into())
-                .unwrap()
-        }
-        Ok(AuthoriseResponse::Permitted(success)) => {
-            // https://datatracker.ietf.org/doc/html/draft-ietf-oauth-security-topics#section-4.11
-            // We could consider changing this to 303?
-            #[allow(clippy::unwrap_used)]
-            let body =
-                Body::from(serde_json::to_string(&AuthorisationResponse::Permitted).unwrap());
-            let redirect_uri = success.build_redirect_uri();
-
-            #[allow(clippy::unwrap_used)]
-            Response::builder()
-                .status(StatusCode::FOUND)
-                .header(
-                    LOCATION,
-                    HeaderValue::from_str(redirect_uri.as_str()).unwrap(),
-                )
-                // I think the client server needs this
-                .header(
-                    ACCESS_CONTROL_ALLOW_ORIGIN,
-                    HeaderValue::from_str(&redirect_uri.origin().ascii_serialization()).unwrap(),
-                )
-                .body(body)
-                .unwrap()
-        }
-
-        Ok(AuthoriseResponse::Reject(rejection)) => {
-            #[allow(clippy::unwrap_used)]
-            let body = Body::default();
-            let redirect_uri = rejection.build_redirect_uri();
-
-            #[allow(clippy::unwrap_used)]
-            Response::builder()
-                .status(StatusCode::FOUND)
-                .header(
-                    LOCATION,
-                    HeaderValue::from_str(redirect_uri.as_str()).unwrap(),
-                )
-                // I think the client server needs this
-                .header(
-                    ACCESS_CONTROL_ALLOW_ORIGIN,
-                    HeaderValue::from_str(&redirect_uri.origin().ascii_serialization()).unwrap(),
-                )
-                .body(body)
-                .unwrap()
-        }
-
-        Ok(AuthoriseResponse::ReauthenticationRequired { .. })
-        | Ok(AuthoriseResponse::AuthenticationRequired { .. })
-        | Err(Oauth2Error::AuthenticationRequired) =>
-        {
-            #[allow(clippy::unwrap_used)]
-            Response::builder()
-                .status(StatusCode::UNAUTHORIZED)
-                .header(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"))
-                .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .body(Body::empty())
-                .unwrap()
-        }
-        Err(Oauth2Error::InvalidTarget) => {
-            WebError::OAuth2(Oauth2Error::InvalidTarget).into_response()
-        }
-        Err(Oauth2Error::TemporarilyUnavailable) => {
-            WebError::OAuth2(Oauth2Error::TemporarilyUnavailable).into_response()
-        }
-        Err(Oauth2Error::AccessDenied) => {
-            // If scopes are not available for this account.
-            #[allow(clippy::expect_used)]
-            Response::builder()
-                .status(StatusCode::FORBIDDEN)
-                .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .body(Body::empty())
-                .expect("Failed to generate a forbidden response")
-        }
-        /*
-        RFC - If the request fails due to a missing, invalid, or mismatching
-              redirection URI, or if the client identifier is missing or invalid,
-              the authorization server SHOULD inform the resource owner of the
-              error and MUST NOT automatically redirect the user-agent to the
-              invalid redirection URI.
-        */
-        // To further this, it appears that a malicious client configuration can set a phishing
-        // site as the redirect URL, and then use that to trigger certain types of attacks. Instead
-        // we do NOT redirect in an error condition, and just render the error ourselves.
-        Err(e) => {
-            admin_error!(
-                "Unable to authorise - Error ID: {:?} error: {}",
-                kopid.eventid,
-                &e.to_string()
-            );
-            #[allow(clippy::expect_used)]
-            Response::builder()
-                .status(StatusCode::BAD_REQUEST)
-                .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .body(Body::empty())
-                .expect("Failed to generate a bad request response")
-        }
-    }
-}
-
-pub async fn oauth2_authorise_permit_post(
-    State(state): State<ServerState>,
-    Extension(kopid): Extension<KOpId>,
-    AuthorisationHeaders(client_auth_info): AuthorisationHeaders,
-    Json(consent_req): Json<String>,
-) -> impl IntoResponse {
-    let mut res = oauth2_authorise_permit(state, consent_req, kopid, client_auth_info)
-        .await
-        .into_response();
-    if res.status() == StatusCode::FOUND {
-        // in post, we need the redirect not to be issued, so we mask 302 to 200
-        *res.status_mut() = StatusCode::OK;
-    }
-    res
-}
-
-#[derive(Serialize, Deserialize, Debug)]
-pub struct ConsentRequestData {
-    token: String,
-}
-
-pub async fn oauth2_authorise_permit_get(
-    State(state): State<ServerState>,
-    Query(token): Query<ConsentRequestData>,
-    Extension(kopid): Extension<KOpId>,
-    AuthorisationHeaders(client_auth_info): AuthorisationHeaders,
-) -> impl IntoResponse {
-    // When this is called, this indicates consent to proceed from the user.
-    if is_dynamic(&token.token) {
-        // Following a link isn't consent.
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
-    }
-    oauth2_authorise_permit(state, token.token, kopid, client_auth_info)
-        .await
-        .into_response()
-}
-
-async fn oauth2_authorise_permit(
-    state: ServerState,
-    consent_req: String,
-    kopid: KOpId,
-    client_auth_info: ClientAuthInfo,
-) -> impl IntoResponse {
-    let res = if is_dynamic(&consent_req) {
-        state
-            .qe_w_ref
-            .handle_oauth2_dynamic_permit(client_auth_info, consent_req, kopid.eventid)
-            .await
-    } else {
-        state
-            .qe_w_ref
-            .handle_oauth2_authorise_permit(client_auth_info, consent_req, kopid.eventid)
-            .await
-    };
-
-    match res {
-        Ok(success) => {
-            // https://datatracker.ietf.org/doc/html/draft-ietf-oauth-security-topics#section-4.11
-            // We could consider changing this to 303?
-            let redirect_uri = success.build_redirect_uri();
-
-            #[allow(clippy::expect_used)]
-            Response::builder()
-                .status(StatusCode::FOUND)
-                .header(LOCATION, redirect_uri.as_str())
-                .header(
-                    ACCESS_CONTROL_ALLOW_ORIGIN,
-                    redirect_uri.origin().ascii_serialization(),
-                )
-                .body(Body::empty())
-                .expect("Failed to generate response")
-        }
-        Err(err) => {
-            match err {
-                OperationError::NotAuthenticated | OperationError::TemporarilyUnavailable => {
-                    WebError::from(err).response_with_access_control_origin_header()
-                }
-                _ => {
-                    // If an error happens in our consent flow, I think
-                    // that we should NOT redirect to the calling application
-                    // and we need to handle that locally somehow.
-                    // This needs to be better!
-                    //
-                    // Turns out this instinct was correct:
-                    //  https://www.proofpoint.com/us/blog/cloud-security/microsoft-and-github-oauth-implementation-vulnerabilities-lead-redirection
-                    // Possible to use this with a malicious client configuration to phish / spam.
-                    #[allow(clippy::expect_used)]
-                    Response::builder()
-                        .status(StatusCode::INTERNAL_SERVER_ERROR)
-                        .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                        .body(Body::empty())
-                        .expect("Failed to generate error response")
-                }
-            }
-        }
-    }
-}
-
-fn rejection_response(redirect_uri: &url::Url, has_issuer: bool) -> Response<Body> {
-    // Issuers advertising RFC 9207 must send the user agent back with the error.
-    // Manual-only clients retain the legacy 200 response with a Location header.
-    let status = if has_issuer {
-        StatusCode::FOUND
-    } else {
-        StatusCode::OK
-    };
-    #[allow(clippy::expect_used)]
-    Response::builder()
-        .status(status)
-        .header(LOCATION, redirect_uri.as_str())
-        .header(
-            ACCESS_CONTROL_ALLOW_ORIGIN,
-            redirect_uri.origin().ascii_serialization(),
-        )
-        .body(Body::empty())
-        .expect("Failed to generate rejection response")
-}
-
-// When this is called, this indicates the user has REJECTED the intent to proceed.
-pub async fn oauth2_authorise_reject_post(
-    State(state): State<ServerState>,
-    Extension(kopid): Extension<KOpId>,
-    AuthorisationHeaders(client_auth_info): AuthorisationHeaders,
-    Form(consent_req): Form<ConsentRequestData>,
-) -> Response<Body> {
-    let mut response =
-        oauth2_authorise_reject(state, consent_req.token, kopid, client_auth_info).await;
-    // API POST callers read Location and let the user agent navigate.
-    if response.status() == StatusCode::FOUND {
-        *response.status_mut() = StatusCode::OK;
-    }
-    response
-}
-
-pub async fn oauth2_authorise_reject_get(
-    State(state): State<ServerState>,
-    Extension(kopid): Extension<KOpId>,
-    AuthorisationHeaders(client_auth_info): AuthorisationHeaders,
-    Query(consent_req): Query<ConsentRequestData>,
-) -> Response<Body> {
-    oauth2_authorise_reject(state, consent_req.token, kopid, client_auth_info).await
-}
-
-// // https://datatracker.ietf.org/doc/html/rfc6749#section-4.1.2.1
-// // If the user willingly rejects the authorisation, we must redirect
-// // with an error.
-async fn oauth2_authorise_reject(
-    state: ServerState,
-    consent_req: String,
-    kopid: KOpId,
-    client_auth_info: ClientAuthInfo,
-) -> Response<Body> {
-    // Need to go back to the redir_uri
-    // For this, we'll need to lookup where to go.
-
-    let res = if is_dynamic(&consent_req) {
-        state
-            .qe_r_ref
-            .handle_oauth2_dynamic_reject(client_auth_info, consent_req, kopid.eventid)
-            .await
-    } else {
-        state
-            .qe_r_ref
-            .handle_oauth2_authorise_reject(client_auth_info, consent_req, kopid.eventid)
-            .await
-    };
-
-    match res {
-        Ok(reject) => rejection_response(&reject.build_redirect_uri(), reject.has_issuer()),
-        Err(err) => {
-            match err {
-                OperationError::NotAuthenticated | OperationError::TemporarilyUnavailable => {
-                    WebError::from(err).response_with_access_control_origin_header()
-                }
-                _ => {
-                    // If an error happens in our reject flow, I think
-                    // that we should NOT redirect to the calling application
-                    // and we need to handle that locally somehow.
-                    // This needs to be better!
-                    #[allow(clippy::expect_used)]
-                    Response::builder()
-                        .status(StatusCode::INTERNAL_SERVER_ERROR)
-                        .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                        .body(Body::empty())
-                        .expect("Failed to generate an error response")
-                }
-            }
-        }
-    }
-}
-
 /// Keep repeated RFC 8707 indicators instead of letting the ordinary form
 /// decoder reject duplicates or discard an unknown grant parameter. Existing
 /// single-valued grant parameters retain the ordinary decoder's checks.
@@ -1300,15 +772,7 @@ pub(crate) async fn oauth2_authorise_device_post(
         .map_err(WebError::OAuth2)
 }
 
-pub fn route_setup(state: ServerState, role: ServerRole) -> Router<ServerState> {
-    let authorise_get = match role {
-        // This has no pages for a browser.
-        ServerRole::WriteReplicaNoUI => get(oauth2_authorise_get),
-        ServerRole::WriteReplica | ServerRole::ReadOnlyReplica => {
-            get(super::api_authorise::authorise_dispatch_get) // skip_route_check
-        }
-    };
-
+pub fn route_setup(state: ServerState) -> Router<ServerState> {
     // this has all the openid-related routes
     let openid_router = Router::new()
         // // ⚠️  ⚠️   WARNING  ⚠️  ⚠️
@@ -1355,23 +819,7 @@ pub fn route_setup(state: ServerState, role: ServerRole) -> Router<ServerState> 
         )
         .with_state(state.clone());
 
-    let mut router = Router::new()
-        .route("/oauth2", get(super::v1_oauth2::oauth2_get))
-        // ⚠️  ⚠️   WARNING  ⚠️  ⚠️
-        // IF YOU CHANGE THESE VALUES YOU MUST UPDATE OIDC DISCOVERY URLS
-        .route(OAUTH2_AUTHORISE, authorise_get.post(oauth2_authorise_post))
-        // ⚠️  ⚠️   WARNING  ⚠️  ⚠️
-        // IF YOU CHANGE THESE VALUES YOU MUST UPDATE OIDC DISCOVERY URLS
-        .route(
-            OAUTH2_AUTHORISE_PERMIT,
-            post(oauth2_authorise_permit_post).get(oauth2_authorise_permit_get),
-        )
-        // ⚠️  ⚠️   WARNING  ⚠️  ⚠️
-        // IF YOU CHANGE THESE VALUES YOU MUST UPDATE OIDC DISCOVERY URLS
-        .route(
-            OAUTH2_AUTHORISE_REJECT,
-            post(oauth2_authorise_reject_post).get(oauth2_authorise_reject_get),
-        );
+    let mut router = Router::new().route("/oauth2", get(super::v1_oauth2::oauth2_get));
     // ⚠️  ⚠️   WARNING  ⚠️  ⚠️
     // IF YOU CHANGE THESE VALUES YOU MUST UPDATE OIDC DISCOVERY URLS
     #[cfg(feature = "dev-oauth2-device-flow")]
@@ -1421,39 +869,6 @@ mod tests {
             authorisation_query_fields(Some(&format!("dpop_jkt={}", "x".repeat(4096)))).1,
             Invalid
         );
-
-        let base = r#""response_type":"code","client_id":"service","redirect_uri":"com.example.mail:/callback","scope":"read""#;
-        for (members, expected) in [
-            ("", Absent),
-            (r#", "dpop_jkt":"""#, Absent),
-            (r#", "dpop_jkt":"", "dpop_jkt":"x""#, Single("x".into())),
-            (r#", "dpop_jkt":null"#, Invalid),
-            (r#", "dpop_jkt":1"#, Invalid),
-            (r#", "dpop_jkt":{}"#, Invalid),
-            (r#", "dpop_jkt":"x", "dpop_jkt":"x""#, Duplicate),
-            (r#", "dpop_jkt":null, "dpop_jkt":"x""#, Duplicate),
-        ] {
-            let json = format!("{{{base}{members}}}");
-            let ordinary: AuthorisationRequest = serde_json::from_str(&json).unwrap();
-            let captured: CapturedAuthorisationRequest = serde_json::from_str(&json).unwrap();
-            assert_eq!(captured.capture, expected);
-            assert_eq!(
-                serde_json::to_value(ordinary).unwrap(),
-                serde_json::to_value(captured.request).unwrap()
-            );
-        }
-        // Other errors still come from the ordinary request deserializer, before
-        // the service decides whether this extension is meaningful.
-        for members in [r#", "client_id":"again""#, r#", "max_age":{}"#] {
-            let json = format!("{{{base}{members},\"dpop_jkt\":null}}");
-            let ordinary = serde_json::from_str::<AuthorisationRequest>(&json)
-                .err()
-                .unwrap();
-            let captured = serde_json::from_str::<CapturedAuthorisationRequest>(&json)
-                .err()
-                .unwrap();
-            assert_eq!(ordinary.to_string(), captured.to_string());
-        }
     }
 
     #[tokio::test]
@@ -1656,36 +1071,5 @@ mod tests {
         assert!(
             matches!(request.grant_type, kanidm_proto::oauth2::GrantTypeReq::TokenExchange { resource: Some(value), .. } if value == "unchanged")
         );
-    }
-
-    #[test]
-    fn rejection_redirects_only_for_issuer_responses() -> Result<(), url::ParseError> {
-        let issuer = "https%3A%2F%2Fidm.example.com%2Foauth2%2Fopenid%2Fservice";
-        for separator in ['?', '#'] {
-            let uri = url::Url::parse(&format!(
-                "https://service.example.com/cb{separator}error=access_denied&state=123&iss={issuer}"
-            ))?;
-            let response = rejection_response(&uri, true);
-            assert_eq!(response.status(), StatusCode::FOUND);
-            assert_eq!(
-                response
-                    .headers()
-                    .get(LOCATION)
-                    .and_then(|h| h.to_str().ok()),
-                Some(uri.as_str())
-            );
-        }
-        let manual =
-            url::Url::parse("https://service.example.com/cb?iss=custom&error=access_denied")?;
-        let response = rejection_response(&manual, false);
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            response
-                .headers()
-                .get(LOCATION)
-                .and_then(|h| h.to_str().ok()),
-            Some(manual.as_str())
-        );
-        Ok(())
     }
 }

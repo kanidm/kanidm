@@ -55,8 +55,6 @@ impl Modify for SecurityAddon {
         super::generic::status,
         super::generic::robots_txt,
 
-        super::oauth2::oauth2_image_get,
-
         super::v1::raw_create,
         super::v1::raw_delete,
         super::v1::raw_modify,

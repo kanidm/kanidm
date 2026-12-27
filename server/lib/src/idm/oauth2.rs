@@ -201,22 +201,11 @@ impl PkceS256Secret {
 #[derive(Debug, Default)]
 pub struct AuthorisationRequestContext {
     resumed: bool,
-    browser: bool,
 }
 
 impl AuthorisationRequestContext {
     pub fn resumed_session() -> Self {
-        Self {
-            resumed: true,
-            browser: false,
-        }
-    }
-
-    pub fn browser(resumed: bool) -> Self {
-        Self {
-            resumed,
-            browser: true,
-        }
+        Self { resumed: true }
     }
 }
 
@@ -437,14 +426,6 @@ pub enum AuthoriseResponse {
     Permitted(AuthorisePermitSuccess),
 
     Reject(AuthoriseReject),
-}
-
-/// The name to show where consent can't show the resource on its own, so that the user still sees it.
-pub fn name_with_resource(name: String, resource: Option<&str>) -> String {
-    match resource {
-        Some(uri) => format!("{name} ({uri})"),
-        None => name,
-    }
 }
 
 #[derive(Debug)]
@@ -1252,7 +1233,7 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
                     .unwrap_or(OAUTH_REFRESH_TOKEN_EXPIRY);
 
                 let mut authorization_endpoint = self.inner.origin.clone();
-                authorization_endpoint.set_path("/ui/oauth2");
+                authorization_endpoint.set_path(uri::OAUTH2_AUTHORISE);
 
                 let mut token_endpoint = self.inner.origin.clone();
                 token_endpoint.set_path(uri::OAUTH2_TOKEN_ENDPOINT);
@@ -2999,7 +2980,7 @@ impl IdmServerProxyReadTransaction<'_> {
 
         let resource = match o2rs.select_authorisation_resource(auth_req) {
             Ok(resource) => resource,
-            Err(error) if auth_req_ctx.browser || transaction.is_some() => {
+            Err(error) if transaction.is_some() => {
                 return Ok(AuthoriseResponse::Reject(AuthoriseReject {
                     issuer,
                     redirect_uri: auth_req.redirect_uri.clone(),
@@ -6337,7 +6318,7 @@ mod tests {
 
         assert!(
             discovery.authorization_endpoint
-                == Url::parse("https://idm.example.com/ui/oauth2").unwrap()
+                == Url::parse("https://idm.example.com/oauth2/authorise").unwrap()
         );
 
         assert!(
@@ -6493,7 +6474,7 @@ mod tests {
 
         assert!(
             discovery.authorization_endpoint
-                == Url::parse("https://idm.example.com/ui/oauth2").unwrap()
+                == Url::parse("https://idm.example.com/oauth2/authorise").unwrap()
         );
 
         assert!(

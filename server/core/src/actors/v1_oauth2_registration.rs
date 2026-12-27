@@ -1,7 +1,6 @@
 //! Dynamic client registration. The administration commits only after a success, and always
 //! validates the caller again in the same transaction.
 use super::{QueryServerReadV1, QueryServerWriteV1};
-use kanidm_proto::oauth2::DpopJktCapture;
 use kanidm_proto::oauth2_registration::{
     Command, Query, RegistrationRequest, RegistrationResponse, Reply,
 };
@@ -9,8 +8,7 @@ use kanidmd_lib::{
     idm::{
         oauth2::{
             dynamic::{admin::Introspection, RegistrationError},
-            AccessTokenIntrospectRequest, AuthorisationRequest, AuthorisationRequestContext,
-            AuthorisePermitSuccess, AuthoriseReject, AuthoriseResponse, Oauth2Error,
+            AccessTokenIntrospectRequest, Oauth2Error,
         },
         server::IdmServerTransaction,
     },
@@ -28,44 +26,6 @@ impl QueryServerReadV1 {
         let ct = duration_from_epoch_now();
         let mut tx = self.idms.proxy_read().await?;
         tx.oauth2_register(resource_server, request, ct)
-    }
-
-    #[instrument(level = "info", skip_all, fields(uuid = ?eventid))]
-    pub async fn handle_oauth2_dynamic_authorise(
-        &self,
-        auth: ClientAuthInfo,
-        request: AuthorisationRequest,
-        capture: Option<DpopJktCapture>,
-        eventid: Uuid,
-    ) -> Result<AuthoriseResponse, Oauth2Error> {
-        let ct = duration_from_epoch_now();
-        let mut tx = self
-            .idms
-            .proxy_read()
-            .await
-            .map_err(Oauth2Error::ServerError)?;
-        let ident = tx.validate_client_auth_info_to_ident(auth, ct).ok();
-        let context = AuthorisationRequestContext::default();
-        tx.check_oauth2_dynamic_authorisation_with_capture(
-            ident.as_ref(),
-            &request,
-            &context,
-            capture.as_ref(),
-            ct,
-        )
-    }
-
-    #[instrument(level = "info", skip_all, fields(uuid = ?eventid))]
-    pub async fn handle_oauth2_dynamic_reject(
-        &self,
-        auth: ClientAuthInfo,
-        consent_token: String,
-        eventid: Uuid,
-    ) -> Result<AuthoriseReject, OperationError> {
-        let ct = duration_from_epoch_now();
-        let mut tx = self.idms.proxy_read().await?;
-        let ident = tx.validate_client_auth_info_to_ident(auth, ct)?;
-        tx.check_oauth2_dynamic_reject(&ident, &consent_token, ct)
     }
 
     #[instrument(level = "info", skip_all, fields(uuid = ?eventid))]
@@ -101,21 +61,6 @@ impl QueryServerReadV1 {
 }
 
 impl QueryServerWriteV1 {
-    #[instrument(level = "info", skip_all, fields(uuid = ?eventid))]
-    pub async fn handle_oauth2_dynamic_permit(
-        &self,
-        auth: ClientAuthInfo,
-        consent_token: String,
-        eventid: Uuid,
-    ) -> Result<AuthorisePermitSuccess, OperationError> {
-        let ct = duration_from_epoch_now();
-        let mut tx = self.idms.proxy_write(ct).await?;
-        let ident = tx.validate_client_auth_info_to_ident(auth, ct)?;
-        let success = tx.check_oauth2_dynamic_permit(&ident, &consent_token, ct)?;
-        tx.commit()?;
-        Ok(success)
-    }
-
     #[instrument(level = "info", skip_all, fields(uuid = ?eventid))]
     pub async fn handle_oauth2_registration_mutate(
         &self,

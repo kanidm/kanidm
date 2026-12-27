@@ -1,5 +1,6 @@
 //! Dynamic client registration on a normally initialised server, before and after administrator opt-in.
 use super::{
+    authorise::Window,
     https_middleware::WEB_CLIENT,
     login::{location, navigate, query},
     oauth2_test::get_reqwest_client,
@@ -12,15 +13,9 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use compact_jwt::{jws::JwsBuilder, JwsEs256Signer, JwsSigner};
 use kanidm_client::{ClientError, KanidmClient, StatusCode};
 use kanidm_proto::{
-    constants::uri::{
-        OAUTH2_AUTHORISE, OAUTH2_AUTHORISE_PERMIT, OAUTH2_TOKEN_ENDPOINT,
-        OAUTH2_TOKEN_INTROSPECT_ENDPOINT,
-    },
-    internal::{COOKIE_AUTHORISE, COOKIE_OAUTH2_REQ},
-    oauth2::{
-        AccessTokenIntrospectResponse, AccessTokenResponse, AuthorisationResponse,
-        OidcDiscoveryResponse,
-    },
+    constants::uri::{OAUTH2_AUTHORISE, OAUTH2_TOKEN_ENDPOINT, OAUTH2_TOKEN_INTROSPECT_ENDPOINT},
+    internal::COOKIE_AUTHORISE,
+    oauth2::{AccessTokenIntrospectResponse, AccessTokenResponse, OidcDiscoveryResponse},
     oauth2_registration::{
         Command, DynamicProfile, GrantState, RegistrationRequest, RegistrationResponse, Reply,
     },
@@ -136,6 +131,7 @@ async fn registration_mail_resource_indicator() {
 async fn registration_authorise_and_refresh(configure_resources: bool) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = Configuration::new_for_test();
+    config.role = ServerRole::WriteReplica;
     config.origin = "https://localhost".parse().unwrap();
     config.tls_config = Some(TlsConfiguration {
         chain: dir.path().join("chain.pem"),
@@ -256,26 +252,29 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
     let registration: RegistrationResponse = response.json().await.unwrap();
     assert!(registration.dpop_bound_access_tokens);
 
-    let authorise = |token: &str, challenge: &str, resources: &[&str]| {
-        let mut query = vec![
+    let parameters = |challenge: &str, resources: &[&str]| {
+        let mut query = [
             ("response_type", "code"),
             ("client_id", registration.client_id.as_str()),
             ("redirect_uri", CALLBACK),
             ("scope", scope_parameter.as_str()),
             ("code_challenge", challenge),
             ("code_challenge_method", "S256"),
-        ];
-        query.extend(resources.iter().map(|&resource| ("resource", resource)));
-        client
-            .get(rsclient.make_url(OAUTH2_AUTHORISE))
-            .bearer_auth(token)
-            .query(&query)
-            .send()
+        ]
+        .map(|(name, value)| (name, value.to_string()))
+        .to_vec();
+        query.extend(
+            resources
+                .iter()
+                .map(|&resource| ("resource", resource.to_string())),
+        );
+        query
     };
+    let browser = Browser::new(rsclient);
     let challenge = URL_SAFE_NO_PAD.encode(PkceS256Secret::default().to_challenge());
-    let denied = authorise(&admin_token, &challenge, &[]).await.unwrap();
-    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-    assert!(!denied.headers().contains_key(LOCATION));
+    let mut window = Window::with_token(&browser, &admin_token);
+    let tx = window.begin_with(&parameters(&challenge, &[])).await;
+    assert_eq!(window.next(tx).await["step"], "denied");
 
     let person_token = person.get_token().await.unwrap();
     let denied_authorisation_resources = if configure_resources {
@@ -284,37 +283,23 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
         &[&[MAIL_RESOURCE][..]]
     };
     for resources in denied_authorisation_resources {
-        let response = authorise(&person_token, &challenge, resources)
-            .await
-            .unwrap();
-        assert_oauth_error(response, "invalid_target").await;
+        let response = Window::with_token(&browser, &person_token)
+            .open_with(&parameters(&challenge, resources))
+            .await;
+        assert!(set_cookies(&response).is_empty());
+        let callback = Url::parse(location(&response)).unwrap();
+        assert!(callback.as_str().starts_with(CALLBACK));
+        assert_eq!(query(&callback, "error"), "invalid_target");
+        assert!(!callback.query_pairs().any(|(name, _)| name == "code"));
     }
 
     let approve = async |challenge: &str, resources: &[&str]| {
-        let response = authorise(&person_token, challenge, resources)
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let AuthorisationResponse::DynamicConsentRequested {
-            consent_token,
-            background_access,
-            scopes,
-            ..
-        } = response.json().await.unwrap()
-        else {
-            panic!("Expected dynamic client consent");
-        };
-        assert!(background_access);
-        assert_eq!(scopes, expected_scopes);
-        let response = client
-            .post(rsclient.make_url(OAUTH2_AUTHORISE_PERMIT))
-            .bearer_auth(&person_token)
-            .json(&consent_token)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let callback = Url::parse(response.headers()[LOCATION].to_str().unwrap()).unwrap();
+        let (consent, callback) = Window::with_token(&browser, &person_token)
+            .give_consent(&parameters(challenge, resources))
+            .await;
+        assert_eq!(consent["step"], "dynamic_consent");
+        assert_eq!(consent["background_access"], true);
+        assert_eq!(consent["scopes"], json!(expected_scopes));
         assert!(callback
             .query_pairs()
             .any(|(key, value)| key == "iss" && value == discovery.issuer.as_str()));
@@ -774,28 +759,16 @@ async fn discovered_client_completes_in_a_browser(role: ServerRole) {
         open(page).await;
     }
 
-    // The manual client of the same resource server still has the current pages.
-    let response = browser
-        .bare(
-            Method::GET,
-            &request(SERVICE, "https://service.example.com/cb"),
-            None,
-        )
-        .header(CROSS_SITE.0, CROSS_SITE.1)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    // The manual client of the same resource server has the same pages.
+    let path = request(SERVICE, "https://service.example.com/cb");
+    let response = navigate(&browser, &path, &bearer).await;
+    let page = location(&response).to_string();
+    let tx = page.strip_prefix("/ui/authorise?tx=").unwrap();
     let cookies = set_cookies(&response);
-    find_cookie(&cookies, COOKIE_OAUTH2_REQ);
-    assert!(!cookies
-        .iter()
-        .any(|cookie| cookie.starts_with(COOKIE_AUTHORISE)));
-    assert!(response
-        .text()
-        .await
-        .unwrap()
-        .contains(r#"action="/ui/login/begin""#));
+    let cookie = cookie_pair(find_cookie(&cookies, COOKIE_AUTHORISE));
+    open(&page).await;
+    let step = post(tx, "_next", &format!("{cookie}; {bearer}"), Value::Null).await;
+    assert_eq!(step["step"], "consent");
 
     env.core_handle.shutdown().await;
 }
@@ -867,40 +840,13 @@ async fn unresolved_dynamic_clients_are_refused(rsclient: &KanidmClient) {
         .starts_with("/ui/authorise/failed?opid="));
     assert!(!response.headers().contains_key("set-cookie"));
 
-    // The same applies to the address in discovery documents, with or without a session. The old web
-    // interface can't show who is asking, so it never asks for consent.
-    let discovered = client.get(rsclient.make_url("/ui/oauth2")).query(&request);
-    for request in [
-        discovered.try_clone().unwrap(),
-        discovered.bearer_auth(&token),
-    ] {
-        let response = request.send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert!(response.headers()[LOCATION]
-            .to_str()
-            .unwrap()
-            .starts_with("/ui/authorise/failed?opid="));
-        assert!(!response.headers().contains_key("set-cookie"));
-        assert_no_cache!(&response);
-    }
-
-    let response = client
-        .get(rsclient.make_url(OAUTH2_AUTHORISE))
-        .bearer_auth(&token)
-        .query(&request)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    // Following a link can't give consent.
-    let response = client
-        .get(rsclient.make_url(OAUTH2_AUTHORISE_PERMIT))
-        .bearer_auth(&token)
-        .query(&[("token", DYNAMIC_ID)])
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    // The same applies with a session.
+    let browser = Browser::new(rsclient);
+    let response = Window::with_token(&browser, &token)
+        .open_with(&request)
+        .await;
+    assert!(location(&response).starts_with("/ui/authorise/failed?opid="));
+    assert!(set_cookies(&response).is_empty());
 
     let response = client
         .post(rsclient.make_url(OAUTH2_TOKEN_ENDPOINT))
@@ -918,72 +864,30 @@ async fn unresolved_dynamic_clients_are_refused(rsclient: &KanidmClient) {
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn capture_does_not_replace_unresolved_client_errors(rsclient: &KanidmClient) {
     setup(rsclient).await;
-    let client = get_reqwest_client();
     let token = rsclient.get_token().await.expect("No token");
-    let request = serde_json::json!({
-        "response_type":"code", "client_id":DYNAMIC_ID,
-        "redirect_uri":"com.example.mail:/callback", "scope":"read",
-        "code_challenge":"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
-        "code_challenge_method":"S256"
-    });
-    let mut address = rsclient.make_url(OAUTH2_AUTHORISE);
-    address.query_pairs_mut().extend_pairs(
-        request
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(key, value)| (key, value.as_str().unwrap())),
-    );
-    let query = address.query().unwrap();
-    let baseline = client
-        .get(format!("{}?{query}", rsclient.make_url(OAUTH2_AUTHORISE)))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(baseline.status(), StatusCode::BAD_REQUEST);
-    let baseline = baseline.text().await.unwrap();
-    for extension in ["&dpop_jkt=", "&dpop_jkt=bad", "&dpop_jkt=x&dpop_jkt=x"] {
-        let response = client
-            .get(format!(
-                "{}?{query}{extension}",
-                rsclient.make_url(OAUTH2_AUTHORISE)
-            ))
-            .bearer_auth(&token)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert!(response.text().await.unwrap() == baseline);
-    }
-    let baseline = client
-        .post(rsclient.make_url(OAUTH2_AUTHORISE))
-        .bearer_auth(&token)
-        .json(&request)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(baseline.status(), StatusCode::BAD_REQUEST);
-    let baseline = baseline.text().await.unwrap();
-    for members in [
-        r#", "dpop_jkt":null"#,
-        r#", "dpop_jkt":{}"#,
-        r#", "dpop_jkt":"x", "dpop_jkt":"x""#,
+    let request = [
+        ("response_type", "code"),
+        ("client_id", DYNAMIC_ID),
+        ("redirect_uri", "com.example.mail:/callback"),
+        ("scope", "read"),
+        (
+            "code_challenge",
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        ),
+        ("code_challenge_method", "S256"),
+    ];
+    let browser = Browser::new(rsclient);
+    for captures in [
+        &[][..],
+        &[("dpop_jkt", "")],
+        &[("dpop_jkt", "bad")],
+        &[("dpop_jkt", "x"), ("dpop_jkt", "x")],
     ] {
-        let mut body = request.to_string();
-        body.pop();
-        body.push_str(members);
-        body.push('}');
-        let response = client
-            .post(rsclient.make_url(OAUTH2_AUTHORISE))
-            .bearer_auth(&token)
-            .header(CONTENT_TYPE, "application/json")
-            .body(body)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert!(response.text().await.unwrap() == baseline);
+        let response = Window::with_token(&browser, &token)
+            .open_with(&[&request, captures].concat())
+            .await;
+        assert!(location(&response).starts_with("/ui/authorise/failed?opid="));
+        assert!(set_cookies(&response).is_empty());
     }
 }
 

@@ -30,9 +30,7 @@ use kanidmd_lib::{
         },
         ldap::{LdapBoundToken, LdapResponseState},
         oauth2::{
-            AuthorisationRequest, AuthorisationRequestContext, AuthoriseReject, AuthoriseResponse,
-            JwkKeySet, Oauth2Error, Oauth2Rfc8414MetadataResponse, OidcDiscoveryResponse,
-            OidcToken,
+            JwkKeySet, Oauth2Error, Oauth2Rfc8414MetadataResponse, OidcDiscoveryResponse, OidcToken,
         },
         server::{DomainInfoRead, IdmServerTransaction},
         serviceaccount::ListApiTokenEvent,
@@ -1361,58 +1359,6 @@ impl QueryServerReadV1 {
             }
             Err(e) => Err(e),
         }
-    }
-
-    #[instrument(
-        level = "info",
-        skip_all,
-        fields(uuid = ?eventid)
-    )]
-    pub async fn handle_oauth2_authorise(
-        &self,
-        client_auth_info: ClientAuthInfo,
-        auth_req: AuthorisationRequest,
-        auth_req_ctx: AuthorisationRequestContext,
-        eventid: Uuid,
-    ) -> Result<AuthoriseResponse, Oauth2Error> {
-        let ct = duration_from_epoch_now();
-        let mut idms_prox_read = self
-            .idms
-            .proxy_read()
-            .await
-            .map_err(Oauth2Error::ServerError)?;
-        let ident = idms_prox_read
-            .validate_client_auth_info_to_ident(client_auth_info, ct)
-            .inspect_err(|e| {
-                error!("Invalid identity: {:?}", e);
-            })
-            .ok();
-
-        // Now we can send to the idm server for authorisation checking.
-        idms_prox_read.check_oauth2_authorisation(ident.as_ref(), &auth_req, &auth_req_ctx, ct)
-    }
-
-    #[instrument(
-        level = "info",
-        skip_all,
-        fields(uuid = ?eventid)
-    )]
-    pub async fn handle_oauth2_authorise_reject(
-        &self,
-        client_auth_info: ClientAuthInfo,
-        consent_req: String,
-        eventid: Uuid,
-    ) -> Result<AuthoriseReject, OperationError> {
-        let ct = duration_from_epoch_now();
-        let mut idms_prox_read = self.idms.proxy_read().await?;
-        let ident = idms_prox_read
-            .validate_client_auth_info_to_ident(client_auth_info, ct)
-            .map_err(|e| {
-                error!("Invalid identity: {:?}", e);
-                e
-            })?;
-
-        idms_prox_read.check_oauth2_authorise_reject(&ident, &consent_req, ct)
     }
 
     #[instrument(

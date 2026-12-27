@@ -3,11 +3,11 @@
 **Component boundary.** The downstream 1.14 pilot loads the compiled DCR and authenticated introspection schema at
 domain functional level 18, including development builds that target that level. DCR remains off for each resource
 server until an authorised administrator enables a policy. The
-[deployment procedure](oauth2_dynamic_registration.md#deployment-and-opt-in) requires a homogeneous fleet, including
-for upgrades from pre-activation builds that already report level 18. The typed HTTP API supports policy administration
-and grant review. Before cutover, UI-enabled roles serve the browser authorisation pages, and the full web client runs
-in development and CI. Independent-host, load-balancer, process and restore rehearsals, native client interoperability,
-and maximum-observed last-use telemetry remain open.
+[deployment procedure](oauth2_dynamic_registration.md#deployment-and-opt-in) requires a homogeneous fleet, including for
+upgrades from pre-activation builds that already report level 18. The typed HTTP API supports policy administration and
+grant review. UI-enabled roles serve the browser authorisation pages with the rest of the web client. Independent-host,
+load-balancer, process and restore rehearsals, native client interoperability, and maximum-observed last-use telemetry
+remain open.
 
 **Requirement.** Keep Kanidm multi-master. Taking a replica out for maintenance must leave other replicas able to
 register clients, start new authorisations and serve established grants for which they have the required state. Keep the

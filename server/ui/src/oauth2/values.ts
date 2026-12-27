@@ -1,4 +1,5 @@
 import { isRefusedScheme } from "@/api/authorise";
+import { parseUrl } from "@/api/url";
 
 /** What the server accepts as a scope. */
 const SCOPE = /^[0-9a-zA-Z_]+(?:(?:[:\-.]|:\/\/)[0-9a-zA-Z_]+)*$/;
@@ -40,18 +41,18 @@ export const listOf = (values: string[]): string => values.join(", ");
 const LOOPBACK = /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/;
 
 export const isWebAddress = (text: string): boolean =>
-  /^https?:\/\/\S+$/i.test(text) && URL.canParse(text);
+  /^https?:\/\/\S+$/i.test(text) && parseUrl(text) !== null;
 
 /**
  * Whether the server refuses to send people to an address because it uses `http`. If any address
  * uses `https`, the others have to as well, except on the device of the user.
  */
 export function isInsecure(address: string, all: string[]): boolean {
-  const url = URL.parse(address);
+  const url = parseUrl(address);
   return (
     url?.protocol === "http:" &&
     !LOOPBACK.test(url.hostname) &&
-    all.some((other) => URL.parse(other)?.protocol === "https:")
+    all.some((other) => parseUrl(other)?.protocol === "https:")
   );
 }
 
@@ -67,14 +68,14 @@ export function addressProblem(
   existing: string[],
 ): "invalid" | "fragment" | "exists" | "insecure" | null {
   // An application on a device can have its own scheme.
-  const url = /^[a-z][a-z0-9+.-]*:\/\S+$/i.test(text) ? URL.parse(text) : null;
+  const url = /^[a-z][a-z0-9+.-]*:\/\S+$/i.test(text) ? parseUrl(text) : null;
   if (!url || isRefusedScheme(url.protocol)) {
     return "invalid";
   }
   if (url.href.includes("#")) {
     return "fragment";
   }
-  if (existing.some((address) => URL.parse(withoutFragment(address))?.href === url.href)) {
+  if (existing.some((address) => parseUrl(withoutFragment(address))?.href === url.href)) {
     return "exists";
   }
   return isInsecure(text, existing) ? "insecure" : null;
@@ -103,8 +104,8 @@ export function resourceProblem(
       ? // The server accepts `mail.example.com:993`, but takes the host for a scheme.
         !NEEDS_HOST.test(scheme) && !/^(?:\/\/.*|\d*)$/.test(rest)
       : // The server needs a host, which `file://localhost` doesn't have once it is parsed.
-        AUTHORITY.test(authority) && !!URL.parse(text)?.host;
-  if (!isValid || !URL.canParse(text)) {
+        AUTHORITY.test(authority) && !!parseUrl(text)?.host;
+  if (!isValid || !parseUrl(text)) {
     return "invalid";
   }
   return existing.includes(text) ? "exists" : null;

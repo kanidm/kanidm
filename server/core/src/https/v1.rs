@@ -2,12 +2,12 @@
 
 use super::{
     api_login::{CookieLogin, LoginQuery, ReturnTo},
+    cookies,
     errors::WebError,
     middleware::{
         caching::{cache_me_short, dont_cache_me},
         KOpId,
     },
-    views::cookies,
     ServerState,
 };
 use crate::https::{

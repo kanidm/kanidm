@@ -33,7 +33,13 @@ class FakeProvider {
   readonly #page = createHttpsServer(
     { cert: readFileSync(CERT_FILE), key: readFileSync(KEY_FILE) },
     (request, response) => {
-      const { searchParams } = new URL(request.url ?? "", "https://localhost");
+      const { pathname, searchParams } = new URL(request.url ?? "", "https://localhost");
+      // Browsers also ask for an icon.
+      if (pathname !== "/authorise") {
+        response.statusCode = 404;
+        response.end();
+        return;
+      }
       response.setHeader("Content-Type", "text/html");
       response.end(`<h1>Synthetic provider</h1>${this.#links(searchParams)}`);
     },

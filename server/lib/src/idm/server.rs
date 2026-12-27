@@ -1446,9 +1446,7 @@ impl IdmServerAuthTransaction<'_> {
                     account.oauth2_client_provider().and_then(|trust_provider| {
                         debug!(?trust_provider);
                         // Now get the provider, if it'still linked and exists.
-                        self.oauth2_client_providers
-                            .get(&trust_provider.provider)
-                            .map(|provider| (provider, init.landing))
+                        self.oauth2_client_providers.get(&trust_provider.provider)
                     });
 
                 debug!(?oauth2_client_provider);

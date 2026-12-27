@@ -306,7 +306,7 @@ platforms. By default the "developer" profile is used that assumes the correct r
 Setting different developer profiles while building is done by setting the environment variable `KANIDM_BUILD_PROFILE`
 to one of the bare filename of the TOML files in `/profiles`.
 
-For example, this will set the CPU flags to "none" and the location for the Web UI files to `/usr/share/kanidm/ui/pkg`:
+For example, this will set the CPU flags to "none" and the location for the Web UI files to `/usr/share/kanidm/ui/hpkg`:
 
 ```bash
 KANIDM_BUILD_PROFILE=release_linux cargo build --release --bin kanidmd
@@ -361,9 +361,9 @@ administration locally.
 
 ### Web Client
 
-The browser client that will replace the current web UI is in `server/ui`. Until then, `kanidmd` serves only the pages
-that dynamically registered OAuth2 clients need. Its `README.md` explains how to run all of it with a disposable server.
-The design is in [Web Client and HTTP API](designs/web_client_api.md).
+The web UI is a browser client in `server/ui`, which uses only the HTTP API. `kanidmd` serves the built client. Its
+`README.md` explains how to develop it with a disposable server. The design is in
+[Web Client and HTTP API](designs/web_client_api.md).
 
 `cargo test` needs neither Node.js nor the built client.
 

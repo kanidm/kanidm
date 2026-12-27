@@ -8,8 +8,7 @@ use axum::{
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use compact_jwt::{Jws, JwsSigner};
 use kanidm_proto::internal::{
-    COOKIE_AUTHORISE, COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN, COOKIE_CU_SESSION_TOKEN,
-    COOKIE_LOGIN, COOKIE_OAUTH2_REQ,
+    COOKIE_AUTHORISE, COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN, COOKIE_LOGIN,
 };
 use kanidmd_lib::{
     constants::AUTH_SESSION_TIMEOUT, idm::oauth2::AUTHORISE_TRANSACTION_TIMEOUT,
@@ -79,8 +78,7 @@ fn new_authorise(state: &ServerState, token: String) -> Cookie<'static> {
     cookie
 }
 
-/// Set the bearer cookie. This is the only function that sets it, for both the JSON API and
-/// the web UI.
+/// Set the bearer cookie. This is the only function that sets it.
 pub(crate) fn add_bearer(jar: CookieJar, state: &ServerState, token: String) -> CookieJar {
     // The token does not need a signed cookie as it has its own signature.
     let mut cookie = new_bearer(state, token);
@@ -154,37 +152,11 @@ pub(crate) fn destroy_session_cookies(
             new_login(state, String::new()),
             new_authorise(state, String::new()),
             new_api_auth_session(state, String::new()),
-            new_cookie(state, COOKIE_AUTH_SESSION_ID, String::new()),
-            new_cookie(state, COOKIE_OAUTH2_REQ, String::new()),
-            new_cookie(state, COOKIE_CU_SESSION_TOKEN, String::new()),
         ]
         .into_iter()
         .map(|cookie| (SET_COOKIE, into_removal(cookie).to_string()))
         .collect(),
     )
-}
-
-#[instrument(name = "views::cookies::destroy", level = "debug", skip(jar, state))]
-pub fn destroy(jar: CookieJar, ck_id: &str, state: &ServerState) -> CookieJar {
-    if let Some(ck) = jar.get(ck_id) {
-        let mut removal_cookie = ck.clone();
-        removal_cookie.make_removal();
-
-        // Need to be set to domain else the cookie isn't removed!
-        removal_cookie.set_domain(state.domain.clone());
-
-        // Need to be set to / to remove on all parent paths.
-        // If you don't set a path, NOTHING IS REMOVED!!!
-        removal_cookie.set_path("/");
-
-        jar.add(removal_cookie)
-    } else {
-        jar
-    }
-}
-
-pub fn make_unsigned<'a>(state: &'_ ServerState, ck_id: &'a str, value: String) -> Cookie<'a> {
-    new_cookie(state, ck_id, value)
 }
 
 fn sign<T: Serialize>(state: &ServerState, value: &T) -> Option<String> {
@@ -221,8 +193,4 @@ pub fn get_signed<T: DeserializeOwned>(
     jar.get(ck_id)
         .map(|c| c.value())
         .and_then(|s| state.deserialise_from_str::<T>(s))
-}
-
-pub fn get_unsigned<'a>(jar: &'a CookieJar, ck_id: &'_ str) -> Option<&'a str> {
-    jar.get(ck_id).map(|c| c.value())
 }

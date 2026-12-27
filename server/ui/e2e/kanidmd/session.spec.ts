@@ -54,7 +54,7 @@ test("session that is ended elsewhere", async ({ page, playwright }) => {
   await expect(heading(page)).toHaveText("Your session has ended");
 });
 
-test("the origin check applies through the development proxy", async ({ page, browser }) => {
+test("the origin check applies to a form of another origin", async ({ page, browser }) => {
   await signIn(page, logins().administrator);
 
   // Another port of the same host is another origin, but the browser sends the cookies to it.
@@ -75,8 +75,6 @@ test("the origin check applies through the development proxy", async ({ page, br
   const response = await answer;
   expect((await response.request().allHeaders())["cookie"]).toContain("bearer=");
   expect(response.status()).toBe(403);
-  // The answer is from kanidmd and not from Vite.
-  expect(response.headers()).toHaveProperty("x-kanidm-opid");
   await context.close();
 
   await page.reload();

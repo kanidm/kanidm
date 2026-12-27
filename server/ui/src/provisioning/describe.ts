@@ -9,6 +9,7 @@ import {
   type Status,
   type Summary,
 } from "@/api/scimOutbound";
+import { parseUrl } from "@/api/url";
 import { FIELD_NAME } from "@/customFields/names";
 
 /** The most characters that the server accepts in the name of a destination or rule. */
@@ -293,7 +294,7 @@ export const mappingOf = (pattern: string, before?: Mapping | null): Mapping =>
 
 /** The address of the application's SCIM service, or null if the server would not accept it. */
 export function serviceAddress(text: string): string | null {
-  const url = /^https:\/\/\S+$/i.test(text.trim()) ? URL.parse(text.trim()) : null;
+  const url = /^https:\/\/\S+$/i.test(text.trim()) ? parseUrl(text.trim()) : null;
   if (!url || url.username || url.password || /[?#]/.test(url.href)) {
     return null;
   }

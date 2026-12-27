@@ -1,9 +1,10 @@
 # Logo
 
-`logo.svg` is an unmodified copy of `server/core/static/img/logo.svg`. The client shows it for a site that has no image
-of its own.
+`logo.svg` and `logo-180.png` are unmodified copies of the logo files that upstream Kanidm serves with its web
+interface, from `server/core/static/img` there. The client shows the first for a site that has no image of its own. Both
+are icons of the page.
 
-It is an original artwork by Jesse Irwin (tw: @wizardfortress), licensed as
+They are original artwork by Jesse Irwin (tw: @wizardfortress), licensed as
 [CC-BY-NC-ND](https://creativecommons.org/licenses/by-nc-nd/4.0/). See
 [About these artworks](../../../../artwork/README.md). This licence differs from the rest of the client: do not change
-the file, or show a changed version of it.
+the files, or show a changed version of them.

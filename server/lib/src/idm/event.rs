@@ -1,8 +1,5 @@
 use crate::{
-    idm::{
-        authentication::{AuthCredential, AuthState, AuthStep},
-        oauth2_client::OAuth2ClientLanding,
-    },
+    idm::authentication::{AuthCredential, AuthState, AuthStep},
     prelude::*,
 };
 use compact_jwt::JwsCompact;
@@ -279,7 +276,6 @@ pub struct AuthEventStepInit {
     pub username: String,
     pub issue: AuthIssueSession,
     pub privileged: bool,
-    pub landing: OAuth2ClientLanding,
 }
 
 #[derive(Debug)]
@@ -312,7 +308,6 @@ impl AuthEventStep {
                         username,
                         issue: AuthIssueSession::Token,
                         privileged: false,
-                        landing: OAuth2ClientLanding::Api,
                     }))
                 }
             }
@@ -320,7 +315,6 @@ impl AuthEventStep {
                 username,
                 issue,
                 privileged,
-                landing,
             } => {
                 if username.trim().is_empty() {
                     Err(OperationError::EmptyRequest)
@@ -329,7 +323,6 @@ impl AuthEventStep {
                         username,
                         issue,
                         privileged,
-                        landing,
                     }))
                 }
             }
@@ -355,7 +348,6 @@ impl AuthEventStep {
             username: "anonymous".to_string(),
             issue: AuthIssueSession::Token,
             privileged: false,
-            landing: OAuth2ClientLanding::Api,
         })
     }
 
@@ -365,7 +357,6 @@ impl AuthEventStep {
             username: name.to_string(),
             issue: AuthIssueSession::Token,
             privileged: false,
-            landing: OAuth2ClientLanding::Api,
         })
     }
 

@@ -47,7 +47,6 @@ const PROVIDER_SECRET: &str = "synthetic client secret";
 const PROVIDER_SUBJECT: &str = "provider-subject";
 pub(crate) const EXTERNAL_USER: &str = "external_user";
 const FAILED_PATH: &str = "/ui/login/external-failed";
-const LANDING_PATH: &str = "/ui/login/oauth2_landing";
 
 /// The steps of a login, sending only the cookies that the server set.
 pub(crate) struct Login<'a> {
@@ -1232,58 +1231,6 @@ async fn test_external_login_token_mode(rsclient: &KanidmClient) {
         .auth_step_begin(AuthMech::OAuth2Trust)
         .await
         .expect_err("Login must be denied");
-    assert!(provider.take_requests().is_empty());
-}
-
-/// The current web UI continues to use its own address.
-#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
-async fn test_external_login_web_ui(rsclient: &KanidmClient) {
-    let browser = Browser::new(rsclient);
-    let provider = Provider::setup(rsclient).await;
-    let landing_url = rsclient.make_url(LANDING_PATH).to_string();
-
-    let begin = async || {
-        let response = browser
-            .bare(Method::POST, "/ui/login/begin", None)
-            .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
-            .form(&json!({ "username": EXTERNAL_USER }))
-            .send()
-            .await
-            .expect("Failed to send form");
-        let external = Url::parse(location(&response)).expect("Invalid location");
-        let cookies = set_cookies(&response);
-        let cookie = cookie_pair(find_cookie(&cookies, "auth-session-id")).to_string();
-        (external, cookie)
-    };
-    let landing =
-        |external: &Url| callback(external, "code1").replace("/oauth2/callback", LANDING_PATH);
-    let open = async |path: &str, cookie: &str| {
-        browser
-            .bare(Method::GET, path, Some(cookie))
-            .header(CROSS_SITE.0, CROSS_SITE.1)
-            .send()
-            .await
-            .expect("Failed to send request")
-    };
-
-    let (external, cookie) = begin().await;
-    assert_eq!(query(&external, "redirect_uri"), landing_url);
-    let response = open(&landing(&external), &cookie).await;
-    assert_eq!(location(&response), "/ui/apps");
-    let cookies = set_cookies(&response);
-    let bearer = cookie_pair(find_cookie(&cookies, "bearer"));
-    assert_eq!(
-        browser.session(Some(bearer)).await["state"],
-        "authenticated"
-    );
-    let requests = provider.take_requests();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].1["redirect_uri"], landing_url);
-
-    // Its cookie is not accepted by the new address.
-    let (external, cookie) = begin().await;
-    let response = open(&callback(&external, "code1"), &cookie).await;
-    assert_external_failed(&response);
     assert!(provider.take_requests().is_empty());
 }
 

@@ -1,6 +1,7 @@
 use super::{
     apidocs::response_schema::{ApiResponseWithout200, DefaultApiResponse},
     errors::WebError,
+    generic::image_response,
     middleware::KOpId,
     oauth2::oauth2_id,
     v1::{
@@ -13,7 +14,8 @@ use super::{
 use crate::https::extractors::VerifiedClientInformation;
 use axum::{
     extract::{Path, State},
-    response::Response,
+    http::StatusCode,
+    response::{IntoResponse, Response},
     Extension, Json,
 };
 use kanidm_proto::{
@@ -510,11 +512,24 @@ pub(crate) async fn oauth2_id_image_delete(
 )]
 /// The image of an OAuth2 client.
 pub(crate) async fn oauth2_id_image_get(
-    state: State<ServerState>,
-    client_auth_info: VerifiedClientInformation,
-    rs_name: Path<String>,
+    State(state): State<ServerState>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+    Path(rs_name): Path<String>,
 ) -> Response {
-    super::oauth2::oauth2_image_get(state, client_auth_info, rs_name).await
+    let rs_filter = oauth2_id(&rs_name);
+    let res = state
+        .qe_r_ref
+        .handle_oauth2_rs_image_get_image(client_auth_info, rs_filter)
+        .await;
+
+    match res {
+        Ok(Some(image)) => image_response(image),
+        Ok(None) => {
+            warn!(?rs_name, "No image set for OAuth2 client");
+            (StatusCode::NOT_FOUND, "").into_response()
+        }
+        Err(err) => WebError::from(err).into_response(),
+    }
 }
 
 fn invalid_image() -> WebError {

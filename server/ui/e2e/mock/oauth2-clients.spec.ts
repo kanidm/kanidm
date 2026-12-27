@@ -196,7 +196,7 @@ test.describe("connection", () => {
       "wiki",
       `${origin}/oauth2/openid/wiki/.well-known/openid-configuration`,
       `${origin}/oauth2/openid/wiki`,
-      `${origin}/ui/oauth2`,
+      `${origin}/oauth2/authorise`,
       `${origin}/oauth2/token`,
       `${origin}/oauth2/openid/wiki/userinfo`,
       `${origin}/oauth2/openid/wiki/public_key.jwk`,

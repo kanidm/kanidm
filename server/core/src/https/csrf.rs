@@ -27,7 +27,6 @@ type Nonce = [u8; 32];
 pub(crate) struct CsrfData {
     pub nonce_hex: String,
     pub mask_hex: String,
-    pub related_input_id: String,
 }
 
 #[derive(Deserialize, Debug, ToSchema)]
@@ -40,7 +39,6 @@ pub(crate) fn generate_parameters(
     // Probably the cookie jar which we need to update as well?
     state: &ServerState,
     jar: CookieJar,
-    related_input_id: &str,
 ) -> Result<(CookieJar, CsrfData), ()> {
     let mut nonce: Nonce = [0; _];
 
@@ -64,7 +62,6 @@ pub(crate) fn generate_parameters(
         CsrfData {
             nonce_hex,
             mask_hex,
-            related_input_id: related_input_id.to_string(),
         },
     ))
 }

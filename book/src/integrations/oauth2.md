@@ -94,18 +94,6 @@ User auth
 
 <dd>
 
-`https://idm.example.com/ui/oauth2`
-
-</dd>
-
-<dt>
-
-API auth
-
-</dt>
-
-<dd>
-
 `https://idm.example.com/oauth2/authorise`
 
 **Note:** "authorise" is spelled the British English (non-OED) way.

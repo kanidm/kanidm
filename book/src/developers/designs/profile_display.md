@@ -1,5 +1,10 @@
 ## User Settings Display Web UI
 
+> [!NOTE]
+>
+> This describes the earlier web UI, which used htmx and Askama templates. It was replaced by the
+> [web client](web_client_api.md) and is kept as a record of the design.
+
 We need a usable centralized location for users to view and manage their own user settings. User settings do not envelop
 credentials, these have their own flow as they are also used in user setup.
 

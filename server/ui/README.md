@@ -4,10 +4,7 @@ The browser client described in the
 [web client and HTTP API design](../../book/src/developers/designs/web_client_api.md). It uses only the HTTP API, and
 the server makes every security decision.
 
-Until cutover, the full client runs in development and CI. UI-enabled `kanidmd` roles serve the packaged
-`/ui/authorise`, `/ui/authorise/failed`, and `/ui/login/external-failed` pages and their assets for OAuth2 clients with
-dynamic registration. The current UI in `server/core/src/https/views` handles other pages under `/ui`, so links to
-those pages must load a new document.
+`kanidmd` serves the built client for every address under `/ui`, unless its role is `WriteReplicaNoUI`.
 
 ## Setup
 
@@ -72,7 +69,7 @@ sign in as `admin` and add `idm_admins` to `idm_scim_admins`.
 To try signing in to an application, register an OAuth2 client in this `kanidmd`. In the application, set the
 authorisation endpoint to `https://localhost:5173/oauth2/authorise` and the token endpoint to
 `https://localhost:8453/oauth2/token`. `dev` passes only the first to `kanidmd`, which then sends the browser to
-`/ui/authorise` in this client.
+`/ui/authorise` in this client. The discovery document has the first address too, because it is made from the origin.
 
 ### Request origin check
 
@@ -83,7 +80,7 @@ rewrite `Origin`, `Sec-Fetch-Site` or cookies in the proxy.
 ### Content security policy
 
 Vite adds inline scripts and styles in development, so `pnpm dev` cannot use the policy from the design. The built
-client is served with it by `pnpm build && pnpm preview`, in all browser tests, and by `kanidmd`.
+client always has it: from `kanidmd`, in all browser tests, and from `pnpm build && pnpm preview`.
 
 ## Building for kanidmd
 
@@ -100,19 +97,18 @@ Git ignores that directory. The targets for the container image of `kanidmd` do 
 
 ## Checks
 
-| Command             | Purpose                                                             |
-| ------------------- | ------------------------------------------------------------------- |
-| `pnpm typecheck`    | Types, including the keys of messages                               |
-| `pnpm lint`         | Code, formatting, hard-coded text, and missing or unused messages   |
-| `pnpm format`       | Fix formatting                                                      |
-| `pnpm test`         | Unit tests                                                          |
-| `pnpm test:browser` | Build the client, and test it in a browser with a mock API          |
-| `pnpm test:kanidmd` | Build the client and `kanidmd`, and test them together in a browser |
-| `pnpm test:served`  | Build both, and test the pages that `kanidmd` serves itself         |
+| Command             | Purpose                                                           |
+| ------------------- | ----------------------------------------------------------------- |
+| `pnpm typecheck`    | Types, including the keys of messages                             |
+| `pnpm lint`         | Code, formatting, hard-coded text, and missing or unused messages |
+| `pnpm format`       | Fix formatting                                                    |
+| `pnpm test`         | Unit tests                                                        |
+| `pnpm test:browser` | Build the client, and test it in a browser with a mock API        |
+| `pnpm test:kanidmd` | Build both, and test in a browser the pages that `kanidmd` serves |
 
-Install the browser once with `pnpm exec playwright install chromium`. Stop `pnpm dev:server` and `pnpm dev` before
-`pnpm test:kanidmd` and `pnpm test:served`, because they use the same ports. To test a read-only replica, as CI also
-does, run `SERVER_ROLE=ReadOnlyReplica pnpm test:served`.
+Install the browser once with `pnpm exec playwright install chromium`. Stop `pnpm dev:server` before
+`pnpm test:kanidmd`, because they use the same ports. To test a read-only replica, as CI also does, run
+`SERVER_ROLE=ReadOnlyReplica pnpm test:kanidmd`.
 
 ## Structure
 

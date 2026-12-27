@@ -1,31 +1,26 @@
 import { defineConfig, devices } from "@playwright/test";
-import { CLIENT_ORIGIN } from "./dev/settings.ts";
+import { SERVER_ORIGIN } from "./dev/settings.ts";
 
-/** Tests of the built client with a disposable kanidmd. */
+/**
+ * Tests of the built client as a disposable kanidmd serves it. Use `pnpm test:kanidmd`, which also
+ * tells kanidmd to use its own address as its origin.
+ */
 export default defineConfig({
   testDir: "e2e/kanidmd",
   fullyParallel: true,
   forbidOnly: !!process.env["CI"],
   use: {
     ...devices["Desktop Chrome"],
-    baseURL: CLIENT_ORIGIN,
+    baseURL: SERVER_ORIGIN,
     // The certificate is self-signed.
     ignoreHTTPSErrors: true,
     trace: "retain-on-failure",
   },
-  // Each starts after the one before it is ready.
-  webServer: [
-    {
-      command: "pnpm run dev:server",
-      wait: { stdout: /^Ready/m },
-      // This includes building kanidmd.
-      timeout: 30 * 60_000,
-      gracefulShutdown: { signal: "SIGTERM", timeout: 10_000 },
-    },
-    {
-      command: "pnpm run build && pnpm run preview",
-      url: `${CLIENT_ORIGIN}/ui/`,
-      ignoreHTTPSErrors: true,
-    },
-  ],
+  webServer: {
+    command: "pnpm run dev:server",
+    wait: { stdout: /^Ready/m },
+    // This includes building kanidmd.
+    timeout: 30 * 60_000,
+    gracefulShutdown: { signal: "SIGTERM", timeout: 10_000 },
+  },
 });

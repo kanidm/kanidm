@@ -285,10 +285,7 @@ function UsernameForm({
   );
 }
 
-/**
- * What somebody without credentials can do, if the administrator allows it. Until cutover, kanidmd
- * serves another UI at these addresses, so the browser has to load them.
- */
+/** What somebody without credentials can do, if the administrator allows it. */
 function AccountLinks() {
   const { t } = useTranslation();
   const { data: site } = useQuery(siteQuery);
@@ -297,12 +294,12 @@ function AccountLinks() {
     (site?.recovery_enabled || site?.signup_enabled) && (
       <div className="flex flex-wrap justify-between gap-2">
         {site.recovery_enabled && (
-          <Link to="/recover" reloadDocument className={style}>
+          <Link to="/recover" className={style}>
             {t("login.cannotSignIn")}
           </Link>
         )}
         {site.signup_enabled && (
-          <Link to="/signup" reloadDocument className={style}>
+          <Link to="/signup" className={style}>
             {t("login.requestAccount")}
           </Link>
         )}

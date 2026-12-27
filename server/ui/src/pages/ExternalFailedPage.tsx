@@ -28,8 +28,7 @@ export function ExternalFailedPage() {
             {state === "authenticated" ? (
               <HomeLink />
             ) : (
-              // Until cutover, kanidmd serves another UI at this address, as for `HomeLink`.
-              <Link to="/login" reloadDocument className={buttonVariants()}>
+              <Link to="/login" className={buttonVariants()}>
                 {t("actions.retry")}
               </Link>
             )}

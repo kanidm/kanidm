@@ -1512,7 +1512,7 @@ async fn clients_are_isolated_and_identified(idms: &IdmServer, _delayed: &mut Id
         }))
     ));
 
-    // The paths for manual clients, which the current web UI uses, refuse all of this.
+    // The functions that only know manual clients refuse all of this.
     let consent = consent_token(response);
     let sam = ident(idms, &logins.sam, ct).await;
     assert!(matches!(

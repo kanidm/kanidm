@@ -2,7 +2,7 @@
 //!
 //! See "Slice 2: login and elevation" in the web client and HTTP API design.
 
-use super::{middleware::KOpId, views::cookies, ServerState};
+use super::{cookies, middleware::KOpId, ServerState};
 use crate::https::extractors::VerifiedClientInformation;
 use axum::{
     extract::{rejection::QueryRejection, Query, State},

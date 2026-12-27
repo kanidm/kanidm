@@ -14,7 +14,8 @@ use crate::testkit::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use kanidm_client::{KanidmClient, StatusCode};
 use kanidm_proto::{
-    internal::{Filter, Modify, ModifyList, COOKIE_AUTHORISE, COOKIE_LOGIN},
+    constants::uri::OAUTH2_AUTHORISE,
+    internal::{Filter, Modify, ModifyList, COOKIE_AUTHORISE, COOKIE_BEARER_TOKEN, COOKIE_LOGIN},
     v1::{AuthCredential, AuthMech},
 };
 use kanidmd_core::config::ServerRole;
@@ -69,7 +70,7 @@ pub(crate) async fn setup(rsclient: &KanidmClient) {
 }
 
 /// A browser that keeps its cookies.
-struct Window<'a> {
+pub(crate) struct Window<'a> {
     browser: &'a Browser<'a>,
     cookies: BTreeMap<String, String>,
 }
@@ -80,6 +81,13 @@ impl<'a> Window<'a> {
             browser,
             cookies: BTreeMap::new(),
         }
+    }
+
+    /// With a session that was issued as a token.
+    pub(crate) fn with_token(browser: &'a Browser<'a>, token: &str) -> Self {
+        let mut window = Window::new(browser);
+        window.keep(&format!("{COOKIE_BEARER_TOKEN}={token}"));
+        window
     }
 
     /// With a session of the test person, which has been recorded.
@@ -132,14 +140,28 @@ impl<'a> Window<'a> {
 
     /// An application sends the browser to the server.
     async fn open(&mut self, request: &AuthRequest) -> Response {
-        let response = navigate(self.browser, &request.path(), &self.cookies()).await;
+        self.open_with(&request.0.iter().collect::<Vec<_>>()).await
+    }
+
+    pub(crate) async fn open_with(
+        &mut self,
+        parameters: &[(impl AsRef<str>, impl AsRef<str>)],
+    ) -> Response {
+        let response = navigate(self.browser, &authorise_path(parameters), &self.cookies()).await;
         self.receive(&set_cookies(&response));
         response
     }
 
     /// As [Self::open], where the user then has to do something.
     async fn begin(&mut self, request: &AuthRequest) -> Uuid {
-        let response = self.open(request).await;
+        self.begin_with(&request.0.iter().collect::<Vec<_>>()).await
+    }
+
+    pub(crate) async fn begin_with(
+        &mut self,
+        parameters: &[(impl AsRef<str>, impl AsRef<str>)],
+    ) -> Uuid {
+        let response = self.open_with(parameters).await;
         let cookies = set_cookies(&response);
         assert_eq!(cookies.len(), 1);
         let cookie = find_cookie(&cookies, COOKIE_AUTHORISE);
@@ -191,7 +213,7 @@ impl<'a> Window<'a> {
         response
     }
 
-    async fn next(&mut self, tx: Uuid) -> Value {
+    pub(crate) async fn next(&mut self, tx: Uuid) -> Value {
         let response = self.post(tx, "_next", None).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert!(set_cookies(&response).is_empty());
@@ -214,6 +236,11 @@ impl<'a> Window<'a> {
 
     /// A decision that succeeds. This ends the transaction.
     async fn end(&mut self, tx: Uuid, action: &str, consent_token: &str) -> Url {
+        returned(self.end_anywhere(tx, action, consent_token).await.as_str())
+    }
+
+    /// As [Self::end], for an application with any address.
+    async fn end_anywhere(&mut self, tx: Uuid, action: &str, consent_token: &str) -> Url {
         let response = self.decide(tx, action, consent_token).await;
         assert_eq!(response.status(), StatusCode::OK);
         let cookies = set_cookies(&response);
@@ -222,6 +249,19 @@ impl<'a> Window<'a> {
         assert_authorise_cookie(cookie);
         assert_removed(cookie);
         redirect_step(&response.json().await.expect("Invalid step"))
+    }
+
+    /// Give an application access that needs consent. Returns what the user was asked, and the
+    /// address that the browser returns to.
+    pub(crate) async fn give_consent(
+        &mut self,
+        parameters: &[(impl AsRef<str>, impl AsRef<str>)],
+    ) -> (Value, Url) {
+        let tx = self.begin_with(parameters).await;
+        let step = self.next(tx).await;
+        let consent_token = step["consent_token"].as_str().expect("Not a consent step");
+        let url = self.end_anywhere(tx, "_permit", consent_token).await;
+        (step, url)
     }
 
     /// Every endpoint refuses the transaction, and the cookies remain as they are.
@@ -277,7 +317,7 @@ fn redirect_step(step: &Value) -> Url {
     let location = step["location"].as_str().expect("Not a redirect");
     // Nothing else is in the step.
     assert_eq!(step, &json!({ "step": "redirect", "location": location }));
-    returned(location)
+    Url::parse(location).expect("Invalid location")
 }
 
 fn assert_permitted(url: &Url) {
@@ -289,6 +329,13 @@ fn assert_rejected(url: &Url, error: &str) {
     assert_eq!(query(url, "error"), error);
     assert_eq!(query(url, "state"), STATE);
     assert!(!url.query_pairs().any(|(name, _)| name == "code"));
+}
+
+fn authorise_path(parameters: &[(impl AsRef<str>, impl AsRef<str>)]) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(parameters)
+        .finish();
+    format!("{OAUTH2_AUTHORISE}?{query}")
 }
 
 #[derive(Clone)]
@@ -328,50 +375,30 @@ impl AuthRequest {
     }
 
     fn path(&self) -> String {
-        let query = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(&self.0)
-            .finish();
-        format!("/oauth2/authorise?{query}")
+        authorise_path(&self.0.iter().collect::<Vec<_>>())
     }
 }
 
-/// The bearer API preserves the manual-only client's response contract on both rejection paths.
+/// Only an issuer with dynamic registration names itself, as older applications may not expect it.
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
-async fn test_authorise_manual_legacy_rejection(rsclient: &KanidmClient) {
+async fn test_authorise_manual_rejection_has_no_issuer(rsclient: &KanidmClient) {
     let browser = Browser::new(rsclient);
     setup(rsclient).await;
-    let bearer = browser
-        .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
-        .await;
-    let bearer = bearer.strip_prefix("bearer=").expect("Missing bearer");
-    let get = |path: &str| browser.bare(Method::GET, path, None).bearer_auth(bearer);
+    let mut window = Window::with_person(&browser).await;
     let request = AuthRequest::new();
-    let response = get(&request.path()).send().await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body: Value = response.json().await.unwrap();
-    let consent = body["ConsentRequested"]["consent_token"].as_str().unwrap();
-    let rejected = get("/oauth2/authorise/reject")
-        .query(&[("token", consent)])
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(rejected.status(), StatusCode::OK);
-    let silent = get(&request.set("prompt", "none").path())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(silent.status(), StatusCode::FOUND);
-    for (response, error) in [
+    let tx = window.begin(&request).await;
+    let consent_token = window.consent_token(tx).await;
+    let rejected = window.end(tx, "_reject", &consent_token).await;
+    let silent = window.complete(&request.set("prompt", "none")).await;
+    for (url, error) in [
         (rejected, "access_denied"),
         (silent, "interaction_required"),
     ] {
-        let uri = returned(response.headers()["location"].to_str().unwrap());
-        assert_rejected(&uri, error);
-        assert!(!uri.query_pairs().any(|(name, _)| name == "iss"));
+        assert_rejected(&url, error);
+        assert!(!url.query_pairs().any(|(name, _)| name == "iss"));
     }
 }
 
-/// The consent step tells the user which address the application will receive.
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_authorise_consent_email(rsclient: &KanidmClient) {
     setup(rsclient).await;
@@ -836,22 +863,8 @@ async fn test_authorise_consent_token(rsclient: &KanidmClient) {
     }
     window.keep(&bearer);
 
-    // Not a token, or that of the current UI.
-    let ui_token = {
-        let response = browser
-            .bare(Method::GET, &AuthRequest::new().path(), None)
-            .bearer_auth(&bearer["bearer=".len()..])
-            .send()
-            .await
-            .expect("Failed to send request");
-        assert_eq!(response.status(), StatusCode::OK);
-        let response: Value = response.json().await.expect("Invalid response");
-        response["ConsentRequested"]["consent_token"]
-            .as_str()
-            .expect("Not a consent token")
-            .to_string()
-    };
-    for token in ["", "invalid", &format!("{consent_token}A"), &ui_token] {
+    // Not a token.
+    for token in ["", "invalid", &format!("{consent_token}A")] {
         for action in ["_permit", "_reject"] {
             let response = window.decide(tx, action, token).await;
             assert_error(response, StatusCode::BAD_REQUEST, ASK_AGAIN).await;
@@ -866,19 +879,6 @@ async fn test_authorise_consent_token(rsclient: &KanidmClient) {
             let response = window.post(tx, action, body.clone()).await;
             assert!(response.status().is_client_error());
         }
-    }
-
-    // The endpoints of the current UI refuse the token of a transaction.
-    for path in ["/oauth2/authorise/permit", "/oauth2/authorise/reject"] {
-        let response = browser
-            .bare(Method::GET, path, None)
-            .bearer_auth(&bearer["bearer=".len()..])
-            .query(&[("token", &consent_token)])
-            .send()
-            .await
-            .expect("Failed to send request");
-        assert!(!response.status().is_success());
-        assert!(!response.headers().contains_key("location"));
     }
 
     window.assert_no_consent().await;
@@ -1137,7 +1137,7 @@ async fn test_authorise_invalid_requests(rsclient: &KanidmClient) {
                 .await;
         }
     }
-    window.fail("/oauth2/authorise").await;
+    window.fail(OAUTH2_AUTHORISE).await;
     let duplicate = format!("{}&client_id=other", request().path());
     window.fail(&duplicate).await;
 
@@ -1258,47 +1258,115 @@ async fn test_authorise_logout(rsclient: &KanidmClient) {
     window.assert_no_consent().await;
 }
 
-/// API clients of `/oauth2/authorise` are not affected.
+/// Every request is from a browser. An `Authorization` header has no other response, and the
+/// endpoints that gave consent without a transaction are gone.
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
-async fn test_authorise_json(rsclient: &KanidmClient) {
+async fn test_authorise_has_only_the_browser_flow(rsclient: &KanidmClient) {
+    let browser = Browser::new(rsclient);
+    setup(rsclient).await;
+    let mut window = Window::with_person(&browser).await;
+    let token = window.cookies[COOKIE_BEARER_TOKEN].clone();
+    let request = AuthRequest::new();
+
+    for token in [&token, "invalid"] {
+        let response = browser
+            .bare(Method::GET, &request.path(), None)
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("Failed to send request");
+        assert!(location(&response).starts_with("/ui/authorise?tx="));
+        assert_no_cache!(response);
+    }
+
+    let tx = window.begin(&request).await;
+    let consent_token = window.consent_token(tx).await;
+    for (method, path, status) in [
+        (
+            Method::POST,
+            OAUTH2_AUTHORISE,
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+        (
+            Method::GET,
+            "/oauth2/authorise/permit",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::POST,
+            "/oauth2/authorise/permit",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::GET,
+            "/oauth2/authorise/reject",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::POST,
+            "/oauth2/authorise/reject",
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let response = browser
+            .bare(method.clone(), path, None)
+            .bearer_auth(&token)
+            .query(&[("token", &consent_token)])
+            .send()
+            .await
+            .expect("Failed to send request");
+        assert_eq!(response.status(), status, "{method} {path}");
+        assert!(!response.headers().contains_key("location"));
+    }
+    window.assert_no_consent().await;
+
+    // The header still identifies the user.
+    assert_permitted(&window.end(tx, "_permit", &consent_token).await);
+    let silent = request.set("prompt", "none").path();
+    for (token, is_user) in [(token.as_str(), true), ("invalid", false)] {
+        let response = browser
+            .bare(Method::GET, &silent, None)
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("Failed to send request");
+        let url = returned(location(&response));
+        if is_user {
+            assert_permitted(&url);
+        } else {
+            assert_rejected(&url, "login_required");
+        }
+    }
+}
+
+/// A server without a UI has none of this.
+#[kanidmd_testkit::test(role = ServerRole::WriteReplicaNoUI)]
+async fn test_authorise_without_ui(rsclient: &KanidmClient) {
     let browser = Browser::new(rsclient);
     setup(rsclient).await;
     let bearer = browser
         .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
         .await;
-    let path = AuthRequest::new().path();
+    let token = &bearer["bearer=".len()..];
 
-    for (token, status) in [
-        (&bearer["bearer=".len()..], StatusCode::OK),
-        ("invalid", StatusCode::UNAUTHORIZED),
-    ] {
-        let response = browser
-            .bare(Method::GET, &path, None)
-            .bearer_auth(token)
-            .send()
-            .await
-            .expect("Failed to send request");
-        assert_eq!(response.status(), status);
-        assert_no_cache!(response);
-        assert!(set_cookies(&response).is_empty());
-    }
-}
-
-/// A server without a UI has only the JSON endpoints.
-#[kanidmd_testkit::test(role = ServerRole::WriteReplicaNoUI)]
-async fn test_authorise_without_ui(rsclient: &KanidmClient) {
-    let browser = Browser::new(rsclient);
-    setup(rsclient).await;
-
-    let response = browser
-        .send(Method::GET, &AuthRequest::new().path(), None)
-        .await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert!(set_cookies(&response).is_empty());
+    let mut requests = vec![
+        (Method::GET, AuthRequest::new().path()),
+        (Method::POST, OAUTH2_AUTHORISE.to_string()),
+        (Method::GET, "/oauth2/authorise/permit".to_string()),
+    ];
     for action in ["_next", "_permit", "_reject"] {
         let path = format!("/v1/authorise/{}/{action}", Uuid::new_v4());
-        let response = browser.send(Method::POST, &path, None).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        requests.push((Method::POST, path));
+    }
+    for (method, path) in requests {
+        for request in [
+            browser.bare(method.clone(), &path, None),
+            browser.bare(method.clone(), &path, None).bearer_auth(token),
+        ] {
+            let response = request.send().await.expect("Failed to send request");
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+            assert!(set_cookies(&response).is_empty());
+        }
     }
 }
 

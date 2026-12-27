@@ -4,30 +4,7 @@ use std::{collections::BTreeSet, fmt};
 // TODO: Move to constants once we have a good path here. Will probably need to be part
 // of the axum config etc.
 // I'm pretty sure this can preserve query strings if we wanted to stash info or flag things?
-pub const OAUTH2_CLIENT_AUTHORISATION_RESPONSE_PATH: &str = "/ui/login/oauth2_landing";
-
-/// Where a provider returns the browser to when the login began with the HTTP API.
-pub const OAUTH2_CLIENT_CALLBACK_PATH: &str = "/oauth2/callback";
-
-/// The handler that a provider returns the browser to. This is chosen when a login begins and is
-/// kept for its duration, as the authorisation request and the code exchange must use the same
-/// address.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OAuth2ClientLanding {
-    /// The HTTP API.
-    Api,
-    /// The server rendered web UI.
-    WebUi,
-}
-
-impl OAuth2ClientLanding {
-    fn path(self) -> &'static str {
-        match self {
-            Self::Api => OAUTH2_CLIENT_CALLBACK_PATH,
-            Self::WebUi => OAUTH2_CLIENT_AUTHORISATION_RESPONSE_PATH,
-        }
-    }
-}
+pub const OAUTH2_CLIENT_AUTHORISATION_RESPONSE_PATH: &str = "/oauth2/callback";
 
 #[derive(Clone)]
 pub enum OAuth2SubjectVerifier {
@@ -60,9 +37,9 @@ impl fmt::Debug for OAuth2ClientProvider {
 }
 
 impl OAuth2ClientProvider {
-    pub(crate) fn client_redirect_uri(&self, landing: OAuth2ClientLanding) -> Url {
+    pub(crate) fn client_redirect_uri(&self) -> Url {
         let mut client_redirect_uri = self.client_origin.clone();
-        client_redirect_uri.set_path(landing.path());
+        client_redirect_uri.set_path(OAUTH2_CLIENT_AUTHORISATION_RESPONSE_PATH);
         client_redirect_uri
     }
 

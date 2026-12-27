@@ -1,3 +1,5 @@
+import { parseUrl } from "@/api/url";
+
 const HOME = "/ui";
 const LOGIN = "/ui/login";
 
@@ -25,7 +27,7 @@ export function safeReturnTo(value: unknown): string {
   if (typeof value !== "string" || !value.startsWith("/") || /[\\\p{Cc}]/u.test(value)) {
     return HOME;
   }
-  const url = URL.parse(value, window.location.origin);
+  const url = parseUrl(value, window.location.origin);
   if (
     url?.origin !== window.location.origin ||
     !isWithin(url.pathname, HOME) ||

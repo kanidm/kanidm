@@ -1,5 +1,4 @@
 use crate::{
-    idm::oauth2_client::OAuth2ClientLanding,
     prelude::{OperationError, Url},
     server::identity::Source,
 };
@@ -27,8 +26,6 @@ pub enum AuthStep {
         username: String,
         issue: AuthIssueSession,
         privileged: bool,
-        /// Where an external provider returns the user to, if one is used.
-        landing: OAuth2ClientLanding,
     },
     Begin(AuthMech),
     Cred(AuthCredential),
@@ -46,7 +43,6 @@ impl From<ProtoAuthStep> for AuthStep {
                 username,
                 issue,
                 privileged,
-                landing: OAuth2ClientLanding::Api,
             },
             ProtoAuthStep::Begin(mech) => Self::Begin(mech),
             ProtoAuthStep::Cred(proto_cred) => Self::Cred(AuthCredential::from(proto_cred)),

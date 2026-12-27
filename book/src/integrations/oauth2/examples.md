@@ -213,7 +213,6 @@ To set up a self-managed GitLab instance to authenticate with Kanidm:
      {
        name: "openid_connect",
        label: "Kanidm",
-       icon: "https://idm.example.com/pkg/img/logo-192.png",
        args: {
          name: "openid_connect",
          scope: ["openid","profile","email"],
@@ -323,7 +322,7 @@ To set up YouTrack (with its built-in JetBrains Hub) to authenticate with Kanidm
 7. Click <kbd>New module</kbd> → <kbd>OAuth2</kbd>, and enter the following details:
 
    - Name: `Kanidm`
-   - Authorization URL: `https://idm.example.com/ui/oauth2`
+   - Authorization URL: `https://idm.example.com/oauth2/authorise`
 
    Click Create, and you'll be taken to the Auth Module's settings page.
 
@@ -384,7 +383,7 @@ To set up YouTrack (with its built-in JetBrains Hub) to authenticate with Kanidm
 
    <dd>
 
-   `https://idm.example.com/ui/oauth2`
+   `https://idm.example.com/oauth2/authorise`
 
    </dd>
 
@@ -1004,7 +1003,7 @@ name = Kanidm
 client_id = grafana
 client_secret = <SECRET>
 scopes = openid,profile,email,groups
-auth_url = https://idm.example.com/ui/oauth2
+auth_url = https://idm.example.com/oauth2/authorise
 token_url = https://idm.example.com/oauth2/token
 api_url = https://idm.example.com/oauth2/openid/grafana/userinfo
 use_pkce = true
@@ -1037,7 +1036,7 @@ Vouch Proxy supports multiple OAuth and OIDC login providers. To configure it yo
 
 ```yaml
 oauth:
-  auth_url: https://idm.wherekanidmruns.com/ui/oauth2
+  auth_url: https://idm.wherekanidmruns.com/oauth2/authorise
   callback_url: https://login.wherevouchproxyruns.com/auth
   client_id: <name> # Found in kanidm system oauth2 get XXXX (should be the same as XXXX)
   client_secret: <oauth2_rs_basic_secret> # Found in kanidm system oauth2 get XXXX

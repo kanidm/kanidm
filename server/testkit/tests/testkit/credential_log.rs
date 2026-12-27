@@ -1,6 +1,10 @@
 //! Many endpoints receive credentials, which must not be in the server log.
 
-use crate::testkit::{authorise::setup, oauth2_test::get_reqwest_client};
+use crate::testkit::{
+    authorise::{setup, Window},
+    oauth2_test::get_reqwest_client,
+    session::Browser,
+};
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine as _,
@@ -9,15 +13,15 @@ use kanidm_client::{KanidmClient, StatusCode};
 use kanidm_proto::{
     constants::{
         uri::{
-            OAUTH2_AUTHORISE, OAUTH2_AUTHORISE_PERMIT, OAUTH2_TOKEN_ENDPOINT,
-            OAUTH2_TOKEN_INTROSPECT_ENDPOINT, OAUTH2_TOKEN_REVOKE_ENDPOINT,
+            OAUTH2_AUTHORISE, OAUTH2_TOKEN_ENDPOINT, OAUTH2_TOKEN_INTROSPECT_ENDPOINT,
+            OAUTH2_TOKEN_REVOKE_ENDPOINT,
         },
         KSESSIONID,
     },
-    oauth2::{AccessTokenResponse, AuthorisationResponse},
+    oauth2::AccessTokenResponse,
     scim_v1::{SCIM_SCHEMA_SYNC_ACCOUNT, SCIM_SCHEMA_SYNC_PERSON},
 };
-use kanidmd_core::config::Configuration;
+use kanidmd_core::config::{Configuration, ServerRole};
 use kanidmd_lib::idm::oauth2::PkceS256Secret;
 use kanidmd_testkit::{
     setup_async_test, AsyncTestEnvironment, ADMIN_TEST_PASSWORD, ADMIN_TEST_USER,
@@ -139,6 +143,7 @@ fn test_credentials_are_not_logged() {
                 ldap_url,
                 ..
             } = setup_async_test(Configuration {
+                role: ServerRole::WriteReplica,
                 ldapbindaddress: Some(vec!["on".to_string()]),
                 ..Configuration::new_for_test()
             })
@@ -204,46 +209,17 @@ async fn use_oauth2_credentials(rsclient: &KanidmClient) -> Vec<(&'static str, S
         .send()
         .await
         .expect("Failed to send request");
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
 
-    let response = client
-        .post(rsclient.make_url(OAUTH2_AUTHORISE))
-        .bearer_auth(&session_token)
-        .json(&serde_json::Map::from_iter(
-            auth_request.map(|(key, value)| (key.to_string(), value.into())),
-        ))
-        .send()
-        .await
-        .expect("Failed to send request");
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let response = client
-        .get(rsclient.make_url(OAUTH2_AUTHORISE))
-        .bearer_auth(&session_token)
-        .query(&auth_request)
-        .send()
-        .await
-        .expect("Failed to send request");
-    assert_eq!(response.status(), StatusCode::OK);
-    let AuthorisationResponse::ConsentRequested { consent_token, .. } =
-        response.json().await.expect("Invalid response")
-    else {
-        panic!("Consent was not requested");
-    };
-
-    let response = client
-        .get(rsclient.make_url(OAUTH2_AUTHORISE_PERMIT))
-        .bearer_auth(&session_token)
-        .query(&[("token", &consent_token)])
-        .send()
-        .await
-        .expect("Failed to send request");
-    assert_eq!(response.status(), StatusCode::FOUND);
-    let location = response.headers()["location"]
-        .to_str()
-        .expect("Invalid location");
-    let code = Url::parse(location)
-        .expect("Invalid location")
+    let browser = Browser::new(rsclient);
+    let (consent, location) = Window::with_token(&browser, &session_token)
+        .give_consent(&auth_request)
+        .await;
+    let consent_token = consent["consent_token"]
+        .as_str()
+        .expect("Not a consent token")
+        .to_string();
+    let code = location
         .query_pairs()
         .find_map(|(key, value)| (key == "code").then(|| value.to_string()))
         .expect("No code");
@@ -600,8 +576,9 @@ fn assert_not_logged(log: &str, credentials: &[(&str, String)]) {
 
     // The log has the requests, with the client if its ID was not among the credentials.
     for (handler, detail) in [
-        ("oauth2_authorise_get", TEST_INTEGRATION_RS_ID),
-        ("oauth2_authorise_post", TEST_INTEGRATION_RS_ID),
+        ("handle_oauth2_transaction_begin", ""),
+        ("handle_oauth2_transaction", ""),
+        ("handle_oauth2_transaction_permit", ""),
         ("oauth2_token_post", ""),
         ("oauth2_id_get_basic_secret", TEST_INTEGRATION_RS_ID),
     ] {

@@ -15,7 +15,6 @@ use uuid::Uuid;
 const X_FORWARDED_FOR_HEADER: HeaderName = HeaderName::from_static(X_FORWARDED_FOR);
 
 pub(crate) mod caching;
-pub(crate) mod compression;
 pub(crate) mod origin_check;
 pub(crate) mod security_headers;
 

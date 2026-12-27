@@ -4,10 +4,10 @@
 
 use super::{
     apidocs::response_schema::ApiResponseWithout200,
+    csrf::{self, CsrfSolution},
     errors::WebError,
     extractors::{DomainInfo, DomainInfoRead},
     middleware::{caching::dont_cache_me, KOpId},
-    views::csrf::{self, CsrfSolution},
     ServerState,
 };
 use axum::{
@@ -126,8 +126,8 @@ pub(crate) async fn challenge_post(
 
     let timestamp = u64::try_from(duration_from_epoch_now().as_millis())
         .map_err(|_| OperationError::InvalidState)?;
-    let (jar, csrf) = csrf::generate_parameters(&state, jar, "")
-        .map_err(|()| OperationError::CryptographyError)?;
+    let (jar, csrf) =
+        csrf::generate_parameters(&state, jar).map_err(|()| OperationError::CryptographyError)?;
     let challenge = AccountRequestChallenge {
         nonce_hex: csrf.nonce_hex,
         mask_hex: csrf.mask_hex,

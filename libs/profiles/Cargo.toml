@@ -21,7 +21,6 @@ doctest = false
 [dependencies]
 base64 = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-sha2 = { workspace = true }
 toml = { workspace = true }
 
 [build-dependencies]

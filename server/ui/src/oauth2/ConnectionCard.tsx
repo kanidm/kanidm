@@ -44,7 +44,7 @@ export function ConnectionCard({ state }: { state: EntryState }) {
         {id && hasAll && (
           <>
             <CopyRow name={t("clients.issuer")} value={issuer} />
-            <CopyRow name={t("clients.authorisation")} value={`${origin}/ui/oauth2`} />
+            <CopyRow name={t("clients.authorisation")} value={`${origin}/oauth2/authorise`} />
             <CopyRow name={t("clients.token")} value={`${origin}/oauth2/token`} />
             <CopyRow name={t("clients.userInformation")} value={`${issuer}/userinfo`} />
             <CopyRow name={t("clients.publicKeys")} value={`${issuer}/public_key.jwk`} />

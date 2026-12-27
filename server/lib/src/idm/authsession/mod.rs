@@ -14,7 +14,7 @@ use crate::{
             AuthSessionRecord, BackupCodeRemoval, DelayedAction, PasswordUpgrade,
             WebauthnCounterIncrement,
         },
-        oauth2_client::{OAuth2ClientLanding, OAuth2ClientProvider},
+        oauth2_client::OAuth2ClientProvider,
     },
     prelude::*,
     server::keys::KeyObject,
@@ -1099,8 +1099,7 @@ pub(crate) struct AuthSessionData<'a> {
     pub(crate) ct: Duration,
     pub(crate) client_auth_info: ClientAuthInfo,
 
-    /// The provider that the account can use, and where it returns the user to.
-    pub(crate) oauth2_client_provider: Option<(&'a OAuth2ClientProvider, OAuth2ClientLanding)>,
+    pub(crate) oauth2_client_provider: Option<&'a OAuth2ClientProvider>,
 }
 
 #[derive(Clone)]
@@ -1224,12 +1223,11 @@ impl AuthSession {
                     }
                 };
 
-                if let Some((oauth2_client_provider, landing)) = asd.oauth2_client_provider {
+                if let Some(oauth2_client_provider) = asd.oauth2_client_provider {
                     if let Some(trust_user) = asd.account.oauth2_client_provider() {
                         let handler = Arc::new(CredHandlerOAuth2Client::new(
                             oauth2_client_provider,
                             trust_user,
-                            landing,
                         ));
                         handlers.push(CredHandler::OAuth2Trust { handler })
                     }
@@ -1796,7 +1794,7 @@ mod tests {
                 BAD_PASSWORD_MSG, BAD_TOTP_MSG, BAD_WEBAUTHN_MSG, PW_BADLIST_MSG,
             },
             delayed::DelayedAction,
-            oauth2_client::{OAuth2ClientLanding, OAuth2ClientProvider},
+            oauth2_client::OAuth2ClientProvider,
         },
         migration_data::{BUILTIN_ACCOUNT_ANONYMOUS, BUILTIN_ACCOUNT_TEST_PERSON},
         prelude::*,
@@ -3524,7 +3522,7 @@ mod tests {
             webauthn: &webauthn,
             ct: current_time,
             client_auth_info: Source::Internal.into(),
-            oauth2_client_provider: Some((&oauth2_client_provider, OAuth2ClientLanding::Api)),
+            oauth2_client_provider: Some(&oauth2_client_provider),
         };
         let key_object = KeyObjectInternal::new_test();
 

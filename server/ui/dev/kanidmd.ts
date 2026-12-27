@@ -16,7 +16,6 @@ import {
   CA_FILE,
   CERT_FILE,
   CLIENT_ORIGIN,
-  CLIENT_PORT,
   KEY_FILE,
   LOCK_PORT,
   LOGINS_FILE,
@@ -143,7 +142,7 @@ async function startServer(): Promise<ChildProcess> {
           stdin: "pipe",
           overrides: {
             DCR_BROWSER_SERVER_PORT: String(SERVER_PORT),
-            DCR_BROWSER_CLIENT_PORT: String(CLIENT_PORT),
+            DCR_BROWSER_CLIENT_PORT: new URL(CLIENT_ORIGIN).port,
           },
         },
       );

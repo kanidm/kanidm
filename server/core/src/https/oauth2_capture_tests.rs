@@ -132,38 +132,8 @@ impl HttpFixture {
         format!("{COOKIE_BEARER_TOKEN}={}", self.person)
     }
 
-    async fn api_get(&self, request: &JsonValue, extra: &str) -> Response {
+    async fn browser_open(&self, request: &JsonValue, extra: &str) -> Response {
         self.client
-            .get(format!(
-                "{}/oauth2/authorise?{}{}",
-                self.url,
-                Self::query(request),
-                extra
-            ))
-            .bearer_auth(&self.person)
-            .send()
-            .await
-            .unwrap()
-    }
-
-    async fn api_json(&self, request: &JsonValue, members: &str) -> Response {
-        let mut body = request.to_string();
-        body.pop();
-        body.push_str(members);
-        body.push('}');
-        self.client
-            .post(format!("{}/oauth2/authorise", self.url))
-            .bearer_auth(&self.person)
-            .header("content-type", "application/json")
-            .body(body)
-            .send()
-            .await
-            .unwrap()
-    }
-
-    async fn browser_begin(&self, request: &JsonValue, extra: &str) -> (String, String) {
-        let response = self
-            .client
             .get(format!(
                 "{}/oauth2/authorise?{}{}",
                 self.url,
@@ -173,7 +143,33 @@ impl HttpFixture {
             .header("cookie", self.browser_auth())
             .send()
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    /// The step that the user sees first.
+    async fn first_step(&self, request: &JsonValue, extra: &str) -> JsonValue {
+        let (tx, cookie) = self.browser_begin(request, extra).await;
+        let response = self.next(&tx, &cookie).await;
+        assert_eq!(response.status(), 200);
+        response.json().await.unwrap()
+    }
+
+    /// A request that goes back to the application without a transaction.
+    async fn assert_invalid_target(&self, request: &JsonValue, extra: &str) {
+        let response = self.browser_open(request, extra).await;
+        assert_eq!(response.status(), 303);
+        assert!(!response.headers().contains_key("set-cookie"));
+        let mut callback = Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();
+        let params: BTreeMap<_, _> = callback.query_pairs().into_owned().collect();
+        assert_eq!(params["error"], "invalid_target");
+        assert_eq!(params["state"], request["state"].as_str().unwrap());
+        assert!(!params.contains_key("code"));
+        callback.set_query(None);
+        assert_eq!(callback.as_str(), request["redirect_uri"].as_str().unwrap());
+    }
+
+    async fn browser_begin(&self, request: &JsonValue, extra: &str) -> (String, String) {
+        let response = self.browser_open(request, extra).await;
         assert_eq!(response.status(), 303);
         let location = response
             .headers()
@@ -454,103 +450,38 @@ async fn dynamic_registration_administration_reviews_all_grants() {
 }
 
 #[tokio::test]
-async fn v2_capture_reaches_verified_service_over_get_and_json() {
+async fn v2_capture_reaches_verified_service() {
     for profile in [DynamicProfile::Interactive, DynamicProfile::BackgroundDpop] {
         let http = HttpFixture::new().await;
         let client = http.register(profile).await;
         let request = http.request(&client);
         let before = http.fixture.sessions(&http.server).await;
         let valid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        for (query, members, allowed) in [
-            (String::new(), String::new(), true),
-            (
-                "&dpop_jkt=&dpop_jkt=".into(),
-                r#", "dpop_jkt":"", "dpop_jkt":"""#.into(),
-                true,
-            ),
-            (
-                format!("&dpop_jkt=&dpop%5Fjkt={valid}"),
-                format!(r#", "dpop_jkt":"", "dpop_jkt":"{valid}""#),
-                true,
-            ),
-            (
-                "&dpop_jkt=bad".into(),
-                r#", "dpop_jkt":"bad""#.into(),
-                false,
-            ),
-            (
-                format!("&dpop_jkt={valid}&dpop_jkt={valid}"),
-                format!(r#", "dpop_jkt":"{valid}", "dpop_jkt":"{valid}""#),
-                false,
-            ),
-            (
-                format!("&dpop_jkt={valid}&dpop_jkt=bad"),
-                format!(r#", "dpop_jkt":"{valid}", "dpop_jkt":"bad""#),
-                false,
-            ),
-            (
-                format!("&dpop_jkt={}", "x".repeat(5000)),
-                format!(r#", "dpop_jkt":"{}""#, "x".repeat(5000)),
-                false,
-            ),
+        for query in [
+            String::new(),
+            "&dpop_jkt=&dpop_jkt=".into(),
+            format!("&dpop_jkt=&dpop%5Fjkt={valid}"),
         ] {
-            for response in [
-                http.api_get(&request, &query).await,
-                http.api_json(&request, &members).await,
-            ] {
-                assert_eq!(response.status(), if allowed { 200 } else { 400 });
-                if allowed {
-                    let body: JsonValue = response.json().await.unwrap();
-                    let consent = &body["DynamicConsentRequested"];
-                    assert_eq!(
-                        consent["background_access"],
-                        profile == DynamicProfile::BackgroundDpop
-                    );
-                    assert_eq!(consent["scopes"], json!(["read"]));
-                }
-            }
-            let browser = http
-                .client
-                .get(format!(
-                    "{}/oauth2/authorise?{}{}",
-                    http.url,
-                    HttpFixture::query(&request),
-                    query
-                ))
-                .header("cookie", http.browser_auth())
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(browser.status(), 303);
-            let location = browser.headers().get("location").unwrap().to_str().unwrap();
-            assert_eq!(location.starts_with("/ui/authorise?tx="), allowed);
-            if !allowed {
-                assert!(location.starts_with("/ui/authorise/failed?opid="));
-                assert!(!browser.headers().contains_key("set-cookie"));
-            }
-            assert!(before == http.fixture.sessions(&http.server).await);
+            let consent = http.first_step(&request, &query).await;
+            assert_eq!(consent["step"], "dynamic_consent");
+            assert_eq!(
+                consent["background_access"],
+                profile == DynamicProfile::BackgroundDpop
+            );
+            assert_eq!(consent["scopes"], json!(["read"]));
         }
-        for members in [
-            r#", "dpop_jkt":null"#,
-            r#", "dpop_jkt":false"#,
-            r#", "dpop_jkt":[]"#,
+        for query in [
+            "&dpop_jkt=bad".into(),
+            format!("&dpop_jkt={valid}&dpop_jkt={valid}"),
+            format!("&dpop_jkt={valid}&dpop_jkt=bad"),
+            format!("&dpop_jkt={}", "x".repeat(5000)),
         ] {
-            assert_eq!(http.api_json(&request, members).await.status(), 400);
+            let response = http.browser_open(&request, &query).await;
+            assert_eq!(response.status(), 303);
+            let location = response.headers()["location"].to_str().unwrap();
+            assert!(location.starts_with("/ui/authorise/failed?opid="));
+            assert!(!response.headers().contains_key("set-cookie"));
         }
-        assert_eq!(
-            http.api_json(&request, r#", "client_id":"duplicate", "dpop_jkt":null"#)
-                .await
-                .status(),
-            422
-        );
-        let mut malformed = request.clone();
-        malformed["redirect_uri"] = json!("not a URL");
-        assert_eq!(
-            http.api_json(&malformed, r#", "dpop_jkt":null"#)
-                .await
-                .status(),
-            422
-        );
         assert!(before == http.fixture.sessions(&http.server).await);
     }
 }
@@ -761,14 +692,8 @@ async fn manual_and_v1_ignore_capture_and_retain_browser_cookie_capacity() {
         }
         let before = http.fixture.sessions(&http.server).await;
         for extra in ["&dpop_jkt=bad", "&dpop_jkt=x&dpop_jkt=x"] {
-            assert_eq!(http.api_get(&request, extra).await.status(), 200);
-        }
-        for extra in [
-            r#", "dpop_jkt":null"#,
-            r#", "dpop_jkt":{}"#,
-            r#", "dpop_jkt":"x", "dpop_jkt":"x""#,
-        ] {
-            assert_eq!(http.api_json(&request, extra).await.status(), 200);
+            let step = http.first_step(&request, extra).await;
+            assert!(step["consent_token"].is_string());
         }
         assert!(before == http.fixture.sessions(&http.server).await);
         // Find the existing 4 KiB transaction-cookie boundary using synthetic
@@ -782,7 +707,7 @@ async fn manual_and_v1_ignore_capture_and_retain_browser_cookie_capacity() {
                 serde_json::from_value(request.clone()).unwrap(),
                 duration_from_epoch_now(),
             );
-            if views::cookies::add_authorise(
+            if cookies::add_authorise(
                 axum_extra::extract::cookie::CookieJar::new(),
                 &http.state,
                 &transaction,
@@ -805,7 +730,7 @@ async fn manual_and_v1_ignore_capture_and_retain_browser_cookie_capacity() {
             )]),
         );
         let transaction =
-            views::cookies::get_signed::<AuthoriseTransaction>(&http.state, &jar, COOKIE_AUTHORISE)
+            cookies::get_signed::<AuthoriseTransaction>(&http.state, &jar, COOKIE_AUTHORISE)
                 .unwrap();
         assert!(serde_json::to_value(transaction)
             .unwrap()
@@ -851,7 +776,7 @@ async fn browser_rejection_expiration_and_uncaptured_v2_never_grant_access() {
         if captured {
             transaction = transaction.with_dpop_jkt(DpopJktCapture::Absent);
         }
-        let jar = views::cookies::add_authorise(
+        let jar = cookies::add_authorise(
             axum_extra::extract::cookie::CookieJar::new(),
             &http.state,
             &transaction,
@@ -912,69 +837,16 @@ async fn unapproved_authorisation_resources_fail_before_browser_state_is_stored(
             "&resource=imaps%3A%2F%2Fmail.example.com",
             "&%72esource=first&resource=second",
         ] {
-            let api = http.api_get(&request, extra).await;
-            assert_eq!(api.status(), 400);
-            assert_eq!(
-                api.json::<JsonValue>().await.unwrap()["error"],
-                "invalid_target"
-            );
-            let browser = http
-                .client
-                .get(format!(
-                    "{}/oauth2/authorise?{}{}",
-                    http.url,
-                    HttpFixture::query(&request),
-                    extra
-                ))
-                .header("cookie", http.browser_auth())
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(browser.status(), 303);
-            let location = browser.headers().get("location").unwrap().to_str().unwrap();
-            let callback = Url::parse(location).unwrap();
-            let mut expected = Url::parse(request["redirect_uri"].as_str().unwrap()).unwrap();
-            expected.set_query(None);
-            let mut actual = callback.clone();
-            actual.set_query(None);
-            assert_eq!(actual, expected);
-            let params: BTreeMap<_, _> = callback.query_pairs().into_owned().collect();
-            assert_eq!(
-                params.get("error").map(String::as_str),
-                Some("invalid_target")
-            );
-            assert_eq!(params.get("state").map(String::as_str), Some("test-state"));
-            assert!(!browser.headers().contains_key("set-cookie"));
+            http.assert_invalid_target(&request, extra).await;
             assert!(before == http.fixture.sessions(&http.server).await);
         }
-        let valueless = http.api_get(&request, "&resource=&resource").await;
-        assert_eq!(valueless.status(), 200);
-        assert!(
-            valueless.json::<JsonValue>().await.unwrap()["DynamicConsentRequested"].is_object()
-        );
-        let api = http
-            .api_json(&request, r#", "resource":"imaps://mail.example.com""#)
-            .await;
-        assert_eq!(api.status(), 400);
-        assert_eq!(
-            api.json::<JsonValue>().await.unwrap()["error"],
-            "invalid_target"
-        );
-        assert!(before == http.fixture.sessions(&http.server).await);
+        let valueless = http.first_step(&request, "&resource=&resource").await;
+        assert_eq!(valueless["step"], "dynamic_consent");
         let mut manual = http.request("service");
         manual["redirect_uri"] = json!("https://service.example.com/cb");
-        assert_eq!(
-            http.api_get(&manual, "&resource=first&resource=second")
-                .await
-                .status(),
-            400
-        );
-        assert_eq!(
-            http.api_json(&manual, r#", "resource":"imaps://mail.example.com""#)
-                .await
-                .status(),
-            400
-        );
+        http.assert_invalid_target(&manual, "&resource=first&resource=second")
+            .await;
+        assert!(before == http.fixture.sessions(&http.server).await);
         let mut invalid = request.clone();
         invalid["redirect_uri"] = json!("https://different.example/redirect");
         let browser = http
@@ -1048,46 +920,25 @@ async fn approved_resource_survives_browser_continuation_and_code_exchange() {
 }
 
 #[tokio::test]
-async fn rejection_post_preserves_issuer_location_without_http_redirect() {
+async fn rejection_names_the_issuer_without_http_redirect() {
     let http = HttpFixture::new().await;
     let client = http.register(DynamicProfile::Interactive).await;
-    let request = http.request(&client);
-    let response: JsonValue = http.api_get(&request, "").await.json().await.unwrap();
-    let consent = response["DynamicConsentRequested"]["consent_token"]
-        .as_str()
-        .unwrap();
     let before = http.fixture.sessions(&http.server).await;
-    for (method, status) in [(reqwest::Method::POST, 200), (reqwest::Method::GET, 302)] {
-        let url = format!("{}/oauth2/authorise/reject", http.url);
-        let builder = http
-            .client
-            .request(method.clone(), url)
-            .bearer_auth(&http.person);
-        let builder = if method == reqwest::Method::POST {
-            builder.form(&[("token", consent)])
-        } else {
-            builder.query(&[("token", consent)])
-        };
-        let response = builder.send().await.unwrap();
-        assert_eq!(response.status(), status);
-        let location = Url::parse(
-            response
-                .headers()
-                .get("location")
-                .unwrap()
-                .to_str()
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(location
-            .query_pairs()
-            .any(|(key, value)| key == "error" && value == "access_denied"));
-        assert!(location
-            .query_pairs()
-            .any(|(key, value)| key == "iss"
-                && value == "https://idm.example.com/oauth2/openid/service"));
-        assert!(before == http.fixture.sessions(&http.server).await);
-    }
+    let (tx, cookie) = http.browser_begin(&http.request(&client), "").await;
+    let consent: JsonValue = http.next(&tx, &cookie).await.json().await.unwrap();
+    let token = consent["consent_token"].as_str().unwrap();
+    let response = http.decision(&tx, &cookie, token, false).await;
+    assert_eq!(response.status(), 200);
+    assert!(!response.headers().contains_key("location"));
+    let step: JsonValue = response.json().await.unwrap();
+    let location = Url::parse(step["location"].as_str().unwrap()).unwrap();
+    let params: BTreeMap<_, _> = location.query_pairs().into_owned().collect();
+    assert_eq!(params["error"], "access_denied");
+    assert_eq!(
+        params["iss"],
+        "https://idm.example.com/oauth2/openid/service"
+    );
+    assert!(before == http.fixture.sessions(&http.server).await);
 }
 
 #[tokio::test]

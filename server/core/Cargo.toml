@@ -19,11 +19,8 @@ default = []
 dev-oauth2-device-flow = []
 
 [dependencies]
-askama = { workspace = true }
-askama_web = { workspace = true, features = ["axum-0.8"] }
 axum = { workspace = true }
-axum-htmx = { workspace = true }
-axum-extra = { workspace = true, features = ["form"] }
+axum-extra = { workspace = true }
 axum-macros = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
@@ -46,7 +43,6 @@ kanidm_lib_file_permissions = { workspace = true }
 ldap3_proto = { workspace = true }
 libc = { workspace = true }
 opentelemetry = { workspace = true, features = ["logs"] }
-qrcode = { workspace = true, features = ["svg"] }
 regex = { workspace = true }
 reqwest = { workspace = true }
 rustls = { workspace = true }
@@ -56,8 +52,6 @@ serde_json = { workspace = true }
 serde_with = { workspace = true }
 serde_urlencoded = { workspace = true }
 sketching = { workspace = true }
-sshkeys = { workspace = true }
-sshkey-attest = { workspace = true }
 time = { workspace = true, features = [
     "serde",
     "std",
@@ -70,7 +64,6 @@ tokio-util = { workspace = true, features = ["codec"] }
 toml = { workspace = true }
 tower = { workspace = true, features = ["tokio-stream", "tracing"] }
 tower-http = { workspace = true, features = [
-    "compression-gzip",
     "fs",
     "tokio",
     "trace",
@@ -91,12 +84,6 @@ utoipa = { workspace = true, features = [
     "uuid",
 ] }
 utoipa-swagger-ui = { workspace = true, default-features = false, features = ["axum"] }
-
-webauthn-rs = { workspace = true, features = [
-    "resident-key-support",
-    "preview-features",
-    "danger-credential-internals",
-] }
 
 [dev-dependencies]
 walkdir = { workspace = true }

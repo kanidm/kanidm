@@ -49,11 +49,6 @@ run: ## Run the test/dev server
 run:
 	scripts/run_insecure_dev_server.sh
 
-.PHONY: run_htmx
-run_htmx: ## Run in HTMX mode
-run_htmx:
-	KANI_CARGO_OPTS="--features kanidmd_core/ui_htmx" scripts/run_insecure_dev_server.sh
-
 .PHONY: build/web-client
 build/web-client: ## Build the web client into the directory that kanidmd serves it from
 build/web-client:
@@ -350,23 +345,6 @@ coveralls:
 	cargo tarpaulin --coveralls $(COVERALLS_REPO_TOKEN)
 	@echo "Coveralls repo information is at https://coveralls.io/github/kanidm/kanidm"
 
-
-.PHONY: eslint
-eslint: ## Run eslint on the UI javascript things
-eslint:
-	@echo "################################"
-	@echo "   Running eslint..."
-	@echo "################################"
-	cd server/core && find ./static -name '*js' -not -path '*/external/*' -not -path '*/web-client/*' -exec pnpm exec eslint "{}" \;
-	@echo "################################"
-	@echo "Done!"
-
-.PHONY: prettier
-prettier: ## Run prettier on the UI javascript things and write back changes
-prettier:
-	@echo "   Running prettier..."
-	cd server/core && pnpm run prettier:fix
-	@echo "Done!"
 
 .PHONY: publish
 publish: ## Publish to crates.io

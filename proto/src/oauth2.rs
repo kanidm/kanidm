@@ -130,43 +130,6 @@ pub struct AuthorisationRequestOidc {
     pub acr: Option<String>,
 }
 
-/// In response to an Authorisation request, the user may be prompted to consent to the
-/// scopes requested by the OAuth2 client. If they have previously consented, they will
-/// immediately proceed.
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub enum AuthorisationResponse {
-    ConsentRequested {
-        // A pretty-name of the client
-        client_name: String,
-        // A list of scopes requested / to be issued.
-        scopes: BTreeSet<String>,
-        // Extra PII that may be requested
-        pii_scopes: BTreeSet<String>,
-        // The users displayname (?)
-        // pub display_name: String,
-        // The token we need to be given back to allow this to proceed
-        consent_token: String,
-    },
-    /// The client registered itself, so nobody has checked what it claims to be. This is separate
-    /// from `ConsentRequested` so that it can't be presented as a client that an administrator
-    /// configured.
-    DynamicConsentRequested {
-        /// The administrator's name for the service that the client wants to access.
-        service_name: String,
-        /// The name that the application chose for itself.
-        unverified_label: Option<String>,
-        registration: Uuid,
-        /// The account that is giving access.
-        account: String,
-        scopes: BTreeSet<String>,
-        pii_scopes: BTreeSet<String>,
-        /// The client can keep its access while the person isn't present.
-        background_access: bool,
-        consent_token: String,
-    },
-    Permitted,
-}
-
 #[serde_as]
 #[skip_serializing_none]
 #[derive(Serialize, Deserialize, Debug)]

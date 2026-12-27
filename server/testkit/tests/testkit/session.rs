@@ -292,27 +292,11 @@ pub(crate) fn assert_session_cookies_cleared(response: &Response) {
     assert!(bearer.iter().any(|c| is_host_only(c)));
     assert!(bearer.iter().any(|c| has_attribute(c, "Domain=localhost")));
 
-    for name in ["o2-authreq", "cu-session-token"] {
-        let cookie = find_cookie(&cookies, name);
-        assert!(has_attribute(cookie, "Path=/"));
-        assert!(has_attribute(cookie, "Domain=localhost"));
-    }
-
     assert_login_cookie(find_cookie(&cookies, COOKIE_LOGIN));
     assert_authorise_cookie(find_cookie(&cookies, COOKIE_AUTHORISE));
 
-    // API clients that receive a token and the web UI each have their own.
-    let login: Vec<_> = cookies
-        .iter()
-        .filter(|c| c.starts_with("auth-session-id="))
-        .collect();
-    assert_eq!(login.len(), 2);
-    assert!(login
-        .iter()
-        .any(|c| has_attribute(c, "Path=/v1") && is_host_only(c)));
-    assert!(login
-        .iter()
-        .any(|c| has_attribute(c, "Path=/") && has_attribute(c, "Domain=localhost")));
+    let login = find_cookie(&cookies, "auth-session-id");
+    assert!(has_attribute(login, "Path=/v1") && is_host_only(login));
 }
 
 /// Create a person, whose sessions must be elevated to make changes. The built-in administrators
@@ -478,20 +462,9 @@ async fn test_session_expiry_and_revocation(rsclient: &KanidmClient) {
     sleep(Duration::from_secs(3)).await;
     assert_eq!(browser.session(Some(&bearer)).await, expired);
 
-    // The profile page leads to the login page.
-    let response = browser
-        .send(Method::GET, "/ui/profile", Some(&bearer))
-        .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(response.headers()[header::LOCATION], "/ui");
-
-    for (method, path, status) in [
-        (Method::POST, "/v1/logout", StatusCode::OK),
-        (Method::GET, "/v1/logout", StatusCode::OK),
-        (Method::GET, "/ui/logout", StatusCode::SEE_OTHER),
-    ] {
-        let response = browser.send(method, path, Some(&bearer)).await;
-        assert_eq!(response.status(), status);
+    for method in [Method::POST, Method::GET] {
+        let response = browser.send(method, "/v1/logout", Some(&bearer)).await;
+        assert_eq!(response.status(), StatusCode::OK);
         assert_session_cookies_cleared(&response);
     }
 }
@@ -643,13 +616,10 @@ async fn test_site_info(rsclient: &KanidmClient) {
         })
     );
 
-    // The current UI continues to use the existing address.
-    for path in ["/v1/site/image", "/ui/images/domain"] {
-        let response = browser.send(Method::GET, path, None).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
-        assert_eq!(response.bytes().await.expect("No image"), image);
-    }
+    let response = browser.send(Method::GET, "/v1/site/image", None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(response.bytes().await.expect("No image"), image);
 }
 
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
@@ -658,25 +628,17 @@ async fn test_logout(rsclient: &KanidmClient) {
     create_person(rsclient).await;
 
     let mut ended = Vec::new();
-    for (method, path) in [
-        (Method::POST, "/v1/logout"),
-        (Method::GET, "/v1/logout"),
-        (Method::GET, "/ui/logout"),
-    ] {
+    for method in [Method::POST, Method::GET] {
         let bearer = browser
             .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
             .await;
 
         // This is safe to repeat, and to call without a session.
         for cookie in [Some(bearer.as_str()), Some(bearer.as_str()), None] {
-            let response = browser.send(method.clone(), path, cookie).await;
+            let response = browser.send(method.clone(), "/v1/logout", cookie).await;
             assert_session_cookies_cleared(&response);
-            if path == "/v1/logout" {
-                assert_eq!(response.status(), StatusCode::OK);
-                assert_eq!(response.text().await.expect("No body"), "null");
-            } else {
-                assert_eq!(response.status(), StatusCode::SEE_OTHER);
-            }
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.text().await.expect("No body"), "null");
         }
 
         // The server ended the session. It did not only clear the cookie.
@@ -692,7 +654,7 @@ async fn test_logout(rsclient: &KanidmClient) {
     let bearer = browser
         .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
         .await;
-    recorded_sessions(&browser, &bearer, 4).await;
+    recorded_sessions(&browser, &bearer, 3).await;
     for ended in ended {
         assert_eq!(
             browser.session(Some(&ended)).await,
@@ -792,145 +754,6 @@ async fn test_origin_check_api(rsclient: &KanidmClient) {
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(set_cookies(&response).is_empty());
     }
-}
-
-/// Log in and make a change with the current UI, as a browser does.
-#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
-async fn test_origin_check_web_ui(rsclient: &KanidmClient) {
-    let browser = Browser::new(rsclient);
-    login_put_admin_idm_admins(rsclient).await;
-
-    let post = async |path: &str, form: Value, cookie: Option<&str>, site: (&str, &str)| {
-        browser
-            .bare(Method::POST, path, cookie)
-            .header(site.0, site.1)
-            .header("hx-request", "true")
-            .form(&form)
-            .send()
-            .await
-            .expect("Failed to send form")
-    };
-
-    let begin = json!({ "username": IDM_ADMIN_TEST_USER });
-    for site in [SAME_SITE, CROSS_SITE] {
-        let response = post("/ui/login/begin", begin.clone(), None, site).await;
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert!(set_cookies(&response).is_empty());
-    }
-
-    let response = post("/ui/login/begin", begin, None, SAME_ORIGIN).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let cookies = set_cookies(&response);
-    let login_cookie = cookie_pair(find_cookie(&cookies, "auth-session-id"));
-
-    let response = post(
-        "/ui/login/pw",
-        json!({ "password": IDM_ADMIN_TEST_PASSWORD }),
-        Some(login_cookie),
-        SAME_ORIGIN,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(response.headers()[header::LOCATION], "/ui/apps");
-
-    // The same cookie that the JSON API sets.
-    let cookies = set_cookies(&response);
-    let bearer = find_cookie(&cookies, "bearer");
-    assert!(has_attribute(bearer, "HttpOnly"));
-    assert!(has_attribute(bearer, "SameSite=Lax"));
-    assert!(has_attribute(bearer, "Path=/"));
-    assert!(bearer.contains("Max-Age="));
-    assert!(is_host_only(bearer));
-    let bearer = cookie_pair(bearer);
-
-    // Links from other sites continue to work.
-    let response = browser
-        .bare(Method::GET, "/ui/apps", Some(bearer))
-        .header(CROSS_SITE.0, CROSS_SITE.1)
-        .send()
-        .await
-        .expect("Failed to send request");
-    assert_eq!(response.status(), StatusCode::OK);
-
-    for (site, status) in [
-        (SAME_SITE, StatusCode::FORBIDDEN),
-        (CROSS_SITE, StatusCode::FORBIDDEN),
-        (SAME_ORIGIN, StatusCode::OK),
-    ] {
-        let form = json!({ "name": "test_ui_group" });
-        let response = post("/ui/api/admin/group/create", form, Some(bearer), site).await;
-        assert_eq!(response.status(), status);
-        assert_eq!(
-            rsclient
-                .idm_group_get("test_ui_group")
-                .await
-                .expect("Failed to get group")
-                .is_some(),
-            status == StatusCode::OK
-        );
-    }
-
-    let response = browser
-        .bare(Method::GET, "/ui/logout", Some(bearer))
-        .header(CROSS_SITE.0, CROSS_SITE.1)
-        .send()
-        .await
-        .expect("Failed to send request");
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert!(set_cookies(&response).is_empty());
-}
-
-/// These pages begin a credential change when they are opened, so a link from another site goes to
-/// the profile page instead.
-#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
-async fn test_origin_check_credential_pages(rsclient: &KanidmClient) {
-    let browser = Browser::new(rsclient);
-    create_person(rsclient).await;
-    let bearer = browser
-        .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
-        .await;
-    recorded_sessions(&browser, &bearer, 1).await;
-    let bearer = browser
-        .cookie_reauth(&bearer, NOT_ADMIN_TEST_PASSWORD)
-        .await;
-
-    for path in ["/ui/enrol", "/ui/update_credentials"] {
-        for site in [SAME_SITE, CROSS_SITE] {
-            let response = browser
-                .bare(Method::GET, path, Some(&bearer))
-                .header(site.0, site.1)
-                .send()
-                .await
-                .expect("Failed to send request");
-            assert_eq!(response.status(), StatusCode::SEE_OTHER);
-            assert_eq!(response.headers()[header::LOCATION], "/ui/profile");
-            assert!(set_cookies(&response).is_empty());
-        }
-        let response = browser.send(Method::GET, path, Some(&bearer)).await;
-        assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    // The user can continue from there.
-    let response = browser
-        .bare(Method::GET, "/ui/profile", Some(&bearer))
-        .header(CROSS_SITE.0, CROSS_SITE.1)
-        .send()
-        .await
-        .expect("Failed to send request");
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = response.text().await.expect("No body");
-    assert!(body.contains("/ui/enrol") && body.contains("/ui/update_credentials"));
-
-    // If the session has ended, it leads to the login page.
-    let response = browser
-        .send(Method::POST, "/v1/logout", Some(&bearer))
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let response = browser
-        .send(Method::GET, "/ui/profile", Some(&bearer))
-        .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(response.headers()[header::LOCATION], "/ui");
 }
 
 /// kanidm_client stores the in-progress login cookie. This must not affect the requests that

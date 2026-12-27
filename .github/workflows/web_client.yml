@@ -90,11 +90,9 @@ jobs:
         run: pnpm exec playwright install --with-deps --only-shell chromium
       - name: Build kanidmd
         run: cargo build --locked -p daemon --bin kanidmd
-      - name: Build and run browser tests
+      - name: Build and test the pages that kanidmd serves
         run: pnpm run test:kanidmd
-      - name: Test the pages that kanidmd serves itself
-        run: pnpm run test:served
-      - name: Test the pages that a read-only replica serves itself
+      - name: Test the pages that a read-only replica serves
         env:
           SERVER_ROLE: ReadOnlyReplica
-        run: pnpm run test:served
+        run: pnpm run test:kanidmd

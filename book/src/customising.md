@@ -52,17 +52,5 @@ kanidm system oauth2 remove-image <NAME> -D idm_admin
 
 ## Custom CSS
 
-You can mount a custom CSS file over `/hpkg/override.css` in the container to add your own styles. For example with
-Docker:
-
-```bash
-docker run \
-    -p 443:8443 \
-    -v kanidmd:/data \
-    --mount type=bind,src=./your/override.css,dst=/hpkg/override.css \
-    kanidm/server:latest
-```
-
-This file has no effect on the sign-in and approval pages for applications that
-[registered themselves](developers/designs/oauth2_dynamic_registration.md). Those pages show the site display name and
-image.
+Custom styles are not supported. Earlier versions loaded a file mounted at `/hpkg/override.css`. It no longer has any
+effect, so you can remove the mount. The site display name and image above still apply to every page.

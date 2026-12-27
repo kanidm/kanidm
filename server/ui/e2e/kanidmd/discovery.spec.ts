@@ -2,20 +2,15 @@ import type { APIRequestContext, Page } from "@playwright/test";
 import { createHash, randomBytes } from "node:crypto";
 import * as v from "valibot";
 import type { Application } from "../../dev/accounts.ts";
-import {
-  CONTENT_SECURITY_POLICY,
-  LOCK_PORT,
-  SERVER_ORIGIN,
-  type Login,
-} from "../../dev/settings.ts";
-import { expect, test as base, uniqueName } from "../kanidmd/accounts.ts";
-import { button, enterUsername, field, heading } from "../kanidmd/pages.ts";
+import { CONTENT_SECURITY_POLICY, LOCK_PORT, type Login } from "../../dev/settings.ts";
 import { checkAccessibility } from "../mock/accessibility.ts";
+import { expect, test as base, uniqueName } from "./accounts.ts";
+import { button, enterUsername, expectSignedIn, field, heading } from "./pages.ts";
 
-/**
- * Applications that only know the issuer, with the pages that kanidmd serves itself. Until cutover
- * those are only the pages of this client that they need, and every other page is of the older UI.
- */
+/** Applications that only know the issuer, and learn every other address from it. */
+
+// These would contain authorisation codes and tokens.
+base.use({ trace: "off" });
 
 const SERVICE = "Project directory";
 const LABEL = "Synthetic client";
@@ -107,17 +102,26 @@ async function openClient(page: Page, address: string, pathname: string) {
 }
 
 /** Begin without a session, and sign in on the page that opens. */
-async function signInToConsent(page: Page, address: string, { username, password }: Login) {
-  await page.route(`${NATIVE}?*`, (route) =>
+async function signInTo(
+  page: Page,
+  { address, callback }: Authorisation,
+  { username, password }: Login,
+) {
+  await page.route(`${callback}?*`, (route) =>
     route.fulfill({ contentType: "text/html", body: "<h1>Callback</h1>" }),
   );
   await openClient(page, address, "/ui/authorise");
+  await expect(page.getByRole("main")).toContainText(`to continue to ${SERVICE}`);
   await enterUsername(page, username);
   await field(page, "Password").fill(password);
   await button(page, "Sign in").click();
+}
+
+async function signInToConsent(page: Page, attempt: Authorisation, person: Login) {
+  await signInTo(page, attempt, person);
   await expect(heading(page)).toHaveText(`Allow an unverified app to access ${SERVICE}?`);
   const main = page.getByRole("main");
-  await expect(main).toContainText(username);
+  await expect(main).toContainText(person.username);
   await expect(main.getByText(LABEL, { exact: true })).toBeVisible();
   await expect(main).toContainText("The app chose this name itself, and nobody has checked it.");
   await expect(main.getByText(SCOPE, { exact: true })).toBeVisible();
@@ -159,9 +163,6 @@ function expectOnlyCallback(problems: string[], callback: string) {
   expect(problems.splice(0)).toEqual([`Request to another origin: ${new URL(callback).origin}`]);
 }
 
-/** The older UI answers, as this client has no such button. */
-const olderLogin = (page: Page) => button(page, "Begin");
-
 test("allow an application that registered itself", async ({
   accounts,
   app,
@@ -172,7 +173,7 @@ test("allow an application that registered itself", async ({
   request,
 }) => {
   const attempt = authorisation(metadata, await register(request, metadata), NATIVE);
-  await signInToConsent(page, attempt.address, person);
+  await signInToConsent(page, attempt, person);
   await checkAccessibility(page);
   expect(await accounts.dynamicGrants(app)).toEqual([]);
 
@@ -197,7 +198,7 @@ test("deny an application that registered itself", async ({
   request,
 }) => {
   const attempt = authorisation(metadata, await register(request, metadata), NATIVE);
-  await signInToConsent(page, attempt.address, person);
+  await signInToConsent(page, attempt, person);
   const transaction = page.url();
   await button(page, "Deny access").click();
   await expect(heading(page)).toHaveText("Callback");
@@ -207,12 +208,11 @@ test("deny an application that registered itself", async ({
   expect(code === null).toBe(true);
   expect(await accounts.dynamicGrants(app)).toEqual([]);
 
-  // The person is still signed in, also in the older UI.
+  // The person is still signed in.
   await openClient(page, transaction, "/ui/authorise");
   await expect(heading(page)).toHaveText("This sign-in can't continue");
   await page.getByRole("link", { name: "Go to applications" }).click();
-  await expect(page).toHaveURL("/ui/apps");
-  await expect(page.getByRole("heading", { name: "Applications", level: 2 })).toBeVisible();
+  await expectSignedIn(page, person.username);
 });
 
 for (const [name, change] of [
@@ -231,53 +231,12 @@ for (const [name, change] of [
       new URL(page.url()).searchParams.get("opid") ?? "none",
     );
     await page.getByRole("link", { name: "Go to applications" }).click();
-    await expect(olderLogin(page)).toBeVisible();
+    await expect(field(page, "Username")).toBeVisible();
     await expect(page).toHaveURL("/ui/login");
   });
 }
 
-test("the links of the login lead to the older UI", async ({ metadata, page, request }) => {
-  const attempt = authorisation(metadata, await register(request, metadata), NATIVE);
-  for (const [name, path] of [
-    ["Can't sign in?", "/ui/recover"],
-    ["Request an account", "/ui/signup"],
-  ] as const) {
-    await openClient(page, attempt.address, "/ui/authorise");
-    const document = page.waitForResponse((response) => response.url() === SERVER_ORIGIN + path);
-    await page.getByRole("link", { name, exact: true }).click();
-    expect((await document).status()).toBe(200);
-    await expect(page.locator("#root")).toHaveCount(0);
-  }
-});
-
-test("the page of an external provider that failed", async ({ page }) => {
-  await openClient(page, "/ui/login/external-failed", "/ui/login/external-failed");
-  await expect(heading(page)).toHaveText("Signing in didn't finish");
-  await page.getByRole("link", { name: "Try again" }).click();
-  await expect(olderLogin(page)).toBeVisible();
-});
-
-test("the tab icon", async ({ page }) => {
-  await openClient(page, "/ui/login/external-failed", "/ui/login/external-failed");
-  const icon = (await page.locator('link[rel="icon"]').getAttribute("href")) ?? "none";
-  expect(icon).toMatch(/^\/ui\/assets\//);
-  const response = await page.request.get(icon);
-  expect(response.status()).toBe(200);
-  expect(response.headers()["content-type"]).toBe("image/svg+xml");
-});
-
-test("the files of the older UI don't include this client", async ({ request }) => {
-  const index = await (await request.get("/ui/authorise")).text();
-  const [asset] = /assets\/[^"]+\.js/.exec(index) ?? [];
-  if (!asset) throw new Error("Missing asset");
-  expect((await request.get(`/ui/${asset}`)).status()).toBe(200);
-  for (const file of ["index.html", asset]) {
-    expect((await request.get(`/pkg/web-client/${file}`)).status()).toBe(404);
-  }
-  expect((await request.get("/pkg/style.css")).status()).toBe(200);
-});
-
-test("the client of the service itself uses the older UI", async ({
+test("the client of the service itself", async ({
   accounts,
   app,
   metadata,
@@ -287,22 +246,13 @@ test("the client of the service itself uses the older UI", async ({
   request,
 }) => {
   const attempt = authorisation(metadata, app.name, MANUAL);
-  await page.goto(attempt.address);
-  await expect(page.getByRole("main")).toContainText(`Authenticate to access ${SERVICE}`);
-  await field(page, "Username").fill(person.username);
-  await olderLogin(page).click();
-  await field(page, "Password").fill(person.password);
-  await button(page, "Submit").click();
-  await expect(
-    page.getByRole("heading", { name: `Consent to Proceed to ${SERVICE}` }),
-  ).toBeVisible();
-
-  // Playwright can't answer a request that follows a redirect, so the browser can't open this.
-  const callback = page.waitForRequest((sent) => sent.url().startsWith(`${MANUAL}?`));
-  await button(page, "Proceed").click();
-  const { code, error } = answerIn((await callback).url(), attempt, metadata);
+  await signInTo(page, attempt, person);
+  await expect(heading(page)).toHaveText(`Continue to ${SERVICE}?`);
+  await button(page, "Continue").click();
+  await expect(heading(page)).toHaveText("Callback");
+  expectOnlyCallback(problems, MANUAL);
+  const { code, error } = answerIn(page.url(), attempt, metadata);
   expect(error).toBeNull();
   await expectTokens(request, metadata, attempt, code);
-  expectOnlyCallback(problems, MANUAL);
   expect(await accounts.dynamicGrants(app)).toEqual([]);
 });

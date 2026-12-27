@@ -8,7 +8,13 @@ use kanidm_proto::internal::ImageValue;
 use kanidmd_lib::{prelude::APPLICATION_JSON, status::StatusRequestEvent};
 use url::Url;
 
-use super::{middleware::KOpId, views::constants::Urls, ServerState};
+use super::{middleware::KOpId, ServerState};
+
+pub(super) const WELL_KNOWN_CHANGE_PASSWORD_PATH: &str = "/.well-known/change-password";
+pub(super) const WELL_KNOWN_PASSKEY_ENDPOINTS_PATH: &str = "/.well-known/passkey-endpoints";
+
+/// The page of the web client to manage credentials.
+const CREDENTIALS_PATH: &str = "/ui/credentials";
 
 /// A person who opens an uploaded SVG by its address would otherwise see it as a document of this
 /// site. This policy has no effect on how pages show the image.
@@ -74,14 +80,14 @@ pub async fn robots_txt() -> impl IntoResponse {
 
 #[utoipa::path(
     get,
-    path = Urls::WellKnownChangePassword.as_ref(),
+    path = WELL_KNOWN_CHANGE_PASSWORD_PATH,
     responses(
         (status = 303, description = "See other"),
     ),
     tag = "ui",
 )]
 pub async fn redirect_to_update_credentials() -> impl IntoResponse {
-    Redirect::to(Urls::UpdateCredentials.as_ref())
+    Redirect::to(CREDENTIALS_PATH)
 }
 
 #[serde_with::skip_serializing_none]
@@ -95,7 +101,7 @@ struct WellKnownPasskeyEndpoints {
 
 pub async fn passkey_endpoints(State(state): State<ServerState>) -> impl IntoResponse {
     let mut manage = state.origin;
-    manage.set_path("/ui/update_credentials");
+    manage.set_path(CREDENTIALS_PATH);
 
     Json(WellKnownPasskeyEndpoints {
         enroll: None,

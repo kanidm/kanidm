@@ -6,7 +6,6 @@ use crate::https::{
     errors::WebError,
     extractors::ClientConnInfo,
     middleware::{caching::set_dont_cache, KOpId},
-    views::constants::Urls,
 };
 use axum::{
     body::Body,
@@ -16,26 +15,23 @@ use axum::{
         Method, Request,
     },
     middleware::Next,
-    response::{IntoResponse, Redirect, Response},
+    response::{IntoResponse, Response},
 };
 use axum_extra::extract::cookie::CookieJar;
 use kanidm_proto::internal::{
     OperationError, COOKIE_AUTHORISE, COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN,
-    COOKIE_CSRF_NONCE, COOKIE_CU_SESSION_TOKEN, COOKIE_LOGIN, COOKIE_OAUTH2_REQ, COOKIE_USERNAME,
+    COOKIE_CSRF_NONCE, COOKIE_LOGIN,
 };
 use url::Url;
 
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 
 /// Every cookie we set, except [COOKIE_AUTH_SESSION_ID].
-const KANIDM_COOKIES: [&str; 7] = [
+const KANIDM_COOKIES: [&str; 4] = [
     COOKIE_BEARER_TOKEN,
     COOKIE_AUTHORISE,
     COOKIE_LOGIN,
-    COOKIE_CU_SESSION_TOKEN,
-    COOKIE_OAUTH2_REQ,
     COOKIE_CSRF_NONCE,
-    COOKIE_USERNAME,
 ];
 
 /// The state is the configured origin of this server.
@@ -65,13 +61,7 @@ pub async fn origin_check_layer(
         // Log the path only. The query and headers can contain tokens.
         warn!(?eventid, %path, "Rejected a request that did not come from our own origin");
 
-        let mut response = if is_read(request.method()) && opens_credential_change(path) {
-            // A person can follow a link to these pages. Show them the profile page, which changes
-            // nothing and links to both, so that they choose to continue.
-            Redirect::to(Urls::Profile.as_ref()).into_response()
-        } else {
-            WebError::from(OperationError::AccessDenied).into_response()
-        };
+        let mut response = WebError::from(OperationError::AccessDenied).into_response();
         set_dont_cache(&mut response);
         response
     }
@@ -83,20 +73,11 @@ fn is_read(method: &Method) -> bool {
 
 /// Does this check apply to the route at all?
 ///
-/// Pages under `/ui` must remain reachable by links from other sites, such as those in emails
-/// and from OAuth2 clients, unless opening them makes a change. The OAuth2 protocol endpoints do
-/// not accept cookies.
-fn is_covered(method: &Method, path: &str) -> bool {
-    path.starts_with("/v1/")
-        || path.starts_with("/scim/v1/")
-        || path == "/ui/logout"
-        || opens_credential_change(path)
-        || (path.starts_with("/ui/") && !is_read(method))
-}
-
-/// Pages of the web UI that begin a credential change as soon as they are opened.
-fn opens_credential_change(path: &str) -> bool {
-    path == Urls::EnrolDevice.as_ref() || path == Urls::UpdateCredentials.as_ref()
+/// Other sites, such as those in emails and OAuth2 clients, send browsers to `/ui`,
+/// `/oauth2/authorise` and `/oauth2/callback`, so these must remain reachable. Every address under
+/// `/ui` has the same static content. The OAuth2 protocol endpoints do not accept cookies.
+fn is_covered(path: &str) -> bool {
+    path.starts_with("/v1/") || path.starts_with("/scim/v1/")
 }
 
 /// Routes that set or clear a cookie for any caller, such as that of the session. These don't
@@ -104,8 +85,8 @@ fn opens_credential_change(path: &str) -> bool {
 fn changes_browser_cookies(path: &str) -> bool {
     matches!(
         path,
-        "/v1/auth" | "/v1/logout" | "/v1/account_request/_challenge" | "/ui/logout"
-    ) || path.starts_with("/ui/login/")
+        "/v1/auth" | "/v1/logout" | "/v1/account_request/_challenge"
+    )
 }
 
 /// Check a header that must have exactly one value. This is none if the header is not present.
@@ -128,7 +109,7 @@ fn is_allowed(
 ) -> bool {
     // Browsers don't attach this header by themselves, and when it is present the extractors
     // ignore the bearer cookie.
-    if !is_covered(method, path) || headers.contains_key(AUTHORIZATION) {
+    if !is_covered(path) || headers.contains_key(AUTHORIZATION) {
         return true;
     }
 
@@ -157,10 +138,9 @@ fn is_allowed(
     // Neither header is present, so this is not a current browser.
     //
     // Client certificates don't cause a rejection here as they have non-browser users. Nor does
-    // the in-progress login cookie outside of the web UI: kanidm_client stores it, and only
-    // /v1/auth uses it there.
-    let requires_browser = has_kanidm_cookie || (has_login_cookie && path.starts_with("/ui/"));
-    is_read(method) || path == "/v1/auth" || !requires_browser
+    // the in-progress login cookie of API clients: kanidm_client stores it, and only /v1/auth uses
+    // it.
+    is_read(method) || path == "/v1/auth" || !has_kanidm_cookie
 }
 
 #[cfg(test)]
@@ -272,10 +252,6 @@ mod tests {
         assert!(check(&Method::HEAD, "/v1/person", &[BEARER]));
         assert!(!check(&Method::POST, "/v1/person", &[BEARER]));
         assert!(!check(&Method::POST, "/v1/logout", &[BEARER]));
-        assert!(!check(&Method::POST, "/ui/radius/generate", &[BEARER]));
-        // The web UI uses its login cookie to continue a login.
-        assert!(!check(&Method::POST, "/ui/login/pw", &[LOGIN]));
-        assert!(check(&Method::POST, "/ui/login/pw", &[LOGIN, SAME_ORIGIN]));
         // kanidm_client may still hold the cookie of an earlier login.
         assert!(check(
             &Method::POST,
@@ -323,12 +299,7 @@ mod tests {
     #[test]
     fn login_and_logout() {
         // These have an effect without a credential.
-        for path in [
-            "/v1/auth",
-            "/v1/logout",
-            "/v1/account_request/_challenge",
-            "/ui/login/begin",
-        ] {
+        for path in ["/v1/auth", "/v1/logout", "/v1/account_request/_challenge"] {
             assert!(check(&Method::POST, path, &[]));
             assert!(check(&Method::POST, path, &[SAME_ORIGIN]));
             assert!(check(&Method::POST, path, &[OUR_ORIGIN]));
@@ -385,29 +356,18 @@ mod tests {
     }
 
     #[test]
-    fn web_ui() {
-        // Navigation from other sites continues to work.
+    fn navigation_from_other_sites() {
         for path in [
+            "/",
             "/ui",
-            "/ui/oauth2",
-            "/ui/oauth2/resume",
-            "/ui/login/oauth2_landing",
+            "/ui/",
             "/ui/reset",
+            "/ui/credentials",
             "/ui/apps",
             "/oauth2/authorise",
         ] {
-            assert!(check(&Method::GET, path, &[BEARER, CROSS_SITE]));
+            assert!(check(&Method::GET, path, &[BEARER, CROSS_SITE]), "{path}");
         }
-
-        for path in ["/ui/oauth2/consent", "/ui/api/admin/group/create"] {
-            assert!(check(&Method::POST, path, &[BEARER, SAME_ORIGIN]));
-            assert!(!check(&Method::POST, path, &[BEARER, SAME_SITE]));
-            assert!(!check(&Method::POST, path, &[BEARER, CROSS_SITE]));
-        }
-
-        assert!(check(&Method::GET, "/ui/logout", &[BEARER, SAME_ORIGIN]));
-        assert!(check(&Method::GET, "/ui/logout", &[BEARER, USER_INITIATED]));
-        assert!(!check(&Method::GET, "/ui/logout", &[BEARER, CROSS_SITE]));
     }
 
     /// Confirm that the layer finds the certificate that the connection was made with.
@@ -470,40 +430,6 @@ mod tests {
                 }
                 let origin = Url::parse(OUR_ORIGIN.1).expect("Invalid origin");
                 assert!(!is_allowed(&method, "/v1/person", &headers, false, &origin));
-            }
-        }
-    }
-
-    /// Opening these pages makes a change, but people can also follow links to them.
-    #[tokio::test]
-    async fn credential_change_pages() {
-        let origin = Url::parse(OUR_ORIGIN.1).expect("Invalid origin");
-        let mut app: Router = Router::new()
-            .fallback(|| async { StatusCode::NO_CONTENT })
-            .layer(from_fn_with_state(origin, origin_check_layer));
-
-        for path in ["/ui/enrol", "/ui/update_credentials"] {
-            for method in [Method::GET, Method::HEAD] {
-                for (site, expect) in [
-                    (SAME_ORIGIN, StatusCode::NO_CONTENT),
-                    (USER_INITIATED, StatusCode::NO_CONTENT),
-                    (SAME_SITE, StatusCode::SEE_OTHER),
-                    (CROSS_SITE, StatusCode::SEE_OTHER),
-                ] {
-                    let request = Request::builder()
-                        .method(&method)
-                        .uri(path)
-                        .header(BEARER.0, BEARER.1)
-                        .header(site.0, site.1)
-                        .body(Body::empty())
-                        .expect("Invalid request");
-                    let response = app.call(request).await.expect("Infallible");
-                    assert_eq!(response.status(), expect);
-                    if expect == StatusCode::SEE_OTHER {
-                        assert_eq!(response.headers()["location"], "/ui/profile");
-                        assert!(response.headers().contains_key("cache-control"));
-                    }
-                }
             }
         }
     }

@@ -1,4 +1,4 @@
-use self::{extractors::ClientConnInfo, javascript::*};
+use self::extractors::ClientConnInfo;
 use crate::{
     actors::{QueryServerReadV1, QueryServerWriteV1},
     config::{AddressSet, Configuration, HttpVersions, ServerRole, TcpAddressInfo},
@@ -8,7 +8,7 @@ use crate::{
 use axum::{
     body::Body,
     extract::connect_info::IntoMakeServiceWithConnectInfo,
-    http::{HeaderMap, HeaderValue, Request, StatusCode},
+    http::{HeaderMap, Request, StatusCode},
     middleware::{from_fn, from_fn_with_state},
     response::{IntoResponse, Redirect, Response},
     routing::*,
@@ -25,15 +25,14 @@ use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use kanidm_proto::{constants::KSESSIONID, internal::COOKIE_AUTH_SESSION_ID};
 use kanidmd_lib::{
-    idm::{authentication::ClientCertInfo, oauth2_client::OAUTH2_CLIENT_CALLBACK_PATH},
+    idm::{
+        authentication::ClientCertInfo, oauth2_client::OAUTH2_CLIENT_AUTHORISATION_RESPONSE_PATH,
+    },
     status::StatusActor,
 };
 use serde::de::DeserializeOwned;
 use sketching::*;
-use std::{
-    fmt::Write, io::ErrorKind, net::SocketAddr, path::PathBuf, str::FromStr, sync::Arc,
-    time::Duration,
-};
+use std::{io::ErrorKind, net::SocketAddr, path::PathBuf, str::FromStr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite},
     net::{TcpListener, TcpStream},
@@ -55,16 +54,14 @@ mod api_account_request;
 mod api_authorise;
 mod api_login;
 mod apidocs;
-pub(crate) mod cache_buster;
+mod cookies;
+mod csrf;
 pub(crate) mod errors;
 mod extractors;
 mod generic;
-mod javascript;
-mod manifest;
 pub(crate) mod middleware;
 pub(crate) mod oauth2;
 mod oauth2_registration;
-mod pkg;
 pub(crate) mod trace;
 mod v1;
 mod v1_domain;
@@ -72,7 +69,6 @@ mod v1_oauth2;
 mod v1_scim;
 mod v1_scim_outbound;
 mod v1_session;
-mod views;
 mod web_client;
 
 struct ServerContext {
@@ -88,8 +84,6 @@ pub struct ServerState {
     // Store the token management parts.
     pub(crate) jws_signer: JwsHs256Signer,
     pub(crate) trust_x_forward_for_ips: Option<Arc<AddressSet>>,
-    pub(crate) csp_header: HeaderValue,
-    pub(crate) csp_header_no_form_action: HeaderValue,
     pub(crate) origin: Url,
     pub(crate) domain: String,
     // This is set to true by default, and is only false on integration tests.
@@ -147,47 +141,6 @@ impl ServerState {
     }
 }
 
-pub(crate) fn get_js_files(role: ServerRole) -> Result<Vec<JavaScriptFile>, ()> {
-    let mut all_pages: Vec<JavaScriptFile> = Vec::new();
-
-    if !matches!(role, ServerRole::WriteReplicaNoUI) {
-        // let's set up the list of js module hashes
-        let pkg_path = env!("KANIDM_SERVER_UI_PKG_PATH").to_owned();
-
-        let filelist = [
-            "external/bootstrap.bundle.min.js",
-            "external/htmx.min.1.9.12.js",
-            "external/confetti.js",
-            "external/base64.js",
-            "modules/cred_update.mjs",
-            "csrf.js",
-            "pkhtml.js",
-            "style.js",
-        ];
-
-        for filepath in filelist {
-            match generate_integrity_hash(format!("{pkg_path}/{filepath}",)) {
-                Ok(hash) => {
-                    debug!("Integrity hash for {}: {}", filepath, hash);
-                    let js = JavaScriptFile { hash };
-                    all_pages.push(js)
-                }
-                Err(err) => {
-                    let cwd_path = std::env::current_dir().unwrap_or_default();
-                    error!(
-                        ?err,
-                        cwd = %cwd_path.display(),
-                        "Failed to generate integrity hash for {} - cancelling startup!",
-                        filepath
-                    );
-                    return Err(());
-                }
-            }
-        }
-    }
-    Ok(all_pages)
-}
-
 async fn handler_404() -> Response {
     (StatusCode::NOT_FOUND, "Route not found").into_response()
 }
@@ -201,80 +154,6 @@ pub async fn create_https_server(
     maybe_tls_acceptor: Option<TlsAcceptor>,
     tls_acceptor_reload_tx: &broadcast::Sender<TlsAcceptor>,
 ) -> Result<Vec<task::JoinHandle<()>>, ()> {
-    let js_checksums = match config.role {
-        ServerRole::WriteReplicaNoUI => String::new(),
-        ServerRole::WriteReplica | ServerRole::ReadOnlyReplica => {
-            let all_js_files = get_js_files(config.role)?;
-            // set up the CSP headers
-            // script-src 'self'
-            //      'sha384-Zao7ExRXVZOJobzS/uMp0P1jtJz3TTqJU4nYXkdmsjpiVD+/wcwCyX7FGqRIqvIz'
-            //      'sha384-MrcW6ZMFYlzcLA8Nl+NtUVF0sA7MsXsP1UyJoMp4YLEuNSfAP+JcXn/tWtIaxVXM';
-
-            let js_directives = all_js_files
-                .into_iter()
-                .map(|f| f.hash)
-                .collect::<Vec<String>>();
-
-            let js_checksums: String =
-                js_directives
-                    .iter()
-                    .fold(String::new(), |mut output, value| {
-                        let _ = write!(output, " 'sha384-{value}'");
-                        output
-                    });
-
-            js_checksums
-        }
-    };
-
-    let csp_header = format!(
-        concat!(
-            "default-src 'self'; ",
-            "base-uri 'none'; ",
-            "form-action 'self'; ",
-            "frame-ancestors 'none'; ",
-            "img-src 'self' data:; ",
-            "worker-src 'none'; ",
-            "script-src 'self' 'unsafe-eval'{};",
-            // https://datatracker.ietf.org/doc/html/rfc9700#name-clickjacking
-            "frame-ancestors 'none'; ",
-        ),
-        js_checksums
-    );
-
-    let csp_header = HeaderValue::from_str(&csp_header).map_err(|err| {
-        error!(?err, "Unable to generate content security policy");
-    })?;
-
-    // Omit form action - form action is interpreted by chrome to also control valid
-    // redirect targets on submit. This breaks oauth2 in many cases.
-    //
-    // Normally this would be considered BAD to remove a CSP control to make Oauth2 work
-    // but we need to consider the primary attack form-action protects from - open redirectors
-    // in the form submission. Since the paths that use this header do NOT have open
-    // redirectors, we are safe to remove the form-action directive.
-    let csp_header_no_form_action = format!(
-        concat!(
-            "default-src 'self'; ",
-            "base-uri 'none'; ",
-            "frame-ancestors 'none'; ",
-            "img-src 'self' data:; ",
-            "worker-src 'none'; ",
-            "script-src 'self' 'unsafe-eval'{};",
-            // https://datatracker.ietf.org/doc/html/rfc9700#name-clickjacking
-            "frame-ancestors 'none'; ",
-        ),
-        js_checksums
-    );
-
-    let csp_header_no_form_action =
-        HeaderValue::from_str(&csp_header_no_form_action).map_err(|err| {
-            error!(
-                ?err,
-                "Unable to generate content security policy with no form action"
-            );
-        })?;
-
     let http_server_versions = config.http_server_versions;
 
     let trust_x_forward_for_ips = config
@@ -309,8 +188,6 @@ pub async fn create_https_server(
         qe_r_ref,
         jws_signer,
         trust_x_forward_for_ips,
-        csp_header,
-        csp_header_no_form_action,
         origin: config.origin,
         domain: config.domain.clone(),
         // Integration tests use plaintext, unless they configure TLS.
@@ -319,59 +196,33 @@ pub async fn create_https_server(
         logging_pipeline,
     };
 
-    let static_routes = match config.role {
-        ServerRole::WriteReplica | ServerRole::ReadOnlyReplica => {
-            Router::new()
-                .route("/ui/images/oauth2/{rs_name}", get(oauth2::oauth2_image_get))
-                .route("/ui/images/domain", get(v1_domain::image_get))
-                .route("/manifest.webmanifest", get(manifest::manifest)) // skip_route_check
-                // Layers only apply to routes that are *already* added, not the ones
-                // added after.
-                .layer(middleware::compression::new())
-                .layer(from_fn(middleware::caching::cache_me_short))
-                .route(
-                    OAUTH2_CLIENT_CALLBACK_PATH,
-                    get(api_login::oauth2_callback_get)
-                        .layer(from_fn(middleware::caching::dont_cache_me)),
-                )
-                .merge(api_account_request::route_setup())
-                .merge(api_authorise::route_setup())
-                .merge(web_client::router(&web_client_path)?)
-                .route("/", get(|| async { Redirect::to("/ui") }))
-                .nest("/ui", views::view_router(state.clone()))
-            // Can't compress on anything that changes
-        }
+    let web_ui_routes = match config.role {
+        ServerRole::WriteReplica | ServerRole::ReadOnlyReplica => Router::new()
+            .route(
+                OAUTH2_CLIENT_AUTHORISATION_RESPONSE_PATH,
+                get(api_login::oauth2_callback_get)
+                    .layer(from_fn(middleware::caching::dont_cache_me)),
+            )
+            .merge(api_account_request::route_setup())
+            .merge(api_authorise::route_setup())
+            .merge(web_client::router(&web_client_path)?)
+            .route("/", get(|| async { Redirect::to("/ui") })),
         ServerRole::WriteReplicaNoUI => Router::new(),
     };
     let app = Router::new()
-        .merge(oauth2::route_setup(state.clone(), config.role))
+        .merge(oauth2::route_setup(state.clone()))
         .merge(v1_scim::route_setup())
         .merge(v1::route_setup(state.clone()))
         .merge(v1_session::route_setup())
         .route("/robots.txt", get(generic::robots_txt))
         .route(
-            views::constants::Urls::WellKnownChangePassword.as_ref(),
+            generic::WELL_KNOWN_CHANGE_PASSWORD_PATH,
             get(generic::redirect_to_update_credentials),
         )
         .route(
-            views::constants::Urls::WellKnownPasskeyEndpoints.as_ref(),
+            generic::WELL_KNOWN_PASSKEY_ENDPOINTS_PATH,
             get(generic::passkey_endpoints),
         );
-
-    let app = match config.role {
-        ServerRole::WriteReplicaNoUI => app,
-        ServerRole::WriteReplica | ServerRole::ReadOnlyReplica => {
-            let pkg_path = PathBuf::from(env!("KANIDM_SERVER_UI_PKG_PATH"));
-            if !pkg_path.exists() {
-                eprintln!(
-                    "Couldn't find htmx UI package path: ({}), quitting.",
-                    env!("KANIDM_SERVER_UI_PKG_PATH")
-                );
-                std::process::exit(1);
-            }
-            app.merge(pkg::router(&pkg_path))
-        }
-    };
 
     // this sets up the default span which logs the URL etc.
     let span_creator = trace::SpanCreator {
@@ -384,13 +235,12 @@ pub async fn create_https_server(
         .on_response(span_creator);
 
     let app = app
-        .merge(static_routes)
+        .merge(web_ui_routes)
         .layer(from_fn_with_state(
             state.origin.clone(),
             middleware::origin_check::origin_check_layer,
         ))
-        .layer(from_fn_with_state(
-            state.clone(),
+        .layer(from_fn(
             middleware::security_headers::security_headers_layer,
         ))
         .layer(from_fn(middleware::version_middleware));
@@ -804,15 +654,13 @@ async fn oauth2_fixture_router_with_state(
         qe_r_ref: QueryServerReadV1::start_static(idms, ldap, None),
         jws_signer: JwsHs256Signer::generate_hs256().unwrap(),
         trust_x_forward_for_ips: None,
-        csp_header: HeaderValue::from_static("default-src 'self'"),
-        csp_header_no_form_action: HeaderValue::from_static("default-src 'self'"),
         origin: Url::parse("https://idm.example.com").unwrap(),
         domain: "example.com".to_string(),
         secure_cookies: false,
         ended_transactions: Default::default(),
         logging_pipeline: LoggerType::TracingForest,
     };
-    let router = oauth2::route_setup(state.clone(), ServerRole::WriteReplica)
+    let router = oauth2::route_setup(state.clone())
         .merge(api_authorise::route_setup())
         .merge(v1::route_setup(state.clone()).layer(from_fn_with_state(
             state.origin.clone(),

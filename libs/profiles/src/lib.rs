@@ -1,6 +1,5 @@
-use base64::{engine::general_purpose, prelude::BASE64_STANDARD, Engine as _};
+use base64::{engine::general_purpose, Engine as _};
 use serde::Deserialize;
-use sha2::Digest;
 use std::env;
 
 // To debug why a rebuild is requested.
@@ -104,12 +103,6 @@ pub fn apply_profile() {
     };
 
     println!("cargo:rustc-env=KANIDM_PKG_VERSION={kanidm_pkg_version}");
-
-    // KANIDM_PKG_VERSION_HASH is used for cache busting in the web UI
-    let mut kanidm_pkg_version_hash = sha2::Sha256::new();
-    kanidm_pkg_version_hash.update(kanidm_pkg_version.as_bytes());
-    let kanidm_pkg_version_hash = &BASE64_STANDARD.encode(kanidm_pkg_version_hash.finalize())[..8];
-    println!("cargo:rustc-env=KANIDM_PKG_VERSION_HASH={kanidm_pkg_version_hash}");
 
     let version_pre = env!("CARGO_PKG_VERSION_PRE");
     if version_pre == "dev" {

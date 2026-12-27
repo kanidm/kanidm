@@ -8,10 +8,6 @@
 //!
 /// ⚠️  ⚠️   WARNING DO NOT CHANGE THIS ⚠️  ⚠️
 pub const OAUTH2_AUTHORISE: &str = "/oauth2/authorise";
-/// ⚠️  ⚠️   WARNING DO NOT CHANGE THIS ⚠️  ⚠️
-pub const OAUTH2_AUTHORISE_PERMIT: &str = "/oauth2/authorise/permit";
-/// ⚠️  ⚠️   WARNING DO NOT CHANGE THIS  ⚠️  ⚠️
-pub const OAUTH2_AUTHORISE_REJECT: &str = "/oauth2/authorise/reject";
 /// ⚠️  ⚠️   WARNING DO NOT CHANGE THIS  ⚠️  ⚠️
 pub const OAUTH2_AUTHORISE_DEVICE: &str = "/oauth2/device";
 /// ⚠️  ⚠️   WARNING DO NOT CHANGE THIS  ⚠️  ⚠️

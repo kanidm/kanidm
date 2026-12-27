@@ -551,30 +551,12 @@ async fn test_credential_update_errors(rsclient: &KanidmClient) {
     };
     let response = save(first, ssh_key("laptop", KEY)).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let cookie = format!("cu-session-token={}", second.token);
     assert_error(
         save(second, ssh_key("desktop", OTHER_KEY)).await,
         StatusCode::CONFLICT,
         "cu0011credentialschanged",
     )
     .await;
-    // The current web UI forgets the session, so that the user can start again.
-    let response = browser
-        .bare(Method::POST, "/ui/api/cu_commit", Some(&cookie))
-        .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
-        .header("hx-request", "true")
-        .send()
-        .await
-        .expect("Failed to save with the web UI");
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let cookies = set_cookies(&response);
-    assert!(has_attribute(
-        find_cookie(&cookies, "cu-session-token"),
-        "Max-Age=0"
-    ));
-    let page = response.text().await.expect("Failed to read the page");
-    assert!(page.contains("were changed after this session began"));
-
     let (_, status): (CUSessionToken, CUStatus) = browser
         .send(Method::GET, &path, Some(&bearer))
         .await
@@ -598,7 +580,8 @@ async fn test_oauth2_client_image(rsclient: &KanidmClient) {
         .idm_oauth2_rs_basic_create(TEST_INTEGRATION_RS_ID, "App", TEST_INTEGRATION_RS_URL)
         .await
         .expect("Failed to create application");
-    let contents = include_bytes!("../../../../server/core/static/img/logo-square.svg").to_vec();
+    let contents =
+        include_bytes!("../../../../server/lib/src/valueset/image/test_images/ok.svg").to_vec();
     let image = ImageValue::new("logo.svg".to_string(), ImageType::Svg, contents.clone());
     rsclient
         .idm_oauth2_rs_update_image(TEST_INTEGRATION_RS_ID, image)

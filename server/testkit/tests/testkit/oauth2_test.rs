@@ -1,22 +1,20 @@
 #![deny(warnings)]
+use crate::testkit::{authorise::Window, session::Browser};
 use base64::{engine::general_purpose, Engine as _};
 use compact_jwt::{
     JwkKeySet, JwsCompact, JwsEs256Verifier, JwsVerifier, OidcToken, OidcUnverified,
 };
 use kanidm_client::{http::header, ClientError, KanidmClient, StatusCode};
 use kanidm_proto::{
-    constants::{
-        uri::{OAUTH2_AUTHORISE, OAUTH2_AUTHORISE_PERMIT},
-        *,
-    },
+    constants::{uri::OAUTH2_AUTHORISE, *},
     internal::Oauth2ClaimMapJoin,
     oauth2::{
         AccessTokenIntrospectRequest, AccessTokenIntrospectResponse, AccessTokenRequest,
-        AccessTokenResponse, AccessTokenType, AuthorisationResponse, ClientPostAuth, GrantTypeReq,
-        OAuth2RFC9068Token, OAuth2RFC9068TokenExtensions, OidcDiscoveryResponse,
-        TokenRevokeRequest,
+        AccessTokenResponse, AccessTokenType, ClientPostAuth, GrantTypeReq, OAuth2RFC9068Token,
+        OAuth2RFC9068TokenExtensions, OidcDiscoveryResponse, TokenRevokeRequest,
     },
 };
+use kanidmd_core::config::ServerRole;
 use kanidmd_lib::{
     constants::NAME_IDM_ALL_ACCOUNTS, idm::oauth2::PkceS256Secret, prelude::Attribute,
 };
@@ -227,7 +225,7 @@ async fn test_oauth2_openid_basic_flow_impl(
 
     assert_eq!(
         discovery.authorization_endpoint,
-        rsclient.make_url("/ui/oauth2")
+        rsclient.make_url(OAUTH2_AUTHORISE)
     );
 
     assert_eq!(
@@ -274,7 +272,7 @@ async fn test_oauth2_openid_basic_flow_impl(
     // server, where the url contains a series of authorisation request parameters.
     //
     // Since we are a client, we can just "pretend" we got the redirect, and issue the
-    // get call directly. This should be a 200. (?)
+    // get call directly.
 
     let pkce_secret = PkceS256Secret::default();
     let pkce_code_challenge = general_purpose::URL_SAFE_NO_PAD.encode(&pkce_secret.to_challenge());
@@ -298,60 +296,18 @@ async fn test_oauth2_openid_basic_flow_impl(
         query.push(("state", state));
     }
 
-    let response = client
-        .get(rsclient.make_url(OAUTH2_AUTHORISE))
-        .bearer_auth(oauth_test_uat.clone())
-        .query(&query)
-        .send()
-        .await
-        .expect("Failed to send request.");
+    let browser = Browser::new(rsclient);
+    let (consent, redir_url) = Window::with_token(&browser, &oauth_test_uat)
+        .give_consent(&query)
+        .await;
 
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_no_cache!(response);
+    // Note the supplemental scope here (admin)
+    let scopes: BTreeSet<String> =
+        serde_json::from_value(consent["scopes"].clone()).expect("Invalid scopes");
+    assert!(scopes.contains("admin"));
 
-    let consent_req: AuthorisationResponse = response
-        .json()
-        .await
-        .expect("Failed to access response body");
-
-    let consent_token = if let AuthorisationResponse::ConsentRequested {
-        consent_token,
-        scopes,
-        ..
-    } = consent_req
-    {
-        // Note the supplemental scope here (admin)
-        dbg!(&scopes);
-        assert!(scopes.contains("admin"));
-        consent_token
-    } else {
-        unreachable!();
-    };
-
-    // Step 2 - we now send the consent get to the server which yields a redirect with a
-    // state and code.
-
-    let response = client
-        .get(rsclient.make_url(OAUTH2_AUTHORISE_PERMIT))
-        .bearer_auth(oauth_test_uat)
-        .query(&[("token", consent_token.as_str())])
-        .send()
-        .await
-        .expect("Failed to send request.");
-
-    // This should yield a 302 redirect with some query params.
-    assert_eq!(response.status(), StatusCode::FOUND);
-    assert_no_cache!(response);
-
-    // And we should have a URL in the location header.
-    let redir_str = response
-        .headers()
-        .get("Location")
-        .and_then(|hv: &HeaderValue| hv.to_str().ok().map(str::to_string))
-        .expect("Invalid redirect url");
-
-    // Now check it's content
-    let redir_url = Url::parse(&redir_str).expect("Url parse failure");
+    // Step 2 - with the consent of the user, the browser returns to the application with a state
+    // and code. Check the address.
     let pairs: BTreeMap<_, _> = if response_in_fragment {
         assert!(redir_url.query().is_none());
         let fragment = redir_url.fragment().expect("missing URL fragment");
@@ -640,7 +596,7 @@ async fn test_oauth2_openid_basic_flow_impl(
         .expect("Failed to update oauth2 scopes");
 }
 
-#[kanidmd_testkit::test]
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn static_resource_indicator_restricts_access_token_audience(rsclient: &KanidmClient) {
     const RESOURCE: &str = "imaps://mail.example.com";
     const OTHER_RESOURCE: &str = "https://mail.example.com/jmap/";
@@ -761,6 +717,7 @@ async fn static_resource_indicator_restricts_access_token_audience(rsclient: &Ka
         }
     };
 
+    let browser = Browser::new(rsclient);
     // OpenID requests return an ID token alongside an opaque access token. The
     // OAuth-only request exercises the signed RFC 9068 access-token audience.
     for with_openid in [false, true] {
@@ -772,10 +729,8 @@ async fn static_resource_indicator_restricts_access_token_audience(rsclient: &Ka
         let pkce = PkceS256Secret::default();
         let challenge = general_purpose::URL_SAFE_NO_PAD.encode(pkce.to_challenge());
         let code_verifier = pkce.to_verifier();
-        let response = client
-            .get(rsclient.make_url(OAUTH2_AUTHORISE))
-            .bearer_auth(&person_token)
-            .query(&[
+        let (consent, callback) = Window::with_token(&browser, &person_token)
+            .give_consent(&[
                 ("response_type", "code"),
                 ("client_id", TEST_INTEGRATION_RS_ID),
                 ("redirect_uri", TEST_INTEGRATION_RS_REDIRECT_URL),
@@ -784,29 +739,9 @@ async fn static_resource_indicator_restricts_access_token_audience(rsclient: &Ka
                 ("code_challenge", challenge.as_str()),
                 ("code_challenge_method", "S256"),
             ])
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let AuthorisationResponse::ConsentRequested {
-            client_name,
-            consent_token,
-            ..
-        } = response.json().await.unwrap()
-        else {
-            panic!("Expected static client consent");
-        };
-        // Clients of this older API only show the name.
-        assert!(client_name.ends_with(&format!(" ({RESOURCE})")));
-        let response = client
-            .get(rsclient.make_url(OAUTH2_AUTHORISE_PERMIT))
-            .bearer_auth(&person_token)
-            .query(&[("token", consent_token.as_str())])
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::FOUND);
-        let callback = Url::parse(response.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+            .await;
+        assert_eq!(consent["step"], "consent");
+        assert_eq!(consent["resource"], RESOURCE);
         let code = callback
             .query_pairs()
             .find(|(name, _)| name == "code")
@@ -939,7 +874,7 @@ async fn static_resource_indicator_restricts_access_token_audience(rsclient: &Ka
 /// `response_mode` unset.
 ///
 /// The response should be returned as a query parameter.
-#[kanidmd_testkit::test]
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_oauth2_openid_basic_flow_mode_unset_bearer(rsclient: &KanidmClient) {
     test_oauth2_openid_basic_flow_impl(
         rsclient,
@@ -950,7 +885,7 @@ async fn test_oauth2_openid_basic_flow_mode_unset_bearer(rsclient: &KanidmClient
     )
     .await;
 }
-#[kanidmd_testkit::test]
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_oauth2_openid_basic_flow_mode_unset_post(rsclient: &KanidmClient) {
     test_oauth2_openid_basic_flow_impl(
         rsclient,
@@ -966,7 +901,7 @@ async fn test_oauth2_openid_basic_flow_mode_unset_post(rsclient: &KanidmClient) 
 /// `response_mode=query`.
 ///
 /// The response should be returned as a query parameter.
-#[kanidmd_testkit::test]
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_oauth2_openid_basic_flow_mode_query_bearer(rsclient: &KanidmClient) {
     test_oauth2_openid_basic_flow_impl(
         rsclient,
@@ -977,7 +912,7 @@ async fn test_oauth2_openid_basic_flow_mode_query_bearer(rsclient: &KanidmClient
     )
     .await;
 }
-#[kanidmd_testkit::test]
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_oauth2_openid_basic_flow_mode_query_post(rsclient: &KanidmClient) {
     test_oauth2_openid_basic_flow_impl(
         rsclient,
@@ -993,7 +928,7 @@ async fn test_oauth2_openid_basic_flow_mode_query_post(rsclient: &KanidmClient) 
 /// `response_mode=fragment`.
 ///
 /// The response should be returned in the URI's fragment.
-#[kanidmd_testkit::test]
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_oauth2_openid_basic_flow_mode_fragment_bearer(rsclient: &KanidmClient) {
     test_oauth2_openid_basic_flow_impl(
         rsclient,
@@ -1004,7 +939,7 @@ async fn test_oauth2_openid_basic_flow_mode_fragment_bearer(rsclient: &KanidmCli
     )
     .await;
 }
-#[kanidmd_testkit::test]
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_oauth2_openid_basic_flow_mode_fragment_post(rsclient: &KanidmClient) {
     test_oauth2_openid_basic_flow_impl(
         rsclient,
@@ -1020,13 +955,13 @@ async fn test_oauth2_openid_basic_flow_mode_fragment_post(rsclient: &KanidmClien
 /// `response_mode=fragment` and no state in the request..
 ///
 /// The response should be returned in the URI's fragment.
-#[kanidmd_testkit::test]
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_oauth2_openid_basic_flow_no_state_bearer(rsclient: &KanidmClient) {
     test_oauth2_openid_basic_flow_impl(rsclient, Some("fragment"), true, None, AuthMethod::Basic)
         .await;
 }
 /// The response should be returned in the URI's fragment.
-#[kanidmd_testkit::test]
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_oauth2_openid_basic_flow_no_state_post(rsclient: &KanidmClient) {
     test_oauth2_openid_basic_flow_impl(
         rsclient,
@@ -1188,7 +1123,7 @@ async fn test_oauth2_openid_public_flow_impl(
     // server, where the url contains a series of authorisation request parameters.
     //
     // Since we are a client, we can just "pretend" we got the redirect, and issue the
-    // get call directly. This should be a 200. (?)
+    // get call directly.
     let pkce_secret = PkceS256Secret::default();
     let pkce_code_challenge = general_purpose::URL_SAFE_NO_PAD.encode(&pkce_secret.to_challenge());
     let pkce_code_verifier = pkce_secret.to_verifier();
@@ -1210,70 +1145,18 @@ async fn test_oauth2_openid_public_flow_impl(
         query.push(("state", state));
     }
 
-    let response = client
-        .get(rsclient.make_url(OAUTH2_AUTHORISE))
-        .bearer_auth(oauth_test_uat.clone())
-        .query(&query)
-        .send()
-        .await
-        .expect("Failed to send request.");
+    let browser = Browser::new(rsclient);
+    let (consent, redir_url) = Window::with_token(&browser, &oauth_test_uat)
+        .give_consent(&query)
+        .await;
 
-    assert_eq!(
-        response.status(),
-        StatusCode::OK,
-        "Failed to send initial authorize call"
-    );
-    assert_no_cache!(response);
+    // Note the supplemental scope here (admin)
+    let scopes: BTreeSet<String> =
+        serde_json::from_value(consent["scopes"].clone()).expect("Invalid scopes");
+    assert!(scopes.contains(ADMIN_TEST_USER));
 
-    let consent_req: AuthorisationResponse = response
-        .json()
-        .await
-        .expect("Failed to access response body");
-
-    let consent_token = if let AuthorisationResponse::ConsentRequested {
-        consent_token,
-        scopes,
-        ..
-    } = consent_req
-    {
-        // Note the supplemental scope here (admin)
-        assert!(
-            scopes.contains(ADMIN_TEST_USER),
-            "Didn't find user {ADMIN_TEST_USER} in scope"
-        );
-        consent_token
-    } else {
-        unreachable!();
-    };
-
-    // Step 2 - we now send the consent get to the server which yields a redirect with a
-    // state and code.
-    let response = client
-        .get(rsclient.make_url(OAUTH2_AUTHORISE_PERMIT))
-        .bearer_auth(oauth_test_uat)
-        .query(&[("token", consent_token.as_str())])
-        .send()
-        .await
-        .expect("Failed to send user consent request.");
-
-    // This should yield a 302 redirect with some query params.
-    assert_eq!(
-        response.status(),
-        StatusCode::FOUND,
-        "Didn't get redirected"
-    );
-    assert_no_cache!(response);
-
-    // And we should have a URL in the location header.
-    let redir_str = response
-        .headers()
-        .get("Location")
-        .and_then(|hv| hv.to_str().ok().map(str::to_string))
-        .expect("Invalid/missing redirect url in Location header");
-
-    // Now check it's content
-    let redir_url = Url::parse(&redir_str).expect("Redirect URL parse failure");
-
+    // Step 2 - with the consent of the user, the browser returns to the application with a state
+    // and code. Check the address.
     let pairs: BTreeMap<_, _> = if response_in_fragment {
         assert!(redir_url.query().is_none());
         let fragment = redir_url.fragment().expect("Missing URL fragment");
@@ -1398,7 +1281,7 @@ async fn test_oauth2_openid_public_flow_impl(
 /// `response_mode` unset.
 ///
 /// The response should be returned as a query parameter.
-#[kanidmd_testkit::test]
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_oauth2_openid_public_flow_mode_unset(rsclient: &KanidmClient) {
     test_oauth2_openid_public_flow_impl(rsclient, None, false, Some(TEST_INTEGRATION_STATE_VALUE))
         .await;
@@ -1408,7 +1291,7 @@ async fn test_oauth2_openid_public_flow_mode_unset(rsclient: &KanidmClient) {
 /// `response_mode=query`.
 ///
 /// The response should be returned as a query parameter.
-#[kanidmd_testkit::test]
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_oauth2_openid_public_flow_mode_query(rsclient: &KanidmClient) {
     test_oauth2_openid_public_flow_impl(
         rsclient,
@@ -1423,7 +1306,7 @@ async fn test_oauth2_openid_public_flow_mode_query(rsclient: &KanidmClient) {
 /// `response_mode=fragment`.
 ///
 /// The response should be returned in the URI's fragment.
-#[kanidmd_testkit::test]
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_oauth2_openid_public_flow_mode_fragment(rsclient: &KanidmClient) {
     test_oauth2_openid_public_flow_impl(
         rsclient,
@@ -1438,7 +1321,7 @@ async fn test_oauth2_openid_public_flow_mode_fragment(rsclient: &KanidmClient) {
 /// `response_mode=fragment` and no state value in the url
 ///
 /// The response should be returned in the URI's fragment.
-#[kanidmd_testkit::test]
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_oauth2_openid_public_flow_no_state(rsclient: &KanidmClient) {
     test_oauth2_openid_public_flow_impl(rsclient, Some("fragment"), true, None).await;
 }

@@ -1,12 +1,9 @@
 use axum::{
     body::Body,
-    extract::State,
     http::{header, HeaderName, HeaderValue, Request},
     middleware::Next,
     response::Response,
 };
-
-use crate::https::ServerState;
 
 // once the http crate has them built in, those can be used instead
 const COEP_NAME: &str = "cross-origin-embedder-policy";
@@ -20,11 +17,23 @@ const HSTS_VALUE: &str = "max-age=63072001"; // 2 years + 1 second
 const PERMISSIONS_POLICY_VALUE: &str = "fullscreen=(), geolocation=()";
 const X_CONTENT_TYPE_OPTIONS_VALUE: &str = "nosniff";
 
-pub async fn security_headers_layer(
-    State(state): State<ServerState>,
-    request: Request<Body>,
-    next: Next,
-) -> Response {
+/// From "Content security policy" in the web client and HTTP API design. A handler can set its own
+/// policy instead.
+const CONTENT_SECURITY_POLICY_VALUE: &str = concat!(
+    "default-src 'none'; ",
+    "script-src 'self'; ",
+    "style-src 'self'; ",
+    "img-src 'self' data:; ",
+    "font-src 'self'; ",
+    "connect-src 'self'; ",
+    "manifest-src 'self'; ",
+    "base-uri 'none'; ",
+    "form-action 'self'; ",
+    // https://datatracker.ietf.org/doc/html/rfc9700#name-clickjacking
+    "frame-ancestors 'none'",
+);
+
+pub async fn security_headers_layer(request: Request<Body>, next: Next) -> Response {
     // wait for the middleware to come back
     let mut response = next.run(request).await;
 
@@ -33,7 +42,10 @@ pub async fn security_headers_layer(
     // add the Content-Security-Policy header, which defines how contact will be accessed/run based on the source URL
     // Only update the CSP if none is present. This allows some routes to opt into defining their own CSP
     if !headers.contains_key(header::CONTENT_SECURITY_POLICY) {
-        headers.insert(header::CONTENT_SECURITY_POLICY, state.csp_header);
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(CONTENT_SECURITY_POLICY_VALUE),
+        );
     }
 
     // X-Content-Type-Options tells the browser if it's OK to "sniff" or guess the content type of a response
@@ -89,23 +101,6 @@ pub async fn security_headers_layer(
     response.headers_mut().insert(
         HeaderName::from_static(CORP_NAME),
         HeaderValue::from_static(CORP_VALUE),
-    );
-
-    response
-}
-
-pub async fn csp_header_no_form_action_layer(
-    State(state): State<ServerState>,
-    request: Request<Body>,
-    next: Next,
-) -> Response {
-    let mut response = next.run(request).await;
-
-    let headers = response.headers_mut();
-
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        state.csp_header_no_form_action,
     );
 
     response

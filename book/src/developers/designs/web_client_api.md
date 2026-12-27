@@ -1,13 +1,13 @@
 # Web Client and HTTP API
 
-Status: proposed. Applies to the `andrewreid/kanidm` downstream fork.
+Status: implemented. Applies to the `andrewreid/kanidm` downstream fork.
 
 Baseline: fork commit `079f854e`, which includes upstream `41018fad`.
 
 ## Summary
 
-Kanidm's web UI is currently rendered inside the server. Handlers under `server/core/src/https/views` call the server
-actors directly and return HTML. This design moves to:
+Upstream renders Kanidm's web UI inside the server. Its handlers in `server/core/src/https/views` call the server actors
+directly and return HTML. This design replaces them with:
 
 - a documented HTTP API that covers every browser interaction, including login, and
 - a separate browser client, written in TypeScript and React, that uses only that API.
@@ -15,32 +15,32 @@ actors directly and return HTML. This design moves to:
 `kanidmd` serves the built client as static files from its own origin. There is no second service, and Node.js is needed
 only at build time.
 
-The new client replaces the current UI completely, in a single cutover. Until then, `kanidmd` serves only the
-[pages of the client](#pages-served-before-cutover) that OAuth2 clients with dynamic registration need. The fork has no
-connected applications or outstanding links to preserve, so addresses are chosen for clarity and not for compatibility.
+The client replaced the earlier UI completely, in a single [cutover](#cutover). The fork had very few connected
+applications and links to preserve, so addresses are chosen for clarity and not for compatibility. In this document,
+"the earlier UI" is the one that upstream has.
 
 The browser security rules and the first three server slices are specified in detail. Slice 4 is an outline. Slice 5
 specifies each part of administration when that part is built.
 
 ## Goals
 
-- Make every current web UI interaction possible through the HTTP API.
+- Make every interaction of the earlier UI possible through the HTTP API.
 - Keep authentication, authorisation, redirect and freshness decisions on the server.
 - Support a modern component-based client for administration and self-service.
-- Replace the current UI in a single cutover, and delete its templates, handlers and assets.
+- Replace the earlier UI in a single cutover, and delete its templates, handlers and assets.
 - Keep the `kanidm` CLI and other bearer-token API clients working.
 
 ## Non-goals
 
-- Preserving current web UI or OAuth2 authorisation addresses.
+- Preserving the web UI or OAuth2 authorisation addresses of the earlier UI.
 - Hosting the client on a different origin from the server.
 - Changing access controls, schema, credential policy or the replication model.
-- Completing the unfinished OAuth2 device flow. Its experimental page is removed with the current UI.
+- Completing the unfinished OAuth2 device flow. Its experimental page was removed with the earlier UI.
 - Replacing `/v1` or SCIM with a new general-purpose API.
 
 ## Terms
 
-- **Client**: the new browser application. OAuth2 clients are always called "OAuth2 clients".
+- **Client**: the browser application. OAuth2 clients are always called "OAuth2 clients".
 - **Elevated**: a session whose read-write privileges are currently active.
 - **Reauthentication**: proving credentials again within an existing session.
 - **Ambient credentials**: credentials a browser attaches automatically, meaning cookies and TLS client certificates.
@@ -60,7 +60,7 @@ button, the server must still reject the operation.
 
 ### Addresses
 
-| Purpose                                 | Current                                        | New                            |
+| Purpose                                 | Earlier                                        | Now                            |
 | --------------------------------------- | ---------------------------------------------- | ------------------------------ |
 | Web client                              | `/ui/*`                                        | `/ui/*`, with new page paths   |
 | OAuth2 authorisation                    | `/ui/oauth2`                                   | `/oauth2/authorise`            |
@@ -75,38 +75,14 @@ The email link paths are already clear, and the CLI and mail sender generate the
 `/` continues to redirect to `/ui`. Keeping the client under one prefix means an unknown API path returns `404` and
 never the client's HTML.
 
-`/oauth2/authorise` was only a JSON endpoint for bearer-token callers. Within this repository only the test suite uses
-it. Until cutover, one `GET` handler serves both: a request with an `Authorization` header receives the JSON response,
-and any other request is from a browser. Browsers never add this header when they open an address. At cutover, the JSON
-response is removed, together with `POST /oauth2/authorise`, `/oauth2/authorise/permit` and `/oauth2/authorise/reject`.
-Their tests move to the new flow.
+`/oauth2/authorise` was only a JSON endpoint for bearer-token callers. Within this repository only the test suite used
+it. It is now the browser address for every OAuth2 client, and has only `GET`. The JSON response was removed, together
+with `POST /oauth2/authorise`, `/oauth2/authorise/permit` and `/oauth2/authorise/reject`. An `Authorization` header
+still identifies the user, but does not change the response.
 
-At cutover, discovery documents, `/.well-known/change-password`, `/.well-known/passkey-endpoints` and the integration
-documentation are updated to match. Old addresses are not redirected.
-
-### Pages served before cutover
-
-The current UI refuses an OAuth2 client that [registered itself](oauth2_dynamic_registration.md), because it can't ask
-for the consent that such a client needs. The new client can. Until cutover, a server with the `WriteReplica` or
-`ReadOnlyReplica` role therefore serves this part of it, and the current UI at every other address under `/ui`:
-
-| Address                                                              | Response                         |
-| -------------------------------------------------------------------- | -------------------------------- |
-| `/ui/authorise`, `/ui/authorise/failed`, `/ui/login/external-failed` | `index.html` of the client       |
-| `/ui/assets/*`                                                       | An asset of the client, or `404` |
-
-Discovery documents do not change before cutover, so every OAuth2 client begins at `/ui/oauth2`. The client ID decides
-what happens there:
-
-- An OAuth2 client that an administrator created continues to use the pages of the current UI.
-- A dynamic client ID, which begins with `dcr~`, begins a transaction as
-  [`GET /oauth2/authorise`](#get-oauth2authorise) does for a browser, with the same responses. The server does this
-  itself and does not redirect to that address. The checks, consent, `state` and
-  [`iss`](oauth2_dynamic_registration.md#shared-issuer-callbacks) are the same as there.
-
-A link from one of these pages to any other address loads a new document, because the current UI answers it.
-
-With the `WriteReplicaNoUI` role nothing changes. The server has none of these pages, and `/ui/oauth2` does not exist.
+Discovery documents, `/.well-known/change-password`, `/.well-known/passkey-endpoints` and the integration documentation
+have the new addresses. Old addresses are not redirected. Those under `/ui` show that the page does not exist, once the
+user has signed in, and the others return `404`.
 
 ### Which API to use
 
@@ -166,16 +142,15 @@ client certificate.
 For `/v1` and `/scim/v1` the check covers all methods, because some existing `GET` endpoints change state. These include
 `/v1/logout` and the credential update endpoints.
 
-Until cutover, the check also covers the current UI: every method other than `GET` and `HEAD` under `/ui`, and all
-methods of `/ui/logout`. Other pages must stay reachable from emailed links, OAuth2 clients and external login
-providers. `/ui/enrol` and `/ui/update_credentials` begin a credential change when they are opened, so they are also
-covered. A rejected `GET` to either goes to the profile page, which changes nothing and links to both. The existing
+Below `/ui` there are only static pages, so the check does not cover them. They must stay reachable from emailed links,
+OAuth2 clients and external login providers. Opening one changes nothing by itself: the client can begin to edit
+credentials when `/ui/credentials` opens, but the server only makes changes that the user then saves. The existing
 OAuth2 protocol endpoints do not accept cookies and are not covered.
 
 Some routes set or clear the session cookie even when the request carries no credentials, which is what a browser sends
-when `SameSite` withholds the cookies. For `/v1/auth`, `/v1/logout`, `/ui/logout` and the login steps under
-`/ui/login/`, a browser header that is present must therefore be valid whether or not the request carries ambient
-credentials. Another site can then neither log a browser in nor log it out.
+when `SameSite` withholds the cookies. For `/v1/auth` and `/v1/logout`, a browser header that is present must therefore
+be valid whether or not the request carries ambient credentials. Another site can then neither log a browser in nor log
+it out.
 
 Exceptions:
 
@@ -184,8 +159,8 @@ Exceptions:
   requests with neither header. A header that is present must still be valid, which prevents another site from logging a
   user in to an account of its choosing.
 - `kanidm_client` also keeps the in-progress login cookie after a login ends, and can then make a request without a
-  token. Outside of `/ui`, when both headers are missing, that cookie alone does not cause a rejection. Only `/v1/auth`
-  uses it there. This does not apply to the in-progress cookie of cookie mode, which only browsers have.
+  token. When both headers are missing, that cookie alone does not cause a rejection. Only `/v1/auth` uses it. This does
+  not apply to the in-progress cookie of cookie mode, which only browsers have.
 - Non-browser users of TLS client certificates also send neither header. Requests that carry a certificate but no Kanidm
   cookie are therefore allowed when both headers are missing. A header that is present must still be valid.
 - `/oauth2/authorise` and `/oauth2/callback` are designed for cross-site navigation. They must not make a change on
@@ -206,7 +181,7 @@ still required, because sibling subdomains count as the same site for `SameSite`
 
 ### Content security policy
 
-Responses under `/ui` use their own policy:
+Every response has this policy, unless it has one of its own:
 
 ```text
 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:;
@@ -215,8 +190,7 @@ form-action 'self'; frame-ancestors 'none'
 ```
 
 It must not include `unsafe-inline` or `unsafe-eval`. A component that needs either must be configured, replaced or
-omitted. Until cutover, this policy applies to the [pages of the client](#pages-served-before-cutover) and their assets,
-and the current UI keeps its own. The current policy exceptions are deleted at cutover.
+omitted. The exceptions that the earlier UI needed are removed.
 
 ### Dependencies
 
@@ -290,9 +264,8 @@ reported as `anonymous`.
 
 ### `POST /v1/logout`
 
-Ends the session and clears the bearer, in-progress login, OAuth2 request, [transaction](#transaction-cookie) and
-credential update cookies. It clears them even when the session has already expired, matching the current UI. It returns
-`200` with a `null` body and is safe to repeat.
+Ends the session and clears the bearer, in-progress login and [transaction](#transaction-cookie) cookies. It clears them
+even when the session has already expired. It returns `200` with a `null` body and is safe to repeat.
 
 Sessions are recorded shortly after they are issued. Logging out before then also ends the session. The later record
 completes the details of the revoked session and does not restore it.
@@ -300,10 +273,10 @@ completes the details of the revoked session and does not restore it.
 A TLS client certificate is not a session that can end. If a request has both a certificate and a bearer token, logout
 ends the session of the bearer token.
 
-The cookies are cleared whether or not the request included them. The JSON API and the current UI use the same name for
-their in-progress login cookies but a different domain and path, so both are cleared, as is the
-[cookie of cookie-mode logins](#in-progress-login-cookie). One function does this for the JSON API and the current UI.
-It also clears the domain-wide bearer cookie that earlier versions set.
+The cookies are cleared whether or not the request included them. Token mode and
+[cookie mode](#in-progress-login-cookie) have different in-progress login cookies, and both are cleared. The domain-wide
+bearer cookie of earlier versions is cleared too, because it is persistent. The other cookies of the earlier UI are not,
+because the server no longer reads them.
 
 `GET /v1/logout` remains because `kanidm_client` uses it, and gains the same cookie clearing.
 
@@ -403,8 +376,8 @@ The client navigates to it. The server refuses a location that is not `http` or 
 and API clients never receive an unknown state.
 
 The provider returns the browser to `/oauth2/callback`. The server validates the response and exchanges the code and any
-secrets. Provider secrets, codes and access tokens are never sent to the client. The current UI uses the same
-implementation of this exchange. A request to a provider ends after 30 seconds.
+secrets. Provider secrets, codes and access tokens are never sent to the client. A request to a provider ends after 30
+seconds.
 
 - **Success** sets the bearer cookie, clears the in-progress cookie and redirects to the return destination.
 - **Every failure** clears the in-progress cookie, leaves an existing session as it was, and redirects to
@@ -430,17 +403,8 @@ another type it does not count as a failed credential.
 #### Address registered with the provider
 
 A provider returns users only to registered addresses, and the authorisation request and code exchange must contain the
-same one. The address is therefore chosen when a login begins and kept with it:
-
-| Login begun by            | Address                    |
-| ------------------------- | -------------------------- |
-| JSON API, in cookie mode  | `/oauth2/callback`         |
-| Current UI, until cutover | `/ui/login/oauth2_landing` |
-
-Until cutover, a provider that is used with both needs both addresses registered. The
-[pages served before cutover](#pages-served-before-cutover) use the first one, so this applies to every provider that
-people use to sign in to an OAuth2 client with dynamic registration. The operator documentation changes at cutover, when
-the second address is removed.
+same one. This is always `/oauth2/callback` at the origin of the server. The earlier UI used `/ui/login/oauth2_landing`,
+which is no longer served, so an operator must register the new address before upgrading.
 
 ### Return destinations
 
@@ -468,8 +432,7 @@ This is the highest-risk slice, because it issues authorisation codes.
 
 ### Flow
 
-1. An OAuth2 client sends the browser to `/oauth2/authorise`. Discovery documents contain this address from cutover, and
-   `/ui/oauth2` before then, which [begins the same flow](#pages-served-before-cutover) for a dynamic client ID.
+1. An OAuth2 client sends the browser to `/oauth2/authorise`. Discovery documents contain this address.
 2. The server validates the request. If it can complete or reject it immediately, it redirects to the OAuth2 client.
 3. Otherwise, the server stores the validated request in a signed transaction and redirects to `/ui/authorise?tx=<id>`.
    No OAuth2 parameters are placed in this URL.
@@ -506,8 +469,7 @@ With `prompt=none`, the errors are `login_required` if there is no session or it
 `interaction_required` if the user has not consented, and `access_denied` if the user may not use the OAuth2 client.
 
 An error returns the `state` of the request, as a code does. Both keep the query of the registered address. Earlier
-versions left out the `state` of an error, and the query of an error or a fragment, also in the current UI and the JSON
-API.
+versions left out the `state` of an error, and the query of an error or a fragment.
 
 ### Transaction cookie
 
@@ -677,7 +639,7 @@ request.
 - **Tabs do not interfere.** If a second request replaces the first, the first tab receives an error. It must never
   approve the second application, so the consent token also belongs to one transaction.
 - **Consent stays bound to the session.** The existing checks on user, session ID and expiry are preserved. Consent
-  tokens are held in memory only. The endpoints of the current UI refuse the consent token of a transaction.
+  tokens are held in memory only.
 - **Redirect locations come from the server.** The client navigates only to a `location` from the API. The server
   returns only a location that passed the existing redirect URI checks. It refuses the schemes `javascript`, `vbscript`,
   `data`, `blob`, `filesystem`, `about`, `view-source` and `file`, even if they are registered. Registered application
@@ -938,7 +900,7 @@ the first page. If access differs between entries, the search can miss some.
 - The client asks for an entry again each time that editing is unlocked, and acts on that answer.
 - Responses of `/scim/v1` must not be cached. They now use `no-store`, as those of `/v1` do.
 - Saving replaces the whole value of each attribute that the user changed. If two administrators change the same
-  attribute at the same time, such as the email addresses, the later change wins, as in the current UI.
+  attribute at the same time, such as the email addresses, the later change wins, as in the earlier UI.
 
 #### Errors
 
@@ -1300,14 +1262,13 @@ are improved with each area, and generation can be reconsidered later.
 
 ### Serving and builds
 
-- The client lives under `/ui`. From cutover, unknown paths there return `index.html`. Before then, only the
-  [pages that are served already](#pages-served-before-cutover) do. Missing assets always return `404`.
+- The client lives under `/ui`. Every path there returns `index.html`, and the client shows that an unknown page does
+  not exist. Missing assets return `404`.
 - `index.html` uses `no-store`. Assets have content-hashed names and can be cached as immutable.
 - `cargo build` does not run Node.js. `make build/web-client` produces the client, and packaging and CI run it
   explicitly. It installs the packages from the frozen lockfile and runs `pnpm run build:server` in `server/ui`.
 - The built client is the directory `web-client` in the existing UI package path, and is never committed. It has
-  `index.html`, the directory `assets`, and the directory `licenses` with the notices that must accompany it. At
-  cutover, it replaces the contents of the package path.
+  `index.html`, the directory `assets`, and the directory `licenses` with the notices that must accompany it.
 
   | Installation | Built client                           |
   | ------------ | -------------------------------------- |
@@ -1315,18 +1276,18 @@ are improved with each area, and generation can be reconsidered later.
   | Container    | `/hpkg/web-client`                     |
   | Debian       | `/usr/share/kanidmd/static/web-client` |
 
-  Until cutover, `/pkg` serves only the named files and directories of the current UI from the package path. The client is
-  never available there, because those responses have the weaker content security policy and caching of the current UI. A
-  new file for the current UI outside of `external`, `img` and `modules` must be added to `server/core/src/https/pkg.rs`.
+  Nothing else in the package path is used. `/pkg` is no longer served, so `override.css` has no effect. The site name
+  and image can still be changed.
 
-- If `index.html` or `assets` is missing, a server with the UI enabled refuses to start, as it does for a file of the
-  current UI. The error has the missing path and the build target. The container build and the default
-  `scripts/run_insecure_dev_server.sh` launch check both paths early. With a custom configuration or build
-  options, the script leaves the check to the daemon. The tests in `server/testkit` use a small synthetic
-  client, so `cargo test` needs no Node.js.
-- With the `WriteReplicaNoUI` role, the client, `/v1/authorise` and `/oauth2/callback` are not served. Until cutover,
-  `/oauth2/authorise` continues to return JSON there. From cutover, it is not served there either. On a read-only replica
-  the client must explain that changes are unavailable.
+- If `index.html` or `assets` is missing, a server with the UI enabled refuses to start. The error has the missing path
+  and the build target. The container build and the default `scripts/run_insecure_dev_server.sh` launch check both paths
+  early. With a custom configuration or build options, the script leaves the check to the daemon. The tests in
+  `server/testkit` use a small synthetic client, so `cargo test` needs no Node.js.
+- With the `WriteReplicaNoUI` role, the client, `/v1/authorise`, `/oauth2/authorise` and `/oauth2/callback` are not
+  served.
+- With the `ReadOnlyReplica` role, the client is served as with `WriteReplica`. The server does not refuse changes in
+  this role, so the client has nothing to explain. If the role begins to refuse them, the client must state that changes
+  are unavailable.
 
 ### Quality requirements
 
@@ -1350,23 +1311,22 @@ are improved with each area, and generation can be reconsidered later.
 
 Stages 3 to 5 can overlap. Stage 1 also proves that the chosen components work under the strict content security policy.
 
-Each stage merges to the main branch in reviewable pieces. Until cutover, the whole client runs only in development and
-CI, through a Vite server that proxies API requests to a disposable `kanidmd` configured with that server's origin.
-`kanidmd` is packaged with the built client, but serves only the [pages](#pages-served-before-cutover) that OAuth2
-clients with dynamic registration need. The two UIs share the session cookie, and links between them load a new
-document, so no other hand-over is needed.
-
-Routes that would collide with the current UI are registered at cutover. Before then, tests mount them in place of the
-old ones. `/oauth2/authorise` [serves both](#addresses) the browser and the JSON API until cutover, so it is available
-earlier.
+Each stage merged to the main branch in reviewable pieces. All stages are complete. For development, a Vite server
+proxies API requests to a disposable `kanidmd` that is configured with the origin of the Vite server. The browser tests
+that need `kanidmd` use the pages that it serves itself.
 
 ### Cutover
 
-Cutover requires the client to cover every login method, elevation, OAuth2 sign-in, credential management, public
-account pages, and every administration task that works in the current UI. Further administration areas can follow
+Cutover required the client to cover every login method, elevation, OAuth2 sign-in, credential management, public
+account pages, and every administration task that worked in the earlier UI. Further administration areas can follow
 later.
 
-The cutover change removes the view handlers, Askama templates, htmx, Bootstrap, their static assets, the content
+Some small conveniences of the earlier UI have no equivalent. The sign-in page does not offer to remember the username,
+the password form does not rate a password before it is submitted, and a denied login shows no operation ID.
+
+[Server updates](../../server_updates.md#replacement-of-the-web-ui) has the steps for operators.
+
+The cutover change removed the view handlers, Askama templates, htmx, Bootstrap, their static assets, the content
 security policy exceptions and the UI-only cookies.
 
 Removing upstream's UI means that later upstream changes to those files will conflict. Resolve these by keeping the
@@ -1431,7 +1391,7 @@ Slice 2 requires tests for:
 - the validation of return destinations
 - a callback that is repeated, or used in a browser that did not begin the login, or that has an invalid cookie or state
 - a failed callback leaving an existing session unchanged
-- the same address in the authorisation request and code exchange, for the JSON API and the current UI
+- the same address in the authorisation request and code exchange
 - logout during a login
 - a step of a login that another tab has replaced
 
@@ -1448,14 +1408,7 @@ Slice 3 requires tests for:
 - redirect addresses that are not registered, executable schemes and registered application schemes
 - a request that does not fit in the cookie
 - the origin check of each endpoint, and logout during a transaction
-- the current UI and JSON API remaining unchanged
-
-The [pages served before cutover](#pages-served-before-cutover) require tests for:
-
-- `/ui/oauth2` with a dynamic client ID and with one that an administrator created, in both roles that have a UI
-- the content security policy and caching of the pages and assets, and a missing asset
-- every other address under `/ui` being the current UI, and the links to it
-- none of this being served with the `WriteReplicaNoUI` role
+- each way of authorising an OAuth2 client that the JSON API and the earlier UI had tests for
 
 Slice 5 requires tests for:
 
@@ -1475,12 +1428,19 @@ Later slices require tests for:
 - custom person fields that the caller can change, only read, or not see, and a new field whose access is refused
 - a permitted change, a denied change with unchanged state, and an elevation that expires while a form is open
 
-At cutover, tests confirm that discovery documents contain the new addresses, unknown API paths return `404`, and no old
-UI route remains.
+Tests of what is served confirm:
+
+- `index.html` for every address under `/ui`, in both roles that have a UI, and a missing asset returning `404`
+- the content security policy and caching of the pages and assets
+- the new addresses in discovery documents and the well-known addresses
+- unknown API paths returning `404` without HTML, and no route of the earlier UI remaining
+- no pages and no authorisation flow with the `WriteReplicaNoUI` role
 
 Browser tests also cover keyboard use, automated accessibility checks and an absence of CSP violations.
 
-## Open decisions
+## Decisions
 
-1. **JavaScript requirement.** The new login requires JavaScript for every method. Is that acceptable permanently?
-2. **Languages.** Is translation needed from the start? It is cheaper to add before many pages exist.
+1. **JavaScript requirement.** Every way of signing in requires JavaScript, permanently. There is no page for browsers
+   without it.
+2. **Languages.** The client is available in English only for now. Its text is in message files, so that other languages
+   can be added without changing the pages.

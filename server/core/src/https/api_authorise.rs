@@ -4,28 +4,28 @@
 
 use super::{
     apidocs::response_schema::ApiResponseWithout200,
+    cookies,
     errors::WebError,
     extractors::VerifiedClientInformation,
     middleware::{caching::dont_cache_me, KOpId},
-    oauth2,
-    views::cookies,
-    ServerState,
+    oauth2, ServerState,
 };
 use axum::{
-    body::Body,
     extract::{
         rejection::{PathRejection, QueryRejection},
         Path, Query, RawQuery, State,
     },
-    handler::Handler,
-    http::{header::AUTHORIZATION, Request, StatusCode},
+    http::StatusCode,
     middleware::from_fn,
     response::{IntoResponse, Redirect, Response},
-    routing::post,
+    routing::{get, post},
     Extension, Json, Router,
 };
 use axum_extra::extract::cookie::CookieJar;
-use kanidm_proto::{constants::APPLICATION_JSON, internal::COOKIE_AUTHORISE};
+use kanidm_proto::{
+    constants::{uri::OAUTH2_AUTHORISE, APPLICATION_JSON},
+    internal::COOKIE_AUTHORISE,
+};
 use kanidmd_lib::{
     idm::oauth2::{
         AuthorisationRequest, AuthoriseStep, AuthoriseTransaction, AUTHORISE_TRANSACTION_TIMEOUT,
@@ -125,19 +125,6 @@ fn current_transaction(
     Err(OperationError::UI0003InvalidOauth2Resume)
 }
 
-/// Until cutover, API clients that send an `Authorization` header receive the JSON response of
-/// [oauth2::oauth2_authorise_get]. Browsers never add this header when they open an address.
-pub(crate) async fn authorise_dispatch_get(
-    State(state): State<ServerState>,
-    request: Request<Body>,
-) -> Response {
-    if request.headers().contains_key(AUTHORIZATION) {
-        oauth2::oauth2_authorise_get.call(request, state).await
-    } else {
-        authorise_begin_get.call(request, state).await
-    }
-}
-
 #[utoipa::path(
     get,
     path = "/oauth2/authorise",
@@ -150,8 +137,6 @@ pub(crate) async fn authorise_dispatch_get(
 )]
 /// An application sends the browser here with the parameters of an OAuth2 or OpenID Connect
 /// authorisation request. A request that is not valid never returns to the application.
-///
-/// A request with an `Authorization` header is not from a browser, and receives a JSON response.
 pub(crate) async fn authorise_begin_get(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
@@ -369,8 +354,11 @@ async fn end_transaction(
     }
 }
 
+/// Only a server that has the pages of the web client can serve these.
 pub(crate) fn route_setup() -> Router<ServerState> {
     Router::new()
+        // IF YOU CHANGE THIS VALUE YOU MUST UPDATE OAUTH2 AND OIDC DISCOVERY URLS
+        .route(OAUTH2_AUTHORISE, get(authorise_begin_get))
         .route("/v1/authorise/{tx}/_next", post(authorise_next_post))
         .route("/v1/authorise/{tx}/_permit", post(authorise_permit_post))
         .route("/v1/authorise/{tx}/_reject", post(authorise_reject_post))

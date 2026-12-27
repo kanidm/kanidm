@@ -5,7 +5,6 @@ mod authorise;
 mod credential_log;
 mod domain;
 mod group;
-mod http_manifest;
 mod https_middleware;
 mod identity_verification_tests;
 mod integration;
