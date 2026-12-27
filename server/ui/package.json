@@ -13,9 +13,10 @@
     }
   },
   "scripts": {
-    "dev:server": "node dev/kanidmd.ts",
+    "dev:server": "node dev/build.ts && node dev/kanidmd.ts",
     "dev": "vite",
     "build": "vite build",
+    "build:server": "node dev/build.ts",
     "preview": "vite preview",
     "typecheck": "tsc --build",
     "lint": "oxlint && prettier --check . && pnpm run lint:messages",
@@ -23,7 +24,8 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:browser": "playwright test",
-    "test:kanidmd": "playwright test --config playwright.kanidmd.config.ts"
+    "test:kanidmd": "playwright test --config playwright.kanidmd.config.ts",
+    "test:served": "UI_SERVED=1 playwright test --config playwright.served.config.ts"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",

@@ -10,6 +10,13 @@ To ease packaging for your distribution, the `Makefile` has targets for sets of 
 | `release/kanidmd`      | The server daemon           |
 | `release/kanidm-ssh`   | SSH-related utilities       |
 | `release/kanidm-unixd` | UNIX tools, PAM/NSS modules |
+| `build/web-client`     | The web client              |
+
+A package of the server also needs the contents of `server/core/static`, installed at the `server_ui_pkg_path` of its
+[build profile](../developers/readme.md#build-profiles). Run `make build/web-client` before collecting them, because
+Cargo does not build the web client. This needs [pnpm](https://pnpm.io/installation), and writes to
+`server/core/static/web-client`. Keep its `licenses` directory, which has the notices that must accompany the client.
+Unless its role is `WriteReplicaNoUI`, a server without the client refuses to start.
 
 ## Community Packages
 

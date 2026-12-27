@@ -54,9 +54,14 @@ run_htmx: ## Run in HTMX mode
 run_htmx:
 	KANI_CARGO_OPTS="--features kanidmd_core/ui_htmx" scripts/run_insecure_dev_server.sh
 
+.PHONY: build/web-client
+build/web-client: ## Build the web client into the directory that kanidmd serves it from
+build/web-client:
+	cd server/ui && pnpm install --frozen-lockfile && pnpm run build:server
+
 .PHONY: buildx/kanidmd
 buildx/kanidmd: ## Build multiarch kanidm server images and push to docker hub
-buildx/kanidmd:
+buildx/kanidmd: build/web-client
 	@$(CONTAINER_TOOL) buildx build $(CONTAINER_TOOL_ARGS) \
 		--pull $(CONTAINER_BUILDX_ACTION) --platform $(CONTAINER_IMAGE_ARCH) \
 		-f server/Dockerfile \
@@ -107,7 +112,7 @@ cosign:
 
 .PHONY: build/kanidmd
 build/kanidmd:	## Build the kanidmd docker image locally
-build/kanidmd:
+build/kanidmd: build/web-client
 	@$(CONTAINER_TOOL) build $(CONTAINER_TOOL_ARGS) -f server/Dockerfile \
 		-t $(CONTAINER_IMAGE_BASE)/server:$(CONTAINER_IMAGE_VERSION) \
 		--build-arg "KANIDM_BUILD_PROFILE=container_generic" \
@@ -141,7 +146,7 @@ build: build/kanidmd build/radiusd
 
 .PHONY: test/kanidmd
 test/kanidmd: ## Run cargo test in docker
-test/kanidmd:
+test/kanidmd: build/web-client
 	@$(CONTAINER_TOOL) build \
 		$(CONTAINER_TOOL_ARGS) -f server/Dockerfile \
 		--target builder \
@@ -188,6 +193,7 @@ codespell:
 	--skip='./book/*.js' \
 	--skip='./book/book/*' \
 	--skip='./book/src/images/*' \
+	--skip='./server/core/static/web-client' \
 	--skip='./docs/*,./.git' \
 	--skip='*.svg' \
 	--skip='*.br' \
@@ -233,6 +239,7 @@ doc/find: ## Find all markdown files for docs
 	@find . -type f  \
 		-not -path './target/*' \
 		-not -path './docs/*' \
+		-not -path './server/core/static/web-client/*' \
 		-not -path '*/node_modules/*' \
 		-not -path '*/.venv/*' -not -path './vendor/*'\
 		-not -path '*/.*/*' \
@@ -350,7 +357,7 @@ eslint:
 	@echo "################################"
 	@echo "   Running eslint..."
 	@echo "################################"
-	cd server/core && find ./static -name '*js' -not -path '*/external/*' -exec pnpm exec eslint "{}" \;
+	cd server/core && find ./static -name '*js' -not -path '*/external/*' -not -path '*/web-client/*' -exec pnpm exec eslint "{}" \;
 	@echo "################################"
 	@echo "Done!"
 

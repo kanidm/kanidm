@@ -75,6 +75,8 @@ async fn setup_test(fix_fn: Fixture) -> (Resolver, mpsc::Receiver<Id>, KanidmCli
         admin_password: ADMIN_TEST_PASSWORD.to_string(),
         idm_admin_user: IDM_ADMIN_TEST_USER.to_string(),
         idm_admin_password: IDM_ADMIN_TEST_PASSWORD.to_string(),
+        // Not used, because this server has no UI.
+        web_client_path: Default::default(),
     });
 
     // Setup the config ...

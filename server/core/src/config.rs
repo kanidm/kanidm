@@ -489,6 +489,8 @@ pub struct IntegrationTestConfig {
     pub admin_password: String,
     pub idm_admin_user: String,
     pub idm_admin_password: String,
+    /// Takes the place of the built web client, because `cargo test` does not run Node.js.
+    pub web_client_path: PathBuf,
 }
 
 #[derive(Debug, Clone)]

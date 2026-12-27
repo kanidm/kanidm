@@ -125,6 +125,14 @@ jobs:
       - name: "Build the workspace"
         run: cargo build --locked --workspace
 
+      # The script starts a server with the UI enabled, which needs the built
+      # web client. The versions of pnpm and Node.js come from package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          package_json_file: server/ui/package.json
+      - name: Build the web client
+        run: make build/web-client
+
       - name: "Run the release build test script"
         run: |
           python -m pip install uv

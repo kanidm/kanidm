@@ -4,8 +4,9 @@ use super::{
     UnrecoverableErrorView,
 };
 use crate::https::{
+    api_authorise,
     extractors::{DomainInfo, DomainInfoRead, VerifiedClientInformation},
-    middleware::KOpId,
+    middleware::{caching::set_dont_cache, KOpId},
     views::{
         errors::HtmxError,
         login::{Reauth, ReauthPurpose},
@@ -15,8 +16,10 @@ use crate::https::{
 use askama::Template;
 use askama_web::WebTemplate;
 use axum::{
+    body::Body,
     extract::{Query, State},
-    http::{header::ACCESS_CONTROL_ALLOW_ORIGIN, StatusCode},
+    handler::Handler,
+    http::{header::ACCESS_CONTROL_ALLOW_ORIGIN, Request, StatusCode},
     response::{IntoResponse, Redirect, Response},
     Extension, Form,
 };
@@ -25,7 +28,8 @@ use axum_htmx::HX_REDIRECT;
 use kanidm_proto::internal::COOKIE_OAUTH2_REQ;
 use kanidmd_lib::{
     idm::oauth2::{
-        AuthorisationRequest, AuthorisationRequestContext, AuthoriseResponse, Oauth2Error,
+        dynamic::is_dynamic, AuthorisationRequest, AuthorisationRequestContext, AuthoriseResponse,
+        Oauth2Error,
     },
     prelude::*,
 };
@@ -56,7 +60,30 @@ enum AuthReqState {
     Resumed(AuthorisationRequest),
 }
 
-pub async fn view_index_get(
+/// Discovery documents contain this address until cutover, also for an application that registers
+/// itself. These views can't show that nobody has checked such an application, so the web client asks
+/// for consent instead.
+pub async fn view_dispatch_get(
+    State(state): State<ServerState>,
+    request: Request<Body>,
+) -> Response {
+    if names_dynamic_client(request.uri().query()) {
+        let mut response = api_authorise::authorise_begin_get
+            .call(request, state)
+            .await;
+        set_dont_cache(&mut response);
+        response
+    } else {
+        view_index_get.call(request, state).await
+    }
+}
+
+fn names_dynamic_client(query: Option<&str>) -> bool {
+    url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .any(|(name, value)| name == "client_id" && is_dynamic(&value))
+}
+
+async fn view_index_get(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
@@ -470,4 +497,31 @@ pub async fn view_device_post(
     // TODO: when the user POST's this form we need to check the user code and see if it's valid
     // then start a login flow which ends up authorizing the token at the end.
     Err((StatusCode::NOT_IMPLEMENTED, "Not implemented yet"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names_dynamic_client;
+
+    #[test]
+    fn any_dynamic_client_id_selects_the_web_client() {
+        for query in [
+            "client_id=dcr~a.b.c",
+            "client_id=dcr%7Ea.b.c",
+            "client%5Fid=dcr~a.b.c",
+            "client_id=dcr~a.b.c&client_id=manual",
+            "client_id=manual&client_id=dcr~a.b.c",
+        ] {
+            assert!(names_dynamic_client(Some(query)), "{query}");
+        }
+        for query in [
+            "",
+            "client_id=manual",
+            "client_id=manual&state=dcr~a.b.c",
+            "client_id=manual-dcr~a.b.c",
+        ] {
+            assert!(!names_dynamic_client(Some(query)), "{query}");
+        }
+        assert!(!names_dynamic_client(None));
+    }
 }

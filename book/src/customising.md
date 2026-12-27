@@ -62,3 +62,7 @@ docker run \
     --mount type=bind,src=./your/override.css,dst=/hpkg/override.css \
     kanidm/server:latest
 ```
+
+This file has no effect on the sign-in and approval pages for applications that
+[registered themselves](developers/designs/oauth2_dynamic_registration.md). Those pages show the site display name and
+image.

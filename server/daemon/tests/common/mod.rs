@@ -16,6 +16,7 @@ pub fn setup() -> TempDir {
         tls_chain = "./chain.pem"
         tls_key = "./key.pem"
         thread_count = 1
+        role = "WriteReplicaNoUI"
     "#;
     fs::write(dir.path().join("server.toml"), config).unwrap();
     dir

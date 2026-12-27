@@ -20,6 +20,8 @@ tools/orca/example_profiles/small/orca-edited.toml
 # webui things we don't need
 *.d.ts
 server/web_ui/*/pkg/*.js
+# Built by "make build/web-client"
+/server/core/static/web-client/
 
 # coverage-related things
 *.profraw

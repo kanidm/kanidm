@@ -1,11 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, getRouteApi } from "@tanstack/react-router";
+import { getRouteApi } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import type { SeenItem } from "@/api/authorise";
 import type { AuthoriseFlow, AuthoriseState, LoginStep, Step } from "@/authorise/AuthoriseFlow";
 import { AccountCheck, useAuthorise } from "@/authorise/useAuthorise";
 import { Card } from "@/components/Card";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
+import { HomeLink } from "@/layout/HomeLink";
 import { Loading, StatusCard } from "@/layout/Loading";
 import { Message } from "@/layout/Message";
 import { ErrorNote, Note } from "@/layout/Note";
@@ -167,7 +168,20 @@ function Login({ tx, flow, state, step }: StepProps<LoginStep["name"]> & { tx: s
   );
 }
 
-function ConsentDetails({ step, app }: Pick<StepProps<"consent">, "step"> & { app: string }) {
+/** What the application can see, and the names of the scopes that this client doesn't know. */
+function Access({
+  title,
+  seen,
+  email = null,
+  other,
+  later,
+}: {
+  title: string;
+  seen: SeenItem[];
+  email?: string | null;
+  other: string[];
+  later: string;
+}) {
   const { t } = useTranslation();
   const names: Record<SeenItem, string> = {
     name: t("consent.name"),
@@ -177,60 +191,51 @@ function ConsentDetails({ step, app }: Pick<StepProps<"consent">, "step"> & { ap
   };
   return (
     <div className="flex flex-col gap-2 wrap-anywhere">
-      <p>{t("consent.seen", { app })}</p>
+      <p>{title}</p>
       <ul className="flex flex-col gap-2 rounded-md bg-secondary px-4 py-3.5">
-        {step.seen.map((item) => (
+        {seen.map((item) => (
           <li key={item}>
             {names[item]}
-            {item === "email" && step.email && (
-              <span className="text-muted-foreground"> {step.email}</span>
-            )}
+            {item === "email" && email && <span className="text-muted-foreground"> {email}</span>}
           </li>
         ))}
       </ul>
-      {step.other.length > 0 && (
+      {other.length > 0 && (
         <p>
-          {t("consent.other")} <span className="font-mono text-sm">{step.other.join(", ")}</span>
+          {t("consent.other")} <span className="font-mono text-sm">{other.join(", ")}</span>
         </p>
       )}
-      <p className="text-muted-foreground">{t("consent.later")}</p>
+      <p className="text-muted-foreground">{later}</p>
     </div>
   );
 }
 
-function DynamicDetails({ step }: Pick<StepProps<"dynamic_consent">, "step">) {
+/** No administrator knows this application, so nothing that it says about itself is confirmed. */
+function UnverifiedApp({ step }: Pick<StepProps<"dynamic_consent">, "step">) {
   const { t } = useTranslation();
   return (
-    <div className="flex flex-col gap-3 wrap-anywhere">
+    <>
       <p>{t("dynamicConsent.warning")}</p>
-      <dl className="flex flex-col gap-2 rounded-md bg-secondary px-4 py-3.5">
-        {step.unverifiedLabel && (
-          <div>
-            <dt className="font-medium">{t("dynamicConsent.label")}</dt>
-            <dd>
-              <bdi>{step.unverifiedLabel}</bdi>
-            </dd>
-          </div>
-        )}
+      <dl className="flex flex-col gap-2.5 rounded-md bg-secondary px-4 py-3.5 wrap-anywhere">
         <div>
-          <dt className="font-medium">{t("dynamicConsent.registration")}</dt>
+          <dt className="text-muted-foreground">{t("dynamicConsent.label")}</dt>
+          {step.unverifiedLabel ? (
+            <>
+              <dd className="font-medium">
+                <bdi>{step.unverifiedLabel}</bdi>
+              </dd>
+              <dd>{t("connectedApps.nameUnchecked")}</dd>
+            </>
+          ) : (
+            <dd>{t("connectedApps.nameMissing")}</dd>
+          )}
+        </div>
+        <div>
+          <dt className="text-muted-foreground">{t("connectedApps.id")}</dt>
           <dd className="font-mono text-sm">{step.registration}</dd>
         </div>
-        <div>
-          <dt className="font-medium">{t("dynamicConsent.scopes")}</dt>
-          <dd className="font-mono text-sm">{step.scopes.join(", ")}</dd>
-        </div>
-        {step.piiScopes.length > 0 && (
-          <div>
-            <dt className="font-medium">{t("dynamicConsent.personal")}</dt>
-            <dd className="font-mono text-sm">{step.piiScopes.join(", ")}</dd>
-          </div>
-        )}
       </dl>
-      <p>
-        {step.backgroundAccess ? t("dynamicConsent.background") : t("dynamicConsent.noBackground")}
-      </p>
-    </div>
+    </>
   );
 }
 
@@ -263,7 +268,29 @@ function Consent({ flow, state, step }: StepProps<"consent" | "dynamic_consent">
       </div>
       {note?.kind === "changed" && <Note>{t("consent.changed")}</Note>}
       {note?.kind === "error" && <ErrorNote error={note.error} />}
-      {dynamic ? <DynamicDetails step={step} /> : <ConsentDetails step={step} app={app} />}
+      {dynamic ? (
+        <>
+          <UnverifiedApp step={step} />
+          <Access
+            title={t("dynamicConsent.seen")}
+            seen={step.seen}
+            other={step.other}
+            later={
+              step.backgroundAccess
+                ? t("dynamicConsent.background")
+                : t("dynamicConsent.noBackground")
+            }
+          />
+        </>
+      ) : (
+        <Access
+          title={t("consent.seen", { app })}
+          seen={step.seen}
+          email={step.email}
+          other={step.other}
+          later={t("consent.later")}
+        />
+      )}
       <div className="flex flex-col gap-2.5">
         <Button
           focusableWhenDisabled
@@ -296,14 +323,5 @@ function Ended() {
     <Message title={t("authorise.endedTitle")} description={<p>{t("authorise.ended")}</p>}>
       <HomeLink />
     </Message>
-  );
-}
-
-function HomeLink() {
-  const { t } = useTranslation();
-  return (
-    <Link to="/" className={buttonVariants()}>
-      {t("notFound.home")}
-    </Link>
   );
 }

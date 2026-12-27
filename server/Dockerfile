@@ -38,6 +38,13 @@ RUN \
 
 COPY . /usr/src/kanidm
 
+# Cargo does not build the web client, and a server with the UI enabled does not start without it.
+RUN if [ ! -f /usr/src/kanidm/server/core/static/web-client/index.html ] || \
+        [ ! -d /usr/src/kanidm/server/core/static/web-client/assets ]; then \
+        echo "server/core/static/web-client needs index.html and the directory assets. Run 'make build/web-client' before building this image." >&2; \
+        exit 1; \
+    fi
+
 # ======================
 
 WORKDIR /usr/src/kanidm/kanidmd/daemon

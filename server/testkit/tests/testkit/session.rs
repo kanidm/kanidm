@@ -54,6 +54,8 @@ impl<'a> Browser<'a> {
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            // Test certificates are self-signed.
+            .tls_danger_accept_invalid_certs(true)
             .build()
             .expect("Failed to build client");
         Browser { rsclient, http }

@@ -1,12 +1,18 @@
 import { join } from "node:path";
 
-/** The address of the client. The development kanidmd is configured to use this as its origin. */
-export const CLIENT_PORT = 5173;
-export const CLIENT_ORIGIN = `https://localhost:${CLIENT_PORT}`;
-
 /** The address that the development kanidmd listens on. */
 export const SERVER_PORT = 8453;
 export const SERVER_ORIGIN = `https://localhost:${SERVER_PORT}`;
+/** One of the roles that have a UI. */
+export const SERVER_ROLE = process.env["SERVER_ROLE"] ?? "WriteReplica";
+
+/**
+ * The address of the client. The development kanidmd is configured to use this as its origin. With
+ * `UI_SERVED=1` there is no server for the client, and the origin is the address of kanidmd itself.
+ */
+export const CLIENT_PORT = 5173;
+export const CLIENT_ORIGIN =
+  process.env["UI_SERVED"] === "1" ? SERVER_ORIGIN : `https://localhost:${CLIENT_PORT}`;
 
 /** The development kanidmd holds this from before it starts, so that only one uses `STATE_DIR`. */
 export const LOCK_PORT = 8454;
