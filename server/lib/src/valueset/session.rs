@@ -11,7 +11,7 @@ use crate::{
         ApiToken, ApiTokenScope, AuthType, OAuth2DynamicGrant, OAuth2Session, Session,
         SessionExtMetadata, SessionScope, SessionState,
     },
-    valueset::{uuid_to_proto_string, DbValueSetV2, ScimResolveStatus, ValueSet},
+    valueset::{uuid_to_proto_string, DbValueSetV2, RevokedIds, ScimResolveStatus, ValueSet},
 };
 use kanidm_proto::scim_v1::server::{ScimApiToken, ScimAuthSession, ScimOAuth2Session};
 use std::collections::{btree_map::Entry as BTreeEntry, BTreeMap};
@@ -1181,13 +1181,17 @@ impl ValueSetT for ValueSetOauth2Session {
 #[derive(Debug, Clone)]
 pub struct ValueSetApiTokenSet {
     map: BTreeMap<Uuid, ApiToken>,
+    revoked: RevokedIds,
 }
 
 impl ValueSetApiTokenSet {
     pub fn new(u: Uuid, m: ApiToken) -> Box<Self> {
         let mut map = BTreeMap::new();
         map.insert(u, m);
-        Box::new(Self { map })
+        Box::new(Self {
+            map,
+            revoked: RevokedIds::default(),
+        })
     }
 
     pub fn push(&mut self, u: Uuid, m: ApiToken) -> bool {
@@ -1195,7 +1199,8 @@ impl ValueSetApiTokenSet {
     }
 
     pub fn from_dbvs2(data: Vec<DbValueApiToken>) -> Result<ValueSet, OperationError> {
-        let map = data
+        let mut revoked = RevokedIds::default();
+        let mut map: BTreeMap<_, _> = data
             .into_iter()
             .filter_map(|dbv| {
                 match dbv {
@@ -1266,10 +1271,15 @@ impl ValueSetApiTokenSet {
                             },
                         ))
                     }
+                    DbValueApiToken::RevokedV1 { refer, revoked_at } => {
+                        revoked.insert(refer, revoked_at.into());
+                        None
+                    }
                 }
             })
             .collect();
-        Ok(Box::new(Self { map }))
+        map.retain(|id, _| !revoked.contains(id));
+        Ok(Box::new(Self { map, revoked }))
     }
 
     // We need to allow this, because rust doesn't allow us to impl FromIterator on foreign
@@ -1280,13 +1290,29 @@ impl ValueSetApiTokenSet {
         T: IntoIterator<Item = (Uuid, ApiToken)>,
     {
         let map = iter.into_iter().collect();
-        Some(Box::new(Self { map }))
+        Some(Box::new(Self {
+            map,
+            revoked: RevokedIds::default(),
+        }))
+    }
+
+    /// Keep the tokens of both sets, except for those that either of them has revoked.
+    fn merge_tokens(&mut self, tokens: &BTreeMap<Uuid, ApiToken>, revoked: Option<&RevokedIds>) {
+        for (id, token) in tokens {
+            self.map.entry(*id).or_insert_with(|| token.clone());
+        }
+        if let Some(revoked) = revoked {
+            self.revoked.merge(revoked);
+        }
+        self.map.retain(|id, _| !self.revoked.contains(id));
     }
 }
 
 impl ValueSetT for ValueSetApiTokenSet {
     fn insert_checked(&mut self, value: Value) -> Result<bool, OperationError> {
         match value {
+            // A revoked token must remain revoked.
+            Value::ApiToken(u, _) if self.revoked.contains(&u) => Ok(false),
             Value::ApiToken(u, m) => {
                 if let BTreeEntry::Vacant(e) = self.map.entry(u) {
                     e.insert(m);
@@ -1301,18 +1327,28 @@ impl ValueSetT for ValueSetApiTokenSet {
 
     fn clear(&mut self) {
         self.map.clear();
+        self.revoked = RevokedIds::default();
     }
 
-    fn remove(&mut self, pv: &PartialValue, _cid: &Cid) -> bool {
+    fn remove(&mut self, pv: &PartialValue, cid: &Cid) -> bool {
         if let PartialValue::Refer(u) = pv {
-            self.map.remove(u);
+            if self.map.remove(u).is_some() {
+                self.revoked.insert(*u, *cid);
+            }
         };
-        self.map.is_empty()
+        self.map.is_empty() && self.revoked.is_empty()
     }
 
-    fn purge(&mut self, _cid: &Cid) -> bool {
-        // Could consider making this a TS capable entry.
-        true
+    fn purge(&mut self, cid: &Cid) -> bool {
+        for id in std::mem::take(&mut self.map).into_keys() {
+            self.revoked.insert(id, *cid);
+        }
+        // The attribute must persist for as long as there are records of revoked tokens.
+        self.revoked.is_empty()
+    }
+
+    fn trim(&mut self, trim_cid: &Cid) {
+        self.revoked.trim(trim_cid);
     }
 
     fn contains(&self, pv: &PartialValue) -> bool {
@@ -1368,6 +1404,10 @@ impl ValueSetT for ValueSetApiTokenSet {
     }
 
     fn to_scim_value(&self) -> Option<ScimResolveStatus> {
+        if self.map.is_empty() {
+            // Only records of revoked tokens remain.
+            return None;
+        }
         Some(ScimResolveStatus::Resolved(ScimValueKanidm::from(
             self.map
                 .iter()
@@ -1414,6 +1454,14 @@ impl ValueSetT for ValueSetApiTokenSet {
                         ApiTokenScope::Synchronise => DbValueApiTokenScopeV1::Synchronise,
                     },
                 })
+                .chain(
+                    self.revoked
+                        .iter()
+                        .map(|(u, cid)| DbValueApiToken::RevokedV1 {
+                            refer: *u,
+                            revoked_at: cid.into(),
+                        }),
+                )
                 .collect(),
         )
     }
@@ -1427,8 +1475,8 @@ impl ValueSetT for ValueSetApiTokenSet {
     }
 
     fn equal(&self, other: &ValueSet) -> bool {
-        if let Some(other) = other.as_apitoken_map() {
-            &self.map == other
+        if let Some(other_map) = other.as_apitoken_map() {
+            &self.map == other_map && Some(&self.revoked) == other.as_revoked_ids()
         } else {
             debug_assert!(false);
             false
@@ -1437,7 +1485,8 @@ impl ValueSetT for ValueSetApiTokenSet {
 
     fn merge(&mut self, other: &ValueSet) -> Result<(), OperationError> {
         if let Some(b) = other.as_apitoken_map() {
-            mergemaps!(self.map, b)
+            self.merge_tokens(b, other.as_revoked_ids());
+            Ok(())
         } else {
             debug_assert!(false);
             Err(OperationError::InvalidValueState)
@@ -1448,19 +1497,34 @@ impl ValueSetT for ValueSetApiTokenSet {
         Some(&self.map)
     }
 
+    fn as_revoked_ids(&self) -> Option<&RevokedIds> {
+        Some(&self.revoked)
+    }
+
     fn as_ref_uuid_iter(&self) -> Option<Box<dyn Iterator<Item = Uuid> + '_>> {
         // This is what ties us as a type that can be refint checked.
         Some(Box::new(self.map.keys().copied()))
+    }
+
+    fn repl_merge_valueset(&self, older: &ValueSet, trim_cid: &Cid) -> Option<ValueSet> {
+        // If the older value has a different type - return nothing, we
+        // just take the newer value.
+        let b = older.as_apitoken_map()?;
+        let mut vs = Box::new(self.clone());
+        vs.merge_tokens(b, older.as_revoked_ids());
+        vs.trim(trim_cid);
+        Some(vs)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ValueSetOauth2Session, ValueSetSession, SESSION_MAXIMUM};
+    use super::{ValueSetApiTokenSet, ValueSetOauth2Session, ValueSetSession, SESSION_MAXIMUM};
     use crate::{
-        prelude::{IdentityId, SessionScope, Uuid, ValueSet, UUID_SYSTEM},
+        prelude::{IdentityId, PartialValue, SessionScope, Uuid, Value, ValueSet, UUID_SYSTEM},
         repl::cid::Cid,
-        value::{AuthType, OAuth2Session, Session, SessionState},
+        value::{ApiToken, ApiTokenScope, AuthType, OAuth2Session, Session, SessionState},
+        valueset::from_db_valueset_v2,
     };
     use time::OffsetDateTime;
 
@@ -2249,5 +2313,73 @@ mod tests {
         "#;
 
         crate::valueset::scim_json_reflexive(&vs, data);
+    }
+
+    #[test]
+    fn test_valueset_api_token_revoked() {
+        let token = |label: &str| ApiToken {
+            label: label.to_string(),
+            expiry: None,
+            issued_at: OffsetDateTime::UNIX_EPOCH,
+            issued_by: IdentityId::Internal(UUID_SYSTEM),
+            scope: ApiTokenScope::ReadOnly,
+        };
+        let revoked = Uuid::new_v4();
+        let retained = Uuid::new_v4();
+        let one_cid = Cid::new_count(1);
+        let two_cid = Cid::new_count(2);
+        let ids = |vs: &ValueSet| -> Vec<Uuid> {
+            vs.as_apitoken_map().unwrap().keys().copied().collect()
+        };
+
+        let before: ValueSet = ValueSetApiTokenSet::from_iter([
+            (revoked, token("revoked")),
+            (retained, token("retained")),
+        ])
+        .unwrap();
+        // Without a revoked token, the stored format is that of earlier servers.
+        let json = serde_json::to_string(&before.to_db_valueset_v2()).unwrap();
+        assert!(!json.contains("RevokedV1"));
+
+        let mut after = before.clone();
+        assert!(!after.remove(&PartialValue::Refer(revoked), &one_cid));
+        assert_eq!(ids(&after), vec![retained]);
+        assert!(!after.contains(&PartialValue::Refer(revoked)));
+        assert!(!before.equal(&after));
+
+        // The revocation is kept, whichever side is the latest, and can't be undone.
+        for (newer, older) in [(&before, &after), (&after, &before)] {
+            let merged = newer.repl_merge_valueset(older, &one_cid).unwrap();
+            assert!(merged.equal(&after));
+        }
+        assert_eq!(
+            after.insert_checked(Value::ApiToken(revoked, token("revoked"))),
+            Ok(false)
+        );
+
+        // When both sides revoked it, the first revocation is kept, as with sessions.
+        let mut later = before.clone();
+        assert!(!later.remove(&PartialValue::Refer(revoked), &two_cid));
+        for (newer, older) in [(&later, &after), (&after, &later)] {
+            let merged = newer.repl_merge_valueset(older, &one_cid).unwrap();
+            assert!(merged.equal(&after));
+        }
+
+        // It is kept in storage, without the details of the token.
+        let stored = after.to_db_valueset_v2();
+        let json = serde_json::to_string(&stored).unwrap();
+        assert!(json.contains(&revoked.to_string()));
+        assert!(!json.contains("\"revoked\""));
+        assert!(from_db_valueset_v2(stored).unwrap().equal(&after));
+
+        assert!(!after.purge(&one_cid));
+        assert!(after.is_empty());
+        assert!(after.to_scim_value().is_none());
+
+        // Once all servers have the change, nothing remains.
+        after.trim(&one_cid);
+        assert!(!after.to_db_valueset_v2().is_empty());
+        after.trim(&two_cid);
+        assert!(after.to_db_valueset_v2().is_empty());
     }
 }

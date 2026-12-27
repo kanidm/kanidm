@@ -141,10 +141,7 @@ impl ServerState {
                 trace!("trying cookie");
                 jar.get(COOKIE_AUTH_SESSION_ID).map(|c| c.value())
             })
-            .and_then(|s| {
-                trace!(id_jws = %s);
-                self.deserialise_from_str::<Uuid>(s)
-            })
+            .and_then(|s| self.deserialise_from_str::<Uuid>(s))
     }
 }
 

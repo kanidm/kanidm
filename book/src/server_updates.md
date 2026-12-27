@@ -57,6 +57,24 @@ docker exec -i -t <container name> \
 # status                 : PASS
 ```
 
+### Updating a 1.13 Development Build
+
+Servers now keep a record of each API token, synchronisation token and application password that was revoked, deleted or
+replaced. Without it, one of these could become usable again after replication. The record has the ID and the time, but
+no other details. Tokens and passwords that are in use are stored as before, and the update itself changes no data.
+
+Earlier 1.13 development builds can't read these records. If you use one of those builds:
+
+- Take a [backup](backup_and_restore.md) before you update.
+- Update all servers in the replication topology together. When a record is sent to a server that still has an earlier
+  build, replication to that server stops until it is updated.
+- Don't return to an earlier build while a record exists. That build can't use the database, or a backup that has a
+  record. To go back, restore the backup from before the update, and [refresh](repl/administration.md) the other servers
+  from it. Changes since that backup are lost, so revoke again what was revoked in that time.
+
+A record is removed when its account changes more than 7 days after the revocation. If the account doesn't change, the
+record stays.
+
 ### Preserving the Previous Image
 
 You may wish to preserve the previous image before updating. This is useful if an issue is encountered in upgrades.

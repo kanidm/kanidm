@@ -681,6 +681,13 @@ pub enum DbValueApiToken {
         #[serde(rename = "s", default)]
         scope: DbValueApiTokenScopeV1,
     },
+    /// A token that was revoked. Servers from before this was added can't read it.
+    RevokedV1 {
+        #[serde(rename = "u")]
+        refer: Uuid,
+        #[serde(rename = "ra")]
+        revoked_at: DbCidV1,
+    },
 }
 
 #[skip_serializing_none]
@@ -838,6 +845,13 @@ pub enum DbValueApplicationPassword {
         label: String,
         #[serde(rename = "p")]
         password: DbPasswordV1,
+    },
+    /// A password that was deleted or replaced. Servers from before this was added can't read it.
+    RevokedV1 {
+        #[serde(rename = "u")]
+        refer: Uuid,
+        #[serde(rename = "ra")]
+        revoked_at: DbCidV1,
     },
 }
 

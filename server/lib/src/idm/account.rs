@@ -10,7 +10,6 @@ use crate::{
     idm::{
         application::Application,
         authentication::ClientAuthInfo,
-        ldap::{LdapBoundToken, LdapSession},
         server::{IdmServerProxyReadTransaction, IdmServerProxyWriteTransaction},
     },
     modify::{Modify, ModifyInvalid, ModifyList},
@@ -858,11 +857,12 @@ impl Account {
         }
     }
 
+    /// Returns the id of the application password that matches, if there is one.
     pub(crate) fn verify_application_password(
         &self,
         application: &Application,
         cleartext: &str,
-    ) -> Result<Option<LdapBoundToken>, OperationError> {
+    ) -> Result<Option<Uuid>, OperationError> {
         if let Some(v) = self.apps_pwds.get(&application.uuid) {
             for ap in v.iter() {
                 let password_verified = ap.password.verify(cleartext).map_err(|e| {
@@ -871,22 +871,7 @@ impl Account {
                 })?;
 
                 if password_verified {
-                    let session_id = uuid::Uuid::new_v4();
-                    security_info!(
-                        "Starting session {} for {} {}",
-                        session_id,
-                        self.spn,
-                        self.uuid
-                    );
-
-                    return Ok(Some(LdapBoundToken {
-                        spn: self.spn.clone(),
-                        session_id,
-                        effective_session: LdapSession::ApplicationPasswordBind(
-                            application.uuid,
-                            self.uuid,
-                        ),
-                    }));
+                    return Ok(Some(ap.uuid));
                 }
             }
         }

@@ -6,7 +6,10 @@ use kanidmd_lib::{
     idm::ldap::{LdapBoundToken, LdapResponseState},
     prelude::*,
 };
-use ldap3_proto::{proto::LdapMsg, LdapCodec};
+use ldap3_proto::{
+    proto::{LdapMsg, LdapOp},
+    LdapCodec,
+};
 use sketching::LoggerType;
 use std::{io::ErrorKind, net::SocketAddr, str::FromStr, sync::Arc};
 use tokio::{
@@ -34,7 +37,24 @@ impl LdapSession {
     }
 }
 
-#[instrument(name = "ldap-request", skip(client_address, qe_r_ref))]
+/// The request without the value of a comparison, as clients can compare a password.
+fn loggable_request(protomsg: &LdapMsg) -> LdapMsg {
+    let mut protomsg = protomsg.clone();
+    if let LdapOp::CompareRequest(request) = &mut protomsg.op {
+        request.val = b"********".to_vec();
+    }
+    protomsg
+}
+
+// The bound token has the claims of the session, so only its name is recorded.
+#[instrument(
+    name = "ldap-request",
+    skip(uat, client_address, protomsg, qe_r_ref),
+    fields(
+        spn = uat.as_ref().map(|uat| uat.spn.as_str()),
+        protomsg = ?loggable_request(&protomsg)
+    )
+)]
 async fn client_process_msg(
     uat: Option<LdapBoundToken>,
     client_address: SocketAddr,

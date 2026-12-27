@@ -3,7 +3,7 @@ use crate::{
     credential::{apppwd::ApplicationPassword, Password},
     prelude::*,
     schema::SchemaAttribute,
-    valueset::ScimResolveStatus,
+    valueset::{RevokedIds, ScimResolveStatus},
 };
 use std::collections::BTreeMap;
 
@@ -18,19 +18,25 @@ pub struct ValueSetApplicationPassword {
     // btreeset.remove takes a full ApplicationPassword
     // struct.
     map: BTreeMap<Uuid, Vec<ApplicationPassword>>,
+    // By the id of the password.
+    revoked: RevokedIds,
 }
 
 impl ValueSetApplicationPassword {
     pub fn new(ap: ApplicationPassword) -> Box<Self> {
         let mut map: BTreeMap<Uuid, Vec<ApplicationPassword>> = BTreeMap::new();
         map.entry(ap.application).or_default().push(ap);
-        Box::new(ValueSetApplicationPassword { map })
+        Box::new(ValueSetApplicationPassword {
+            map,
+            revoked: RevokedIds::default(),
+        })
     }
 
     fn from_dbv_iter(
         data: impl Iterator<Item = DbValueApplicationPassword>,
     ) -> Result<ValueSet, OperationError> {
         let mut map: BTreeMap<Uuid, Vec<ApplicationPassword>> = BTreeMap::new();
+        let mut revoked = RevokedIds::default();
         for ap in data {
             let ap = match ap {
                 DbValueApplicationPassword::V1 {
@@ -48,10 +54,16 @@ impl ValueSetApplicationPassword {
                         password,
                     }
                 }
+                DbValueApplicationPassword::RevokedV1 { refer, revoked_at } => {
+                    revoked.insert(refer, revoked_at.into());
+                    continue;
+                }
             };
             map.entry(ap.application).or_default().push(ap);
         }
-        Ok(Box::new(ValueSetApplicationPassword { map }))
+        let mut vs = ValueSetApplicationPassword { map, revoked };
+        vs.drop_revoked();
+        Ok(Box::new(vs))
     }
 
     pub fn from_dbvs2(data: Vec<DbValueApplicationPassword>) -> Result<ValueSet, OperationError> {
@@ -69,13 +81,59 @@ impl ValueSetApplicationPassword {
                     password: ap.password.to_dbpasswordv1(),
                 })
             })
+            .chain(
+                self.revoked
+                    .iter()
+                    .map(|(u, cid)| DbValueApplicationPassword::RevokedV1 {
+                        refer: *u,
+                        revoked_at: cid.into(),
+                    }),
+            )
             .collect()
+    }
+
+    fn drop_revoked(&mut self) {
+        self.map.retain(|_, passwords| {
+            passwords.retain(|ap| !self.revoked.contains(&ap.uuid));
+            !passwords.is_empty()
+        });
+    }
+
+    /// Keep the passwords of both sets, except for those that either of them has revoked. If
+    /// passwords with the same label were added on different servers, both are kept.
+    fn merge_passwords(
+        &mut self,
+        other: &BTreeMap<Uuid, Vec<ApplicationPassword>>,
+        revoked: Option<&RevokedIds>,
+    ) {
+        for (application, passwords) in other {
+            let existing = self.map.entry(*application).or_default();
+            for ap in passwords {
+                if !existing.iter().any(|e| e.uuid == ap.uuid) {
+                    existing.push(ap.clone());
+                }
+            }
+        }
+        if let Some(revoked) = revoked {
+            self.revoked.merge(revoked);
+        }
+        self.drop_revoked();
+    }
+
+    /// Revoke the passwords that match.
+    fn revoke(&mut self, cid: &Cid, matches: impl Fn(&ApplicationPassword) -> bool) {
+        for ap in self.map.values().flatten().filter(|ap| matches(ap)) {
+            self.revoked.insert(ap.uuid, *cid);
+        }
+        self.drop_revoked();
     }
 }
 
 impl ValueSetT for ValueSetApplicationPassword {
     fn insert_checked(&mut self, value: Value) -> Result<bool, OperationError> {
         match value {
+            // A revoked password must remain revoked.
+            Value::ApplicationPassword(ap) if self.revoked.contains(&ap.uuid) => Ok(false),
             Value::ApplicationPassword(ap) => {
                 let application_entries = self.map.entry(ap.application).or_default();
 
@@ -83,8 +141,9 @@ impl ValueSetT for ValueSetApplicationPassword {
                     .iter_mut()
                     .find(|entry_app_password| *entry_app_password == &ap)
                 {
-                    // Overwrite on duplicated labels for the same application.
-                    application_entry.password = ap.password;
+                    // Overwrite on duplicated labels for the same application. This is a new
+                    // password, so it has a new uuid, which ends sessions of the previous one.
+                    *application_entry = ap;
                 } else {
                     // Or just add it.
                     application_entries.push(ap);
@@ -97,27 +156,28 @@ impl ValueSetT for ValueSetApplicationPassword {
 
     fn clear(&mut self) {
         self.map.clear();
+        self.revoked = RevokedIds::default();
     }
 
-    fn remove(&mut self, pv: &PartialValue, _cid: &Cid) -> bool {
+    fn remove(&mut self, pv: &PartialValue, cid: &Cid) -> bool {
         match pv {
-            PartialValue::Refer(u) => {
-                // Deletes all passwords for the referred application
-                self.map.remove(u);
-            }
-            PartialValue::Uuid(u) => {
-                // Delete specific application password
-                // TODO Migrate to extract_if when available
-                self.map.retain(|_, v| {
-                    // Check the inner vec of passwords related to this application.
-                    v.retain(|y| y.uuid != *u);
-                    // Is the apppwd set for this application id now empty?
-                    !v.is_empty()
-                });
-            }
+            // Deletes all passwords for the referred application
+            PartialValue::Refer(u) => self.revoke(cid, |ap| ap.application == *u),
+            // Delete specific application password
+            PartialValue::Uuid(u) => self.revoke(cid, |ap| ap.uuid == *u),
             _ => {}
         }
-        self.map.is_empty()
+        self.map.is_empty() && self.revoked.is_empty()
+    }
+
+    fn purge(&mut self, cid: &Cid) -> bool {
+        self.revoke(cid, |_| true);
+        // The attribute must persist for as long as there are records of revoked passwords.
+        self.revoked.is_empty()
+    }
+
+    fn trim(&mut self, trim_cid: &Cid) {
+        self.revoked.trim(trim_cid);
     }
 
     fn contains(&self, pv: &PartialValue) -> bool {
@@ -183,6 +243,10 @@ impl ValueSetT for ValueSetApplicationPassword {
     }
 
     fn to_scim_value(&self) -> Option<ScimResolveStatus> {
+        if self.map.is_empty() {
+            // Only records of revoked passwords remain.
+            return None;
+        }
         Some(ScimResolveStatus::Resolved(ScimValueKanidm::from(
             self.map
                 .values()
@@ -219,8 +283,8 @@ impl ValueSetT for ValueSetApplicationPassword {
     }
 
     fn equal(&self, other: &ValueSet) -> bool {
-        if let Some(other) = other.as_application_password_map() {
-            &self.map == other
+        if let Some(other_map) = other.as_application_password_map() {
+            &self.map == other_map && Some(&self.revoked) == other.as_revoked_ids()
         } else {
             debug_assert!(false);
             false
@@ -229,7 +293,8 @@ impl ValueSetT for ValueSetApplicationPassword {
 
     fn merge(&mut self, other: &ValueSet) -> Result<(), OperationError> {
         if let Some(b) = other.as_application_password_map() {
-            mergemaps!(self.map, b)
+            self.merge_passwords(b, other.as_revoked_ids());
+            Ok(())
         } else {
             debug_assert!(false);
             Err(OperationError::InvalidValueState)
@@ -240,9 +305,23 @@ impl ValueSetT for ValueSetApplicationPassword {
         Some(&self.map)
     }
 
+    fn as_revoked_ids(&self) -> Option<&RevokedIds> {
+        Some(&self.revoked)
+    }
+
     fn as_ref_uuid_iter(&self) -> Option<Box<dyn Iterator<Item = Uuid> + '_>> {
         // This is what ties us as a type that can be refint checked.
         Some(Box::new(self.map.keys().copied()))
+    }
+
+    fn repl_merge_valueset(&self, older: &ValueSet, trim_cid: &Cid) -> Option<ValueSet> {
+        // If the older value has a different type - return nothing, we
+        // just take the newer value.
+        let b = older.as_application_password_map()?;
+        let mut vs = Box::new(self.clone());
+        vs.merge_passwords(b, older.as_revoked_ids());
+        vs.trim(trim_cid);
+        Some(vs)
     }
 }
 
@@ -251,9 +330,84 @@ mod tests {
     use crate::{
         credential::{apppwd::ApplicationPassword, Password},
         prelude::*,
-        valueset::ValueSetApplicationPassword,
+        valueset::{from_db_valueset_v2, ValueSetApplicationPassword},
     };
     use kanidm_lib_crypto::CryptoPolicy;
+    use std::collections::BTreeSet;
+
+    fn application_password(application: Uuid, label: &str) -> ApplicationPassword {
+        ApplicationPassword {
+            uuid: Uuid::new_v4(),
+            application,
+            label: label.to_string(),
+            password: Password::new_pbkdf2(&CryptoPolicy::minimum(), label)
+                .expect("Failed to create password"),
+        }
+    }
+
+    fn ids(vs: &ValueSet) -> BTreeSet<Uuid> {
+        vs.as_application_password_map()
+            .unwrap()
+            .values()
+            .flatten()
+            .map(|ap| ap.uuid)
+            .collect()
+    }
+
+    #[test]
+    fn test_valueset_application_password_revoked() {
+        let app = Uuid::new_v4();
+        let other_app = Uuid::new_v4();
+        let [ended, retained] = ["ended", "retained"].map(|l| application_password(app, l));
+        let elsewhere = application_password(other_app, "elsewhere");
+        let one_cid = Cid::new_count(1);
+        let two_cid = Cid::new_count(2);
+
+        let mut before: ValueSet = ValueSetApplicationPassword::new(ended.clone());
+        for ap in [&retained, &elsewhere] {
+            before
+                .insert_checked(Value::ApplicationPassword(ap.clone()))
+                .unwrap();
+        }
+        let mut after = before.clone();
+        assert!(!after.remove(&PartialValue::Uuid(ended.uuid), &one_cid));
+        let expect = BTreeSet::from([retained.uuid, elsewhere.uuid]);
+        assert_eq!(ids(&after), expect);
+        assert!(!before.equal(&after));
+
+        // The removal is kept, whichever side is the latest, and can't be undone by adding it.
+        for (newer, older) in [(&before, &after), (&after, &before)] {
+            let merged = newer.repl_merge_valueset(older, &one_cid).unwrap();
+            assert_eq!(ids(&merged), expect);
+            assert!(merged.equal(&after));
+        }
+        assert_eq!(
+            after.insert_checked(Value::ApplicationPassword(ended.clone())),
+            Ok(false)
+        );
+        assert_eq!(ids(&after), expect);
+
+        // It is kept in storage, without the label or the password.
+        let stored = after.to_db_valueset_v2();
+        let json = serde_json::to_string(&stored).unwrap();
+        assert!(json.contains(&ended.uuid.to_string()));
+        assert!(!json.contains("\"ended\""));
+        assert!(from_db_valueset_v2(stored).unwrap().equal(&after));
+
+        // Removing an application removes its passwords only.
+        assert!(!after.remove(&PartialValue::Refer(app), &one_cid));
+        assert_eq!(ids(&after), BTreeSet::from([elsewhere.uuid]));
+        assert!(!after.purge(&one_cid));
+        assert!(after.is_empty());
+        assert!(after.to_scim_value().is_none());
+        assert!(!after.to_db_valueset_v2().is_empty());
+
+        // Once all servers have the change, nothing remains.
+        after.trim(&one_cid);
+        assert!(!after.to_db_valueset_v2().is_empty());
+        after.trim(&two_cid);
+        assert!(after.to_db_valueset_v2().is_empty());
+    }
 
     // Test the remove operation, removing all application passwords for an
     // application should also remove the KV pair.
@@ -316,8 +470,9 @@ mod tests {
         assert!(!res);
         assert_eq!(vs.len(), 1);
 
+        // The records of the removed passwords remain.
         let res = vs.remove(&PartialValue::Uuid(ap2_uuid), &Cid::new_zero());
-        assert!(res);
+        assert!(!res);
         assert_eq!(vs.len(), 0);
 
         let res = vs.as_application_password_map().unwrap();

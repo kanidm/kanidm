@@ -55,6 +55,7 @@ pub use self::{
     nsuniqueid::ValueSetNsUniqueId,
     oauth::{OauthClaimMapping, ValueSetOauthClaimMap, ValueSetOauthScope, ValueSetOauthScopeMap},
     oauth2_dcr::ValueSetOauth2DcrState,
+    revoked::RevokedIds,
     s256::ValueSetSha256,
     secret::ValueSetSecret,
     session::{ValueSetApiTokenSet, ValueSetOauth2Session, ValueSetSession},
@@ -94,6 +95,7 @@ mod message;
 mod nsuniqueid;
 mod oauth;
 mod oauth2_dcr;
+mod revoked;
 mod s256;
 mod secret;
 mod session;
@@ -617,6 +619,12 @@ pub trait ValueSetT: std::fmt::Debug + DynClone {
 
     fn as_apitoken_map(&self) -> Option<&BTreeMap<Uuid, ApiToken>> {
         debug_assert!(false);
+        None
+    }
+
+    /// The ids of values that were removed from this set, for the types that keep these. They are
+    /// not among the values of the set.
+    fn as_revoked_ids(&self) -> Option<&RevokedIds> {
         None
     }
 

@@ -23,11 +23,7 @@ pub(crate) struct Application {
 }
 
 impl Application {
-    #[cfg(test)]
-    pub(crate) fn try_from_entry_ro(
-        value: &Entry<EntrySealed, EntryCommitted>,
-        _qs: &mut QueryServerReadTransaction,
-    ) -> Result<Self, OperationError> {
+    pub(crate) fn try_from_entry(value: &EntrySealedCommitted) -> Result<Self, OperationError> {
         if !value.attribute_equality(Attribute::Class, &EntryClass::Application.to_partialvalue()) {
             return Err(OperationError::MissingClass(ENTRYCLASS_APPLICATION.into()));
         }
@@ -48,6 +44,13 @@ impl Application {
             uuid,
             linked_group,
         })
+    }
+
+    /// Whether this account is in the group that may use the application.
+    pub(crate) fn has_member(&self, account: &EntrySealedCommitted) -> bool {
+        account
+            .get_ava_refer(Attribute::MemberOf)
+            .is_some_and(|member_of_set| member_of_set.contains(&self.linked_group))
     }
 }
 
@@ -174,12 +177,7 @@ impl IdmServerAuthTransaction<'_> {
             })?;
 
         // Check linked group membership
-        let is_memberof = usr_entry
-            .get_ava_refer(Attribute::MemberOf)
-            .map(|member_of_set| member_of_set.contains(&application.linked_group))
-            .unwrap_or_default();
-
-        if !is_memberof {
+        if !application.has_member(&usr_entry) {
             debug!(
                 "User {:?} not member of application {}:{:?} linked group {:?}",
                 account.uuid, application.name, application.uuid, application.linked_group,
@@ -188,7 +186,7 @@ impl IdmServerAuthTransaction<'_> {
         }
 
         match account.verify_application_password(application, lae.cleartext.as_str())? {
-            Some(_) => {
+            Some(password) => {
                 let session_id = Uuid::new_v4();
                 security_info!(
                     "Starting session {} for {} {} with application {}:{:?}",
@@ -202,7 +200,11 @@ impl IdmServerAuthTransaction<'_> {
                 Ok(Some(LdapBoundToken {
                     spn: account.spn().into(),
                     session_id,
-                    effective_session: LdapSession::UnixBind(account.uuid),
+                    effective_session: LdapSession::ApplicationPasswordBind {
+                        account: account.uuid,
+                        application: application.uuid,
+                        password,
+                    },
                 }))
             }
             None => {
@@ -271,7 +273,29 @@ impl IdmServerProxyWriteTransaction<'_> {
 
         let ap_uuid = ap.uuid;
         let vap = Value::ApplicationPassword(ap);
-        let modlist = ModifyList::new_append(Attribute::ApplicationPassword, vap);
+
+        // This replaces a password with the same label. Remove that one, so that there is a record
+        // of its removal for the other servers.
+        let replaced: Vec<Uuid> = match self.qs_write.internal_search_uuid(ev.target) {
+            Ok(entry) => entry
+                .get_ava_application_password(Attribute::ApplicationPassword)
+                .and_then(|passwords| passwords.get(&ev.application))
+                .into_iter()
+                .flatten()
+                .filter(|existing| existing.label == ev.label)
+                .map(|existing| existing.uuid)
+                .collect(),
+            // The modification reports this.
+            Err(OperationError::NoMatchingEntries) => Vec::with_capacity(0),
+            Err(err) => return Err(err),
+        };
+        let modlist = ModifyList::new_list(
+            replaced
+                .into_iter()
+                .map(|id| Modify::Removed(Attribute::ApplicationPassword, PartialValue::Uuid(id)))
+                .chain([Modify::Present(Attribute::ApplicationPassword, vap)])
+                .collect(),
+        );
 
         // Apply it
         self.qs_write
@@ -309,7 +333,20 @@ impl IdmServerProxyWriteTransaction<'_> {
                 &modlist,
                 ident,
             )
-            .inspect_err(|err| error!(?err))
+            .inspect_err(|err| error!(?err))?;
+
+        // Without a record of the removal, the password remains. That is so if another server added
+        // it and this one doesn't know of it yet.
+        if self
+            .qs_write
+            .internal_search_uuid(target)?
+            .is_revoked_id(Attribute::ApplicationPassword, &apppwd_id)
+        {
+            Ok(())
+        } else {
+            error!(%apppwd_id, "No application password with this id is known");
+            Err(OperationError::NoMatchingEntries)
+        }
     }
 }
 
@@ -411,9 +448,7 @@ mod tests {
             let app = idms_prox_read
                 .qs_read
                 .internal_search_uuid(test_entry_uuid)
-                .and_then(|entry| {
-                    Application::try_from_entry_ro(&entry, &mut idms_prox_read.qs_read)
-                })
+                .and_then(|entry| Application::try_from_entry(&entry))
                 .map_err(|e| {
                     trace!("Error: {:?}", e);
                     e
@@ -644,12 +679,13 @@ mod tests {
             .service_account_destroy_api_token(&dte)
             .is_ok());
 
-        // Within gracewindow?
-        // This is okay, because we are within the gracewindow.
-        let ident = idms_prox_write
-            .validate_client_auth_info_to_ident(api_token.clone().into(), ct)
-            .expect("Unable to verify api token.");
-        assert_eq!(ident.get_uuid(), test_entry_uuid);
+        // The gracewindow is only for tokens that this server has no record of.
+        assert!(
+            idms_prox_write
+                .validate_client_auth_info_to_ident(api_token.clone().into(), ct)
+                .expect_err("Should not succeed")
+                == OperationError::SessionExpired
+        );
 
         // Past gracewindow?
         assert!(

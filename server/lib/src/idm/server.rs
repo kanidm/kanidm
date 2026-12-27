@@ -4,7 +4,8 @@ use crate::{
     idm::{
         account::Account,
         application::{
-            LdapApplications, LdapApplicationsReadTransaction, LdapApplicationsWriteTransaction,
+            Application, LdapApplications, LdapApplicationsReadTransaction,
+            LdapApplicationsWriteTransaction,
         },
         audit::AuditEvent,
         authentication::{AuthState, PreValidationStatus},
@@ -30,11 +31,14 @@ use crate::{
         serviceaccount::ServiceAccount,
     },
     prelude::*,
-    server::{keys::KeyProvidersTransaction, DomainInfo},
+    server::{
+        keys::{KeyId, KeyProvidersTransaction},
+        DomainInfo,
+    },
     utils::{password_from_random, readable_password_from_random, uuid_from_duration, Sid},
-    value::{Session, SessionState},
+    value::{KeyStatus, Session, SessionState},
 };
-use compact_jwt::{Jwk, JwsCompact};
+use compact_jwt::{traits::JwsVerifiable, Jwk, JwsCompact};
 use concread::{
     bptree::{BptreeMap, BptreeMapReadTxn, BptreeMapWriteTxn},
     cowcell::CowCellReadTxn,
@@ -794,6 +798,9 @@ pub trait IdmServerTransaction<'a> {
                         .and_then(|sessions| sessions.get(&parent_session_id));
                     if api_session.is_some() {
                         security_info!("A valid api token session value exists for this token");
+                    } else if entry.is_revoked_id(Attribute::ApiTokenSession, &parent_session_id) {
+                        security_info!("The parent api token of this token is revoked.");
+                        return Ok(None);
                     } else if grace_valid {
                         security_info!(
                             "The token grace window is in effect. Assuming parent session valid."
@@ -1146,6 +1153,64 @@ pub trait IdmServerTransaction<'a> {
     }
 
     #[instrument(level = "debug", skip_all)]
+    /// Check that the key that signed a token is still trusted, for a token with a signature that
+    /// was verified before.
+    fn check_token_key(&mut self, kid: &KeyId) -> Result<(), OperationError> {
+        match self
+            .get_qs_txn()
+            .get_domain_key_object_handle()?
+            .kid_status(kid)?
+        {
+            Some(KeyStatus::Valid | KeyStatus::Retained) => Ok(()),
+            Some(KeyStatus::Revoked) | None => {
+                security_info!(?kid, "The key that signed this token is not trusted");
+                Err(OperationError::NotAuthenticated)
+            }
+        }
+    }
+
+    /// Check that an account may still use an application, and still has the application password
+    /// that it bound with.
+    fn check_application_password_bind(
+        &mut self,
+        account: Uuid,
+        application: Uuid,
+        password: Uuid,
+    ) -> Result<(), OperationError> {
+        let account_entry = self.get_qs_txn().internal_search_uuid(account)?;
+        let application_entry = match self.get_qs_txn().internal_search_uuid(application) {
+            Err(OperationError::NoMatchingEntries) => {
+                security_info!(?application, "The application no longer exists");
+                return Err(OperationError::SessionExpired);
+            }
+            result => result?,
+        };
+
+        if !Application::try_from_entry(&application_entry)?.has_member(&account_entry) {
+            security_info!(
+                ?account,
+                ?application,
+                "No longer allowed to use application"
+            );
+            return Err(OperationError::SessionExpired);
+        }
+
+        let has_password = account_entry
+            .get_ava_application_password(Attribute::ApplicationPassword)
+            .and_then(|passwords| passwords.get(&application))
+            .is_some_and(|passwords| passwords.iter().any(|ap| ap.uuid == password));
+        if !has_password {
+            security_info!(
+                ?account,
+                ?application,
+                "Application password no longer exists"
+            );
+            return Err(OperationError::SessionExpired);
+        }
+
+        Ok(())
+    }
+
     fn validate_ldap_session(
         &mut self,
         session: &LdapSession,
@@ -1153,11 +1218,21 @@ pub trait IdmServerTransaction<'a> {
         ct: Duration,
     ) -> Result<Identity, OperationError> {
         match session {
-            LdapSession::UnixBind(uuid) | LdapSession::ApplicationPasswordBind(_, uuid) => {
-                self.process_ldap_uuid_to_identity(uuid, ct, source)
+            LdapSession::UnixBind(uuid) => self.process_ldap_uuid_to_identity(uuid, ct, source),
+            LdapSession::ApplicationPasswordBind {
+                account,
+                application,
+                password,
+            } => {
+                self.check_application_password_bind(*account, *application, *password)?;
+                self.process_ldap_uuid_to_identity(account, ct, source)
             }
-            LdapSession::UserAuthToken(uat) => self.process_uat_to_identity(uat, ct, source),
-            LdapSession::ApiToken(apit) => {
+            LdapSession::UserAuthToken(uat, kid) => {
+                self.check_token_key(kid)?;
+                self.process_uat_to_identity(uat, ct, source)
+            }
+            LdapSession::ApiToken(apit, kid) => {
+                self.check_token_key(kid)?;
                 let entry = self
                     .get_qs_txn()
                     .internal_search_uuid(apit.account_id)
@@ -1168,7 +1243,8 @@ pub trait IdmServerTransaction<'a> {
 
                 self.process_apit_to_identity(apit, source, entry, ct)
             }
-            LdapSession::CompactApiToken(session_id) => {
+            LdapSession::CompactApiToken(session_id, kid) => {
+                self.check_token_key(kid)?;
                 let (apit, entry) = self.compact_api_token_to_api_token(*session_id, ct)?;
                 self.process_apit_to_identity(&apit, source, entry, ct)
             }
@@ -1724,13 +1800,20 @@ impl IdmServerAuthTransaction<'_> {
         lae: &LdapTokenAuthEvent,
         ct: Duration,
     ) -> Result<Option<LdapBoundToken>, OperationError> {
-        let bound_token = match self.validate_and_parse_token_to_identity_token(&lae.token, ct)? {
+        let token = self.validate_and_parse_token_to_identity_token(&lae.token, ct)?;
+        let kid = lae
+            .token
+            .kid()
+            .map(KeyId::from)
+            .ok_or(OperationError::NotAuthenticated)?;
+
+        let bound_token = match token {
             Token::UserAuthToken(uat) => {
                 let spn = uat.spn.clone();
                 LdapBoundToken {
                     session_id: uat.session_id,
                     spn,
-                    effective_session: LdapSession::UserAuthToken(uat),
+                    effective_session: LdapSession::UserAuthToken(uat, kid),
                 }
             }
             Token::ApiToken(apit, entry) => {
@@ -1741,7 +1824,7 @@ impl IdmServerAuthTransaction<'_> {
                 LdapBoundToken {
                     session_id: apit.token_id,
                     spn,
-                    effective_session: LdapSession::ApiToken(apit),
+                    effective_session: LdapSession::ApiToken(apit, kid),
                 }
             }
             Token::CompactApiToken(apit, entry) => {
@@ -1752,7 +1835,7 @@ impl IdmServerAuthTransaction<'_> {
                 LdapBoundToken {
                     session_id: apit.token_id,
                     spn,
-                    effective_session: LdapSession::CompactApiToken(apit.token_id),
+                    effective_session: LdapSession::CompactApiToken(apit.token_id, kid),
                 }
             }
         };
@@ -2501,12 +2584,13 @@ mod tests {
                 RegenerateRadiusSecretEvent, UnixGroupTokenEvent, UnixPasswordChangeEvent,
                 UnixUserAuthEvent, UnixUserTokenEvent,
             },
-            server::{IdmServer, IdmServerTransaction, Token},
+            server::{IdmServer, IdmServerProxyWriteTransaction, IdmServerTransaction, Token},
+            serviceaccount::{DestroyApiTokenEvent, GenerateApiTokenEvent},
         },
         modify::{Modify, ModifyList},
         prelude::*,
         server::keys::KeyProvidersTransaction,
-        value::{AuthType, SessionState},
+        value::{AuthType, OAuth2Session, SessionState},
     };
     use compact_jwt::{traits::JwsVerifiable, JwsCompact, JwsEs256Verifier, JwsVerifier};
     use kanidm_lib_crypto::CryptoPolicy;
@@ -4613,12 +4697,123 @@ mod tests {
         let cr = idms_prox_write.qs_write.create(&ce);
         assert!(cr.is_ok());
 
-        // Do the migrate.
-        assert!(idms_prox_write
-            .service_account_into_person(&ident, target_uuid)
-            .is_ok());
+        // It has one token that is in use, and one that was revoked.
+        for label in ["in use", "revoked"] {
+            idms_prox_write
+                .service_account_generate_api_token(
+                    &GenerateApiTokenEvent::new_internal(target_uuid, label, None),
+                    ct,
+                )
+                .unwrap();
+        }
+        let tokens = |txn: &mut IdmServerProxyWriteTransaction<'_>| {
+            let entry = txn.qs_write.internal_search_uuid(target_uuid).unwrap();
+            entry
+                .get_ava_as_apitoken_map(Attribute::ApiTokenSession)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let ids: Vec<Uuid> = tokens(&mut idms_prox_write).into_keys().collect();
+        idms_prox_write
+            .service_account_destroy_api_token(&DestroyApiTokenEvent::new_internal(
+                target_uuid,
+                ids[0],
+            ))
+            .unwrap();
+        assert_eq!(tokens(&mut idms_prox_write).len(), 1);
 
-        // Any checks?
+        // Do the migrate.
+        idms_prox_write
+            .service_account_into_person(&ident, target_uuid)
+            .unwrap();
+
+        // A person can't have tokens, so nothing of these remains.
+        let person = idms_prox_write
+            .qs_write
+            .internal_search_uuid(target_uuid)
+            .unwrap();
+        assert!(person.get_ava_set(Attribute::ApiTokenSession).is_none());
+        idms_prox_write
+            .qs_write
+            .internal_modify_uuid(
+                target_uuid,
+                &ModifyList::new_purge_and_set(
+                    Attribute::DisplayName,
+                    Value::new_utf8s("Test Person"),
+                ),
+            )
+            .unwrap();
+        idms_prox_write.commit().unwrap();
+    }
+
+    #[idm_test]
+    async fn test_idm_oauth2_session_parent_api_token_revoked(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let account = Uuid::new_v4();
+        let session_id = Uuid::new_v4();
+        let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+        idms_prox_write
+            .qs_write
+            .internal_create(vec![entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::Account.to_value()),
+                (Attribute::Class, EntryClass::ServiceAccount.to_value()),
+                (Attribute::Name, Value::new_iname("testaccount")),
+                (Attribute::Uuid, Value::Uuid(account)),
+                (Attribute::DisplayName, Value::new_utf8s("testaccount"))
+            )])
+            .unwrap();
+        idms_prox_write
+            .service_account_generate_api_token(
+                &GenerateApiTokenEvent::new_internal(account, "token", None),
+                ct,
+            )
+            .unwrap();
+        let parent = *idms_prox_write
+            .qs_write
+            .internal_search_uuid(account)
+            .unwrap()
+            .get_ava_as_apitoken_map(Attribute::ApiTokenSession)
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap();
+        idms_prox_write
+            .qs_write
+            .internal_modify_uuid(
+                account,
+                &ModifyList::new_append(
+                    Attribute::OAuth2Session,
+                    Value::OAuth2Session(
+                        session_id,
+                        OAuth2Session {
+                            parent: Some(parent),
+                            state: SessionState::NeverExpires,
+                            issued_at: OffsetDateTime::UNIX_EPOCH + ct,
+                            rs_uuid: UUID_IDM_ADMINS,
+                            dynamic: None,
+                        },
+                    ),
+                ),
+            )
+            .unwrap();
+
+        let iat = TEST_CURRENT_TIME as i64;
+        let valid = |txn: &mut IdmServerProxyWriteTransaction<'_>| {
+            txn.check_oauth2_account_uuid_valid(account, session_id, Some(parent), iat, ct)
+                .unwrap()
+                .is_some()
+        };
+        assert!(valid(&mut idms_prox_write));
+
+        // This applies at once, without the grace window for a token that has no record.
+        idms_prox_write
+            .service_account_destroy_api_token(&DestroyApiTokenEvent::new_internal(account, parent))
+            .unwrap();
+        assert!(!valid(&mut idms_prox_write));
     }
 
     async fn idm_fallback_auth_fixture(

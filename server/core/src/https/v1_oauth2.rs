@@ -140,7 +140,7 @@ pub(crate) async fn oauth2_id_get(
     operation_id = "oauth2_id_get_basic_secret"
 )]
 /// Get the basic secret for a given OAuth2 Resource Server. This is used for authentication.
-#[instrument(level = "info", skip(state))]
+#[instrument(level = "info", skip_all, fields(uuid = ?kopid.eventid, rs_name = ?rs_name))]
 pub(crate) async fn oauth2_id_get_basic_secret(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,

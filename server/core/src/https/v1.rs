@@ -234,7 +234,8 @@ pub async fn logout_post(
 
 // // =============== REST generics ========================
 
-#[instrument(level = "trace", skip(state, kopid))]
+// Need to skip all to prevent leaking credentials to logs. This applies to every handler here.
+#[instrument(level = "trace", skip_all, fields(uuid = ?kopid.eventid))]
 pub async fn json_rest_event_get(
     state: ServerState,
     attrs: Option<Vec<String>>,
@@ -1252,7 +1253,7 @@ pub async fn person_id_credential_update_get(
 )]
 // TODO: this shouldn't be a get, we're making changes!
 // fy: Ahhh yes, APIs - where regrets become enshrined in code.
-#[instrument(level = "trace", skip(state, kopid))]
+#[instrument(level = "trace", skip_all, fields(uuid = ?kopid.eventid, id = ?id))]
 pub async fn person_id_credential_update_intent_ttl_get(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
@@ -1282,7 +1283,7 @@ pub async fn person_id_credential_update_intent_ttl_get(
     security(("token_jwt" = [])),
     tag = "person/credential",
 )]
-#[instrument(level = "trace", skip(state, kopid))]
+#[instrument(level = "trace", skip_all, fields(uuid = ?kopid.eventid, id = ?id))]
 pub async fn person_id_credential_update_intent_get(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
@@ -1307,7 +1308,7 @@ pub async fn person_id_credential_update_intent_get(
     security(("token_jwt" = [])),
     tag = "person/credential",
 )]
-#[instrument(level = "trace", skip(state, kopid))]
+#[instrument(level = "trace", skip_all, fields(uuid = ?kopid.eventid, id = ?id))]
 pub async fn person_id_credential_update_intent_send_post(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
@@ -1451,7 +1452,7 @@ pub async fn credential_update_status(
     ),
     tag = "credential",
 )]
-#[instrument(level = "debug", skip(state, kopid))]
+#[instrument(level = "debug", skip_all, fields(uuid = ?kopid.eventid))]
 pub async fn credential_update_update(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
@@ -1469,8 +1470,9 @@ pub async fn credential_update_update(
     let scr: CURequest = match serde_json::from_value(cuvalue_0) {
         Ok(val) => val,
         Err(err) => {
+            // The error can quote the value, which must not be in the log.
+            error!(category = ?err.classify(), "Failed to deserialize CURequest");
             let errmsg = format!("Failed to deserialize CURequest: {err:?}");
-            error!("{}", errmsg);
             return Err(WebError::InternalServerError(errmsg));
         }
     };
@@ -1478,12 +1480,12 @@ pub async fn credential_update_update(
     let session_token = match serde_json::from_value(cuvalue_1) {
         Ok(val) => val,
         Err(err) => {
+            // The error can quote the value, which must not be in the log.
+            error!(category = ?err.classify(), "Failed to deserialize session token");
             let errmsg = format!("Failed to deserialize session token: {err:?}");
-            error!("{}", errmsg);
             return Err(WebError::InternalServerError(errmsg));
         }
     };
-    trace!("session_token: {:?}", session_token);
     debug!("scr: {:?}", scr);
 
     state
@@ -2070,7 +2072,7 @@ async fn person_id_radius_handler(
     security(("token_jwt" = [])),
     tag = "person/unix",
 )]
-#[instrument(name = "account_post_id_unix", level = "INFO", skip(id, state, kopid))]
+#[instrument(name = "account_post_id_unix", level = "info", skip_all, fields(uuid = ?kopid.eventid, obj = ?obj))]
 pub async fn person_id_unix_post(
     State(state): State<ServerState>,
     Path(id): Path<String>,
@@ -2096,7 +2098,7 @@ pub async fn person_id_unix_post(
     security(("token_jwt" = [])),
     tag = "service_account",
 )]
-#[instrument(, level = "INFO", skip(id, state, kopid))]
+#[instrument(level = "info", skip_all, fields(uuid = ?kopid.eventid, obj = ?obj))]
 pub async fn service_account_id_unix_post(
     State(state): State<ServerState>,
     Path(id): Path<String>,
@@ -3206,7 +3208,7 @@ fn auth_session_state_management(
                         res.headers_mut().insert(KSESSIONID, val);
                     }
                     Err(err) => {
-                        admin_error!(?err, "Failed to add sessionid {} to header", tok);
+                        admin_error!(?err, "Failed to add sessionid to header");
                     }
                 }
                 res

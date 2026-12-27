@@ -116,7 +116,7 @@ pub trait KeyObjectT {
         cid: &Cid,
     ) -> Result<(), OperationError>;
 
-    #[cfg(test)]
+    /// The status of a key that signs tokens, or `None` if there is no such key.
     fn kid_status(
         &self,
         kid: &super::KeyId,

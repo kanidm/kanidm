@@ -274,7 +274,8 @@ pub(crate) async fn oauth2_image_get(
 //  valid Kanidm instance in the topology can handle these request.
 //
 
-#[instrument(level = "debug", skip(state, kopid, auth_req))]
+// Need to skip all to prevent leaking credentials to logs. This applies to every handler here.
+#[instrument(level = "debug", skip_all, fields(uuid = ?kopid.eventid, client_id = ?auth_req.request.client_id))]
 pub async fn oauth2_authorise_post(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
@@ -297,7 +298,7 @@ pub async fn oauth2_authorise_post(
     res
 }
 
-#[instrument(level = "debug", skip(state, kopid, auth_req, raw))]
+#[instrument(level = "debug", skip_all, fields(uuid = ?kopid.eventid, client_id = ?auth_req.client_id))]
 pub async fn oauth2_authorise_get(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
@@ -1238,7 +1239,7 @@ pub(crate) struct DeviceFlowForm {
 
 /// Device flow! [RFC8628](https://datatracker.ietf.org/doc/html/rfc8628)
 #[cfg(feature = "dev-oauth2-device-flow")]
-#[instrument(level = "info", skip(state, kopid, client_auth_info))]
+#[instrument(level = "info", skip_all, fields(uuid = ?kopid.eventid, client_id = ?form.client_id))]
 pub(crate) async fn oauth2_authorise_device_post(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,

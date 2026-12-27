@@ -58,7 +58,7 @@ async fn create_application(rsclient: &KanidmClient, id: &str, display: &str) {
         .expect("Failed to set scopes");
 }
 
-async fn setup(rsclient: &KanidmClient) {
+pub(crate) async fn setup(rsclient: &KanidmClient) {
     create_person(rsclient).await;
     create_application(
         rsclient,

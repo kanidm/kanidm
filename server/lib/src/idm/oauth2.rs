@@ -1576,7 +1576,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         }
     }
 
-    #[instrument(level = "info", skip(self))]
+    #[instrument(level = "info", skip_all)]
     pub fn handle_oauth2_start_device_flow(
         &mut self,
         _client_auth_info: ClientAuthInfo,
@@ -1623,18 +1623,15 @@ impl IdmServerProxyWriteTransaction<'_> {
         // ))
     }
 
-    #[instrument(level = "info", skip(self))]
+    #[instrument(level = "info", skip_all)]
     fn check_oauth2_device_code_status(
         &mut self,
-        device_code: &str,
+        _device_code: &str,
         scope: &Option<BTreeSet<String>>,
     ) -> Result<AccessTokenResponse, Oauth2Error> {
         // TODO: check the device code is valid, do the needful
 
-        error!(
-            "haven't done the device grant yet! Got device_code={} scope={:?}",
-            device_code, scope
-        );
+        error!("haven't done the device grant yet! scope={:?}", scope);
         Err(Oauth2Error::AuthorizationPending)
 
         // if it's an expired code, then just delete it from the db and return an error.
@@ -1809,7 +1806,6 @@ impl IdmServerProxyWriteTransaction<'_> {
                 Oauth2Error::InvalidRequest
             })
             .and_then(|jwe| {
-                debug!(?jwe);
                 jwe.from_json::<TokenExchangeCode>().map_err(|err| {
                     error!(?err, "Failed to deserialise token exchange code");
                     Oauth2Error::InvalidRequest

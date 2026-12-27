@@ -180,7 +180,7 @@ impl ReplEntryV1 {
                             let live_attr = live_attrs.get(attr_name);
 
                             let cid = cid.into();
-                            let attr = live_attr.and_then(|maybe|
+                            let attr = live_attr.and_then(|maybe| {
                                 // There is a quirk in the way we currently handle certain
                                 // types of adds/deletes that it may be possible to have an
                                 // empty value set still in memory on a supplier. In the future
@@ -188,12 +188,11 @@ impl ReplEntryV1 {
                                 // but for now, if it's an empty set in any capacity, we map
                                 // to None and just send the Cid since they have the same result
                                 // on how the entry/attr state looks at each end.
-                                if maybe.is_empty() {
-                                    None
-                                } else {
-                                    Some(maybe.to_db_valueset_v2())
-                                }
-                            );
+                                // Records of revoked values must be sent, even if no other
+                                // values remain.
+                                let dbvs = maybe.to_db_valueset_v2();
+                                (!dbvs.is_empty()).then_some(dbvs)
+                            });
 
                             Some((attr_name.clone(), ReplAttrStateV1 { cid, attr }))
                         } else {
@@ -370,11 +369,10 @@ impl ReplIncrementalEntryV1 {
                             let live_attr = live_attrs.get(attr_name);
                             let cid = cid.into();
                             let attr = live_attr.and_then(|maybe| {
-                                if maybe.is_empty() {
-                                    None
-                                } else {
-                                    Some(maybe.to_db_valueset_v2())
-                                }
+                                // Records of revoked values must be sent, even if no other
+                                // values remain.
+                                let dbvs = maybe.to_db_valueset_v2();
+                                (!dbvs.is_empty()).then_some(dbvs)
                             });
 
                             Some((attr_name.clone(), ReplAttrStateV1 { cid, attr }))

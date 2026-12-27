@@ -1,6 +1,12 @@
 use crate::{
     be::{Backend, BackendConfig, BackendTransaction},
     credential::Credential,
+    idm::{
+        application::GenerateApplicationPasswordEvent,
+        event::LdapApplicationAuthEvent,
+        server::{IdmServer, IdmServerTransaction},
+        serviceaccount::{DestroyApiTokenEvent, GenerateApiTokenEvent},
+    },
     prelude::*,
     repl::{
         entry::State,
@@ -8,12 +14,13 @@ use crate::{
         ruv::{RangeDiffStatus, ReplicationUpdateVector, ReplicationUpdateVectorTransaction},
     },
     schema::{Schema, SchemaTransaction},
-    value::{AuthType, IndexType, Session, SessionState},
+    value::{ApiToken, ApiTokenScope, AuthType, IndexType, Session, SessionState},
 };
+use compact_jwt::JwsCompact;
 use crypto_glue::{traits::DecodePem, x509::Certificate};
 use kanidm_lib_crypto::CryptoPolicy;
 use kanidm_proto::backup::BackupCompression;
-use kanidm_proto::internal::Filter as ProtoFilter;
+use kanidm_proto::internal::{Filter as ProtoFilter, FsType};
 use kanidm_proto::scim_v1::client::ScimEntryPutGeneric;
 use std::collections::{BTreeMap, BTreeSet};
 use time::OffsetDateTime;
@@ -5344,6 +5351,750 @@ async fn test_repl_increment_session_new(server_a: &QueryServer, server_b: &Quer
 
     server_a_txn.commit().expect("Failed to commit");
     drop(server_b_txn);
+}
+
+async fn api_token_test_idms(server: &QueryServer) -> IdmServer {
+    let origin = Url::parse("https://idm.example.com").unwrap();
+    let (idms, _delayed, _audit) =
+        IdmServer::new(server.clone(), &origin, true, duration_from_epoch_now())
+            .await
+            .unwrap();
+    idms
+}
+
+async fn api_token_generate(
+    idms: &IdmServer,
+    target: Uuid,
+    compact: bool,
+    ct: Duration,
+) -> JwsCompact {
+    let mut txn = idms.proxy_write(ct).await.unwrap();
+    let mut event = GenerateApiTokenEvent::new_internal(target, "token", None);
+    event.compact = compact;
+    let token = txn.service_account_generate_api_token(&event, ct).unwrap();
+    txn.commit().unwrap();
+    token
+}
+
+async fn api_token_destroy(idms: &IdmServer, target: Uuid, token_id: Uuid, ct: Duration) {
+    let mut txn = idms.proxy_write(ct).await.unwrap();
+    txn.service_account_destroy_api_token(&DestroyApiTokenEvent::new_internal(target, token_id))
+        .unwrap();
+    txn.commit().unwrap();
+}
+
+/// The session id of a token if this server lets it be used.
+async fn api_token_use(idms: &IdmServer, token: &JwsCompact, ct: Duration) -> Option<Uuid> {
+    let mut txn = idms.proxy_read().await.unwrap();
+    txn.validate_client_auth_info_to_ident(token.clone().into(), ct)
+        .ok()
+        .map(|ident| ident.get_session_id())
+}
+
+async fn replicate(from: &QueryServer, to: &QueryServer, ct: Duration) {
+    let mut from_txn = from.read().await.unwrap();
+    let mut to_txn = to.write(ct).await.unwrap();
+    repl_incremental(&mut from_txn, &mut to_txn);
+    to_txn.commit().unwrap();
+}
+
+/// Whichever server pulls first merges the changes. The other must then get the result.
+async fn replicate_both_ways(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+    a_supplies_first: bool,
+    ct: Duration,
+) {
+    let (first, second) = if a_supplies_first {
+        (server_a, server_b)
+    } else {
+        (server_b, server_a)
+    };
+    replicate(first, second, ct).await;
+    replicate(second, first, ct).await;
+}
+
+/// One server revokes a token while the other issues a new token for the same account. Both
+/// changes must be kept, whichever of them is the latest.
+async fn check_api_token_revoke_and_issue(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+    compact: bool,
+    revoke_first: bool,
+    revoke_supplied_first: bool,
+) {
+    let ct = duration_from_epoch_now();
+    let account = Uuid::new_v4();
+
+    let mut server_a_txn = server_a.write(ct).await.unwrap();
+    server_a_txn
+        .internal_create(vec![entry_init!(
+            (Attribute::Class, EntryClass::Object.to_value()),
+            (Attribute::Class, EntryClass::Account.to_value()),
+            (Attribute::Class, EntryClass::ServiceAccount.to_value()),
+            (Attribute::Name, Value::new_iname("test_service")),
+            (Attribute::Uuid, Value::Uuid(account)),
+            (Attribute::DisplayName, Value::new_utf8s("test_service"))
+        )])
+        .unwrap();
+    server_a_txn.commit().unwrap();
+
+    let idms_a = api_token_test_idms(server_a).await;
+    let revoked = api_token_generate(&idms_a, account, compact, ct).await;
+    let retained = api_token_generate(&idms_a, account, compact, ct).await;
+
+    let mut server_a_txn = server_a.read().await.unwrap();
+    let mut server_b_txn = server_b.write(ct).await.unwrap();
+    repl_initialise(&mut server_a_txn, &mut server_b_txn).unwrap();
+    server_b_txn.commit().unwrap();
+    drop(server_a_txn);
+    let idms_b = api_token_test_idms(server_b).await;
+
+    // No token can rely on the grace window from here on.
+    let ct = ct + AUTH_TOKEN_GRACE_WINDOW + Duration::from_secs(1);
+    let revoked_id = api_token_use(&idms_a, &revoked, ct).await.unwrap();
+    assert_eq!(api_token_use(&idms_b, &revoked, ct).await, Some(revoked_id));
+
+    let later = ct + Duration::from_secs(1);
+    let (revoke_at, issue_at) = if revoke_first {
+        (ct, later)
+    } else {
+        (later, ct)
+    };
+    api_token_destroy(&idms_a, account, revoked_id, revoke_at).await;
+    let issued = api_token_generate(&idms_b, account, compact, issue_at).await;
+    assert!(api_token_use(&idms_a, &revoked, later).await.is_none());
+
+    let ct = later + Duration::from_secs(1);
+    replicate_both_ways(server_a, server_b, revoke_supplied_first, ct).await;
+
+    let ct = ct + AUTH_TOKEN_GRACE_WINDOW + Duration::from_secs(1);
+    let mut state = Vec::new();
+    for idms in [&idms_a, &idms_b] {
+        state.push((
+            api_token_use(idms, &revoked, ct).await.is_some(),
+            api_token_use(idms, &retained, ct).await.is_some(),
+            api_token_use(idms, &issued, ct).await.is_some(),
+        ));
+    }
+    // Revoked, retained, issued.
+    assert_eq!(state, vec![(false, true, true); 2]);
+}
+
+#[qs_pair_test]
+async fn test_repl_api_token_revoke_then_issue(server_a: &QueryServer, server_b: &QueryServer) {
+    check_api_token_revoke_and_issue(server_a, server_b, false, true, true).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_api_token_revoke_then_issue_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_api_token_revoke_and_issue(server_a, server_b, false, true, false).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_api_token_issue_then_revoke(server_a: &QueryServer, server_b: &QueryServer) {
+    check_api_token_revoke_and_issue(server_a, server_b, false, false, true).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_api_token_issue_then_revoke_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_api_token_revoke_and_issue(server_a, server_b, false, false, false).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_compact_api_token_revoke_then_issue(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_api_token_revoke_and_issue(server_a, server_b, true, true, true).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_compact_api_token_revoke_then_issue_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_api_token_revoke_and_issue(server_a, server_b, true, true, false).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_compact_api_token_issue_then_revoke(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_api_token_revoke_and_issue(server_a, server_b, true, false, true).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_compact_api_token_issue_then_revoke_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_api_token_revoke_and_issue(server_a, server_b, true, false, false).await;
+}
+
+/// The ids of an account's tokens, and whether the given id is recorded as revoked.
+async fn api_token_state(server: &QueryServer, target: Uuid, id: Uuid) -> (Vec<Uuid>, bool) {
+    let mut txn = server.read().await.unwrap();
+    let entry = txn.internal_search_uuid(target).unwrap();
+    let tokens = entry
+        .get_ava_as_apitoken_map(Attribute::ApiTokenSession)
+        .map(|tokens| tokens.keys().copied().collect())
+        .unwrap_or_default();
+    (tokens, entry.is_revoked_id(Attribute::ApiTokenSession, &id))
+}
+
+async fn api_token_account(server: &QueryServer, ct: Duration) -> Uuid {
+    let account = Uuid::new_v4();
+    let mut txn = server.write(ct).await.unwrap();
+    txn.internal_create(vec![entry_init!(
+        (Attribute::Class, EntryClass::Object.to_value()),
+        (Attribute::Class, EntryClass::Account.to_value()),
+        (Attribute::Class, EntryClass::ServiceAccount.to_value()),
+        (Attribute::Name, Value::new_iname("test_service")),
+        (Attribute::Uuid, Value::Uuid(account)),
+        (Attribute::DisplayName, Value::new_utf8s("test_service"))
+    )])
+    .unwrap();
+    txn.commit().unwrap();
+    account
+}
+
+async fn refresh(from: &QueryServer, to: &QueryServer, ct: Duration) {
+    let mut from_txn = from.read().await.unwrap();
+    let mut to_txn = to.write(ct).await.unwrap();
+    repl_initialise(&mut from_txn, &mut to_txn).unwrap();
+    to_txn.commit().unwrap();
+}
+
+/// The record of a revoked token is sent when the account has no other token.
+#[qs_pair_test]
+async fn test_repl_api_token_revoke_last(server_a: &QueryServer, server_b: &QueryServer) {
+    let ct = duration_from_epoch_now();
+    let account = api_token_account(server_a, ct).await;
+    let idms_a = api_token_test_idms(server_a).await;
+    let revoked = api_token_generate(&idms_a, account, false, ct).await;
+    let revoked_id = api_token_use(&idms_a, &revoked, ct).await.unwrap();
+    refresh(server_a, server_b, ct).await;
+    let idms_b = api_token_test_idms(server_b).await;
+
+    let ct = ct + Duration::from_secs(1);
+    let issued = api_token_generate(&idms_b, account, false, ct).await;
+    let issued_id = api_token_use(&idms_b, &issued, ct).await.unwrap();
+    // This server has no record of the new token yet, so it relies on the grace window.
+    assert_eq!(api_token_use(&idms_a, &issued, ct).await, Some(issued_id));
+    let grace_end = ct + AUTH_TOKEN_GRACE_WINDOW + Duration::from_secs(1);
+    assert!(api_token_use(&idms_a, &issued, grace_end).await.is_none());
+
+    let ct = ct + Duration::from_secs(1);
+    api_token_destroy(&idms_a, account, revoked_id, ct).await;
+    assert_eq!(
+        api_token_state(server_a, account, revoked_id).await,
+        (vec![], true)
+    );
+    // The grace window is not for a revoked token.
+    assert!(api_token_use(&idms_a, &revoked, ct).await.is_none());
+    // The record isn't a token, so a search for accounts that have one doesn't find it.
+    let mut txn = server_a.read().await.unwrap();
+    assert!(txn
+        .internal_search(filter!(f_and!([
+            f_eq(Attribute::Uuid, PartialValue::Uuid(account)),
+            f_pres(Attribute::ApiTokenSession)
+        ])))
+        .unwrap()
+        .is_empty());
+    drop(txn);
+
+    let ct = ct + Duration::from_secs(1);
+    replicate_both_ways(server_a, server_b, true, ct).await;
+    for server in [server_a, server_b] {
+        assert_eq!(
+            api_token_state(server, account, revoked_id).await,
+            (vec![issued_id], true)
+        );
+    }
+    assert!(api_token_use(&idms_b, &revoked, ct).await.is_none());
+
+    // A refresh has the records too.
+    let ct = ct + Duration::from_secs(1);
+    api_token_destroy(&idms_a, account, issued_id, ct).await;
+    refresh(server_a, server_b, ct).await;
+    assert_eq!(
+        api_token_state(server_b, account, issued_id).await,
+        (vec![], true)
+    );
+}
+
+/// A service account becomes a person before this server knows of a new token. A person can't have
+/// tokens, so the token must go.
+async fn check_api_token_issue_then_into_person(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+    a_supplies_first: bool,
+) {
+    let ct = duration_from_epoch_now();
+    let account = api_token_account(server_a, ct).await;
+    let idms_a = api_token_test_idms(server_a).await;
+    api_token_generate(&idms_a, account, false, ct).await;
+    refresh(server_a, server_b, ct).await;
+    let idms_b = api_token_test_idms(server_b).await;
+
+    let ct = ct + Duration::from_secs(1);
+    api_token_generate(&idms_b, account, false, ct).await;
+    let ct = ct + Duration::from_secs(1);
+    let mut txn = idms_a.proxy_write(ct).await.unwrap();
+    txn.service_account_into_person(&Identity::from_internal(), account)
+        .unwrap();
+    txn.commit().unwrap();
+
+    let ct = ct + Duration::from_secs(1);
+    replicate_both_ways(server_a, server_b, a_supplies_first, ct).await;
+    for server in [server_a, server_b] {
+        let mut txn = server.read().await.unwrap();
+        // This would not find a conflict.
+        let entry = txn.internal_search_uuid(account).unwrap();
+        assert!(entry.attribute_equality(Attribute::Class, &EntryClass::Person.into()));
+        assert!(entry.get_ava_set(Attribute::ApiTokenSession).is_none());
+    }
+}
+
+#[qs_pair_test]
+async fn test_repl_api_token_issue_then_into_person(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_api_token_issue_then_into_person(server_a, server_b, true).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_api_token_issue_then_into_person_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_api_token_issue_then_into_person(server_a, server_b, false).await;
+}
+
+async fn sync_token_modify(server: &QueryServer, target: Uuid, modify: Modify, ct: Duration) {
+    let mut txn = server.write(ct).await.unwrap();
+    txn.internal_modify_uuid(target, &ModifyList::new_list(vec![modify]))
+        .unwrap();
+    txn.commit().unwrap();
+}
+
+/// A server that restarts after a merge must still supply the result. Here nothing else changes
+/// with the merge, as a synchronisation account is not in groups.
+#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+async fn test_repl_sync_token_merge_supplied_after_restart(
+    _server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    let ct = duration_from_epoch_now();
+    // The state that a server only has in memory must be gone, so this needs a real database.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("kanidm.db");
+    let start = || {
+        let schema = Schema::new().unwrap();
+        let idxmeta = schema.write().reload_idxmeta();
+        let config = BackendConfig::new(Some(&path), 1, FsType::Generic, Some(2048));
+        let backend = Backend::new(config, idxmeta, false).unwrap();
+        QueryServer::new(backend, schema, "example.com".to_string(), ct).unwrap()
+    };
+    let server_a = start();
+    server_a
+        .initialise_helper(ct, DOMAIN_LEVEL_1_13)
+        .await
+        .unwrap();
+
+    let account = Uuid::new_v4();
+    let revoked = Uuid::new_v4();
+    let issued = Uuid::new_v4();
+    let attr = Attribute::SyncTokenSession;
+    let token = |id: Uuid| {
+        Value::ApiToken(
+            id,
+            ApiToken {
+                label: "token".to_string(),
+                expiry: None,
+                issued_at: OffsetDateTime::UNIX_EPOCH + ct,
+                issued_by: IdentityId::Internal(UUID_SYSTEM),
+                scope: ApiTokenScope::Synchronise,
+            },
+        )
+    };
+    let mut server_b_txn = server_b.write(ct).await.unwrap();
+    server_b_txn
+        .internal_create(vec![entry_init!(
+            (Attribute::Class, EntryClass::Object.to_value()),
+            (Attribute::Class, EntryClass::SyncAccount.to_value()),
+            (Attribute::Name, Value::new_iname("test_sync")),
+            (Attribute::Uuid, Value::Uuid(account)),
+            (Attribute::SyncTokenSession, token(revoked))
+        )])
+        .unwrap();
+    server_b_txn.commit().unwrap();
+    refresh(server_b, &server_a, ct).await;
+
+    // Remove it in the way that this is done for a synchronisation account.
+    let ct = ct + Duration::from_secs(1);
+    sync_token_modify(&server_a, account, Modify::Purged(attr.clone()), ct).await;
+    let ct = ct + Duration::from_secs(1);
+    let modify = Modify::Present(attr.clone(), token(issued));
+    sync_token_modify(server_b, account, modify, ct).await;
+    let ct = ct + Duration::from_secs(1);
+    replicate(server_b, &server_a, ct).await;
+
+    drop(server_a);
+    let server_a = start();
+    server_a
+        .initialise_helper(ct, DOMAIN_LEVEL_1_13)
+        .await
+        .unwrap();
+
+    replicate(&server_a, server_b, ct + Duration::from_secs(1)).await;
+    for server in [&server_a, server_b] {
+        let mut txn = server.read().await.unwrap();
+        let entry = txn.internal_search_uuid(account).unwrap();
+        let tokens = entry.get_ava_as_apitoken_map(&attr).unwrap();
+        assert_eq!(tokens.keys().collect::<Vec<_>>(), vec![&issued]);
+        assert!(entry.is_revoked_id(&attr, &revoked));
+    }
+}
+
+/// Login sessions merge in the same way as tokens, so their merges must be supplied too.
+async fn check_session_revoke_then_issue(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+    ahead: Duration,
+) {
+    let ct = duration_from_epoch_now();
+    let person = Uuid::new_v4();
+    let cred = Credential::new_password_only(
+        &CryptoPolicy::minimum(),
+        "test_password",
+        OffsetDateTime::UNIX_EPOCH + ct,
+    )
+    .unwrap();
+    let session = || {
+        Value::Session(
+            Uuid::new_v4(),
+            Session {
+                label: "label".to_string(),
+                state: SessionState::NeverExpires,
+                issued_at: OffsetDateTime::UNIX_EPOCH + ct,
+                issued_by: IdentityId::User(person),
+                cred_id: cred.uuid,
+                scope: SessionScope::ReadOnly,
+                type_: AuthType::Password,
+                ext_metadata: Default::default(),
+            },
+        )
+    };
+    let revoked = session();
+    let Value::Session(revoked_id, _) = &revoked else {
+        unreachable!()
+    };
+    let revoked_id = *revoked_id;
+    let mut server_a_txn = server_a.write(ct).await.unwrap();
+    server_a_txn
+        .internal_create(vec![entry_init!(
+            (Attribute::Class, EntryClass::Object.to_value()),
+            (Attribute::Class, EntryClass::Account.to_value()),
+            (Attribute::Class, EntryClass::Person.to_value()),
+            (Attribute::Name, Value::new_iname("test_person")),
+            (Attribute::Uuid, Value::Uuid(person)),
+            (Attribute::DisplayName, Value::new_utf8s("test_person")),
+            (
+                Attribute::PrimaryCredential,
+                Value::Cred("primary".to_string(), cred.clone())
+            ),
+            (Attribute::UserAuthTokenSession, revoked.clone())
+        )])
+        .unwrap();
+    server_a_txn.commit().unwrap();
+    refresh(server_a, server_b, ct).await;
+
+    let ct = ct + Duration::from_secs(1);
+    let mut server_a_txn = server_a.write(ct).await.unwrap();
+    server_a_txn
+        .internal_modify_uuid(
+            person,
+            &ModifyList::new_remove(
+                Attribute::UserAuthTokenSession,
+                PartialValue::Refer(revoked_id),
+            ),
+        )
+        .unwrap();
+    server_a_txn.commit().unwrap();
+    let ct = ct + Duration::from_secs(1);
+    let mut server_b_txn = server_b.write(ct + ahead).await.unwrap();
+    server_b_txn
+        .internal_modify_uuid(
+            person,
+            &ModifyList::new_append(Attribute::UserAuthTokenSession, session()),
+        )
+        .unwrap();
+    server_b_txn.commit().unwrap();
+
+    let session_cid = |entry: &EntrySealedCommitted| {
+        *entry
+            .get_changestate()
+            .get_attr_cid(&Attribute::UserAuthTokenSession)
+            .unwrap()
+    };
+    let issued_cid = {
+        let mut txn = server_b.read().await.unwrap();
+        session_cid(&txn.internal_search_uuid(person).unwrap())
+    };
+
+    replicate_both_ways(server_a, server_b, false, ct + Duration::from_secs(1)).await;
+    for server in [server_a, server_b] {
+        let mut txn = server.read().await.unwrap();
+        let entry = txn.internal_search_uuid(person).unwrap();
+        // The merge is later than the changes that it contains.
+        assert!(session_cid(&entry) > issued_cid);
+        let sessions = entry
+            .get_ava_as_session_map(Attribute::UserAuthTokenSession)
+            .unwrap();
+        assert_eq!(sessions.len(), 2);
+        assert!(matches!(
+            sessions[&revoked_id].state,
+            SessionState::RevokedAt(_)
+        ));
+    }
+}
+
+#[qs_pair_test]
+async fn test_repl_session_revoke_then_issue_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_session_revoke_then_issue(server_a, server_b, Duration::ZERO).await;
+}
+
+/// The clock of the merging server is behind that of the other server.
+#[qs_pair_test]
+async fn test_repl_session_revoke_then_issue_reverse_clock_behind(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_session_revoke_then_issue(server_a, server_b, Duration::from_secs(60)).await;
+}
+
+/// When the clock of the other server is too far ahead, a merge must not move ours to its time.
+#[qs_pair_test]
+async fn test_repl_merge_ignores_wrong_clock(server_a: &QueryServer, server_b: &QueryServer) {
+    let ct = duration_from_epoch_now();
+    let account = api_token_account(server_a, ct).await;
+    refresh(server_a, server_b, ct).await;
+    let idms_a = api_token_test_idms(server_a).await;
+    let idms_b = api_token_test_idms(server_b).await;
+    api_token_generate(&idms_a, account, false, ct).await;
+    // In tests, servers whose changes are further apart than this window don't replicate.
+    let wrong = ct + REPL_SUPPLIER_ADVANCE_WINDOW - Duration::from_secs(100);
+    api_token_generate(&idms_b, account, false, wrong).await;
+
+    let ct = ct - Duration::from_secs(200);
+    replicate(server_b, server_a, ct).await;
+    let (tokens, _) = api_token_state(server_a, account, account).await;
+    assert_eq!(tokens.len(), 2);
+    let txn = server_a.write(ct).await.unwrap();
+    assert!(txn.get_cid().ts < wrong);
+}
+
+const APP_PASSWORD_PERSON: Uuid = uuid!("5f1c7c55-7d3e-4a43-9d7c-3f0a4e2b6c01");
+const APP_PASSWORD_GROUP: Uuid = uuid!("5f1c7c55-7d3e-4a43-9d7c-3f0a4e2b6c02");
+const APP_PASSWORD_APPLICATION: Uuid = uuid!("5f1c7c55-7d3e-4a43-9d7c-3f0a4e2b6c03");
+
+async fn app_password_generate(idms: &IdmServer, label: &str, ct: Duration) -> (String, Uuid) {
+    let mut txn = idms.proxy_write(ct).await.unwrap();
+    let event = GenerateApplicationPasswordEvent::new_internal(
+        APP_PASSWORD_PERSON,
+        APP_PASSWORD_APPLICATION,
+        label.to_string(),
+    );
+    let password = txn.generate_application_password(&event).unwrap();
+    txn.commit().unwrap();
+    password
+}
+
+async fn app_password_delete(idms: &IdmServer, id: Uuid, ct: Duration) {
+    let mut txn = idms.proxy_write(ct).await.unwrap();
+    txn.application_password_delete(&Identity::from_internal(), APP_PASSWORD_PERSON, id)
+        .unwrap();
+    txn.commit().unwrap();
+}
+
+/// Whether this server lets a password be used.
+async fn app_password_use(idms: &IdmServer, password: &str, ct: Duration) -> bool {
+    let mut txn = idms.auth().await.unwrap();
+    let event =
+        LdapApplicationAuthEvent::new("test_app", APP_PASSWORD_PERSON, password.to_string())
+            .unwrap();
+    txn.application_auth_ldap(&event, ct)
+        .await
+        .unwrap()
+        .is_some()
+}
+
+/// One server ends a password, by its deletion or replacement, while the other adds a new password
+/// for the same account. Both changes must be kept, whichever of them is the latest.
+async fn check_app_password_end_and_add(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+    replace: bool,
+    end_first: bool,
+    end_supplied_first: bool,
+) {
+    let ct = duration_from_epoch_now();
+
+    let mut server_a_txn = server_a.write(ct).await.unwrap();
+    server_a_txn
+        .internal_create(vec![
+            entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::Account.to_value()),
+                (Attribute::Class, EntryClass::Person.to_value()),
+                (Attribute::Name, Value::new_iname("test_person")),
+                (Attribute::Uuid, Value::Uuid(APP_PASSWORD_PERSON)),
+                (Attribute::DisplayName, Value::new_utf8s("test_person"))
+            ),
+            entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::Group.to_value()),
+                (Attribute::Name, Value::new_iname("test_app_group")),
+                (Attribute::Uuid, Value::Uuid(APP_PASSWORD_GROUP)),
+                (Attribute::Member, Value::ReferN(APP_PASSWORD_PERSON))
+            ),
+            entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::Account.to_value()),
+                (Attribute::Class, EntryClass::ServiceAccount.to_value()),
+                (Attribute::Class, EntryClass::Application.to_value()),
+                (Attribute::DisplayName, Value::new_utf8s("test_app")),
+                (Attribute::Name, Value::new_iname("test_app")),
+                (Attribute::Uuid, Value::Uuid(APP_PASSWORD_APPLICATION)),
+                (Attribute::LinkedGroup, Value::Refer(APP_PASSWORD_GROUP))
+            ),
+        ])
+        .unwrap();
+    server_a_txn.commit().unwrap();
+
+    let idms_a = api_token_test_idms(server_a).await;
+    let (ended, ended_id) = app_password_generate(&idms_a, "ended", ct).await;
+    let (retained, _) = app_password_generate(&idms_a, "retained", ct).await;
+
+    let mut server_a_txn = server_a.read().await.unwrap();
+    let mut server_b_txn = server_b.write(ct).await.unwrap();
+    repl_initialise(&mut server_a_txn, &mut server_b_txn).unwrap();
+    server_b_txn.commit().unwrap();
+    drop(server_a_txn);
+    let idms_b = api_token_test_idms(server_b).await;
+    assert!(app_password_use(&idms_a, &ended, ct).await);
+    assert!(app_password_use(&idms_b, &ended, ct).await);
+
+    let (end_at, add_at) = if end_first {
+        (ct + Duration::from_secs(1), ct + Duration::from_secs(2))
+    } else {
+        (ct + Duration::from_secs(2), ct + Duration::from_secs(1))
+    };
+    let replacement = if replace {
+        Some(app_password_generate(&idms_a, "ended", end_at).await.0)
+    } else {
+        app_password_delete(&idms_a, ended_id, end_at).await;
+        None
+    };
+    let (added, added_id) = app_password_generate(&idms_b, "added", add_at).await;
+    let ct = ct + Duration::from_secs(3);
+    assert!(!app_password_use(&idms_a, &ended, ct).await);
+
+    // This server doesn't know of the new password yet, so it must not claim to have deleted it.
+    let mut txn = idms_a.proxy_write(ct).await.unwrap();
+    assert_eq!(
+        txn.application_password_delete(&Identity::from_internal(), APP_PASSWORD_PERSON, added_id),
+        Err(OperationError::NoMatchingEntries)
+    );
+    // Once it's deleted, the same request can be repeated.
+    if !replace {
+        txn.application_password_delete(&Identity::from_internal(), APP_PASSWORD_PERSON, ended_id)
+            .unwrap();
+    }
+    drop(txn);
+
+    replicate_both_ways(server_a, server_b, end_supplied_first, ct).await;
+
+    let mut state = Vec::new();
+    for idms in [&idms_a, &idms_b] {
+        let replacement = match &replacement {
+            Some(replacement) => app_password_use(idms, replacement, ct).await,
+            None => true,
+        };
+        state.push((
+            app_password_use(idms, &ended, ct).await,
+            app_password_use(idms, &retained, ct).await,
+            app_password_use(idms, &added, ct).await,
+            replacement,
+        ));
+    }
+    // Ended, retained, added, replacement.
+    assert_eq!(state, vec![(false, true, true, true); 2]);
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_delete_then_add(server_a: &QueryServer, server_b: &QueryServer) {
+    check_app_password_end_and_add(server_a, server_b, false, true, true).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_delete_then_add_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_app_password_end_and_add(server_a, server_b, false, true, false).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_add_then_delete(server_a: &QueryServer, server_b: &QueryServer) {
+    check_app_password_end_and_add(server_a, server_b, false, false, true).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_add_then_delete_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_app_password_end_and_add(server_a, server_b, false, false, false).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_replace_then_add(server_a: &QueryServer, server_b: &QueryServer) {
+    check_app_password_end_and_add(server_a, server_b, true, true, true).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_replace_then_add_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_app_password_end_and_add(server_a, server_b, true, true, false).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_add_then_replace(server_a: &QueryServer, server_b: &QueryServer) {
+    check_app_password_end_and_add(server_a, server_b, true, false, true).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_add_then_replace_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_app_password_end_and_add(server_a, server_b, true, false, false).await;
 }
 
 /// Test the process of refreshing a consumer once it has entered a lag state.

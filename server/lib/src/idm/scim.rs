@@ -1219,8 +1219,9 @@ impl IdmServerProxyWriteTransaction<'_> {
                         ))
                     })
             }
-            (syn, mv, sa) => {
-                error!(?syn, ?mv, ?sa, "Unsupported scim attribute conversion. This may be a syntax error in your import, or a missing feature in Kanidm.");
+            (syn, mv, _) => {
+                // The value can be a password or a TOTP secret, so it is not logged.
+                error!(?syn, ?mv, %scim_attr_name, "Unsupported scim attribute conversion. This may be a syntax error in your import, or a missing feature in Kanidm.");
                 Err(OperationError::InvalidAttribute(format!(
                     "Unsupported attribute conversion - {scim_attr_name}"
                 )))
@@ -1752,6 +1753,18 @@ mod tests {
         let fail =
             idms_prox_read.validate_sync_client_auth_info_to_ident(sync_token.clone().into(), ct);
         assert!(matches!(fail, Err(OperationError::NotAuthenticated)));
+        let sync_entry = idms_prox_read
+            .qs_read
+            .internal_search_uuid(sync_uuid)
+            .expect("Unable to access sync entry");
+        // The record of the revoked token isn't shown as a token.
+        let tokens = sync_entry
+            .get_ava_set(Attribute::SyncTokenSession)
+            .expect("The record of the revoked token must be kept");
+        assert!(tokens.as_revoked_ids().is_some_and(|ids| !ids.is_empty()));
+        assert!(tokens.is_empty());
+        assert!(tokens.to_scim_value().is_none());
+        assert_eq!(tokens.to_proto_string_clone_iter().count(), 0);
         drop(idms_prox_read);
 
         // -- New session, reset the JWS

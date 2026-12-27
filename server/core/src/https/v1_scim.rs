@@ -305,7 +305,8 @@ async fn scim_sync_post(
             }
         }
         Err(rejection) => {
-            error!(?rejection, "Unable to process JSON");
+            // The rejection can quote a value of the body, which must not be in the log.
+            error!(status = ?rejection.status(), "Unable to process JSON");
             rejection.into_response()
         }
     }

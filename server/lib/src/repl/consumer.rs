@@ -2,9 +2,13 @@ use super::proto::*;
 use crate::{
     plugins::Plugins,
     prelude::*,
-    schema::manifest::{DomainSchemaManifest, DOMAIN_SCHEMA_MANIFEST_LEVEL},
+    schema::{
+        manifest::{DomainSchemaManifest, DOMAIN_SCHEMA_MANIFEST_LEVEL},
+        SchemaTransaction,
+    },
     server::{scim_outbound::is_progress, ChangeFlag, ServerPhase},
 };
+use idlset::v2::IDLBitRange;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -134,16 +138,49 @@ impl QueryServerWriteTransaction<'_> {
         // Filter out None from conflict_create
         let conflict_create: Vec<EntrySealedNew> = conflict_create.into_iter().flatten().collect();
 
-        let proceed_update: Vec<(EntryIncrementalCommitted, Arc<EntrySealedCommitted>)> = proceed
-            .into_iter()
-            .map(|(ctx_ent, db_ent)| {
-                // This now is the set of entries that are able to be updated. Merge
-                // their attribute sets/states per the change state rules.
-
+        // This now is the set of entries that are able to be updated. Merge
+        // their attribute sets/states per the change state rules.
+        let merge = |txn_cid: &Cid, trim_cid: &Cid, schema: &dyn SchemaTransaction| {
+            proceed
+                .iter()
                 // This must create an EntryInvalidCommitted
-                let merge_ent = ctx_ent.merge_state(db_ent.as_ref(), &self.schema, self.trim_cid());
-                (merge_ent, db_ent)
+                .map(|(ctx_ent, db_ent)| {
+                    ctx_ent.merge_state(db_ent.as_ref(), schema, txn_cid, trim_cid)
+                })
+                .collect::<Vec<EntryIncrementalCommitted>>()
+        };
+
+        let txn_cid = *self.get_cid();
+        let mut merged = merge(&txn_cid, self.trim_cid(), &self.schema);
+
+        // A merge can be a new change of this server. It has to be later than the changes that it
+        // contains, even if the clock of another server is a little ahead. If that clock is wrong,
+        // then ours must not follow it, as that would trim and purge entries too early.
+        let latest = self.get_curtime() + REPL_SUPPLIER_ADVANCE_WINDOW;
+        let observed = proceed
+            .iter()
+            .zip(&merged)
+            .filter(|(_, merge_ent)| {
+                merge_ent
+                    .get_incremental_changestate()
+                    .contains_tail_cid(&txn_cid)
             })
+            .map(|((ctx_ent, db_ent), _)| {
+                let incoming = ctx_ent.get_incremental_changestate().get_max_cid();
+                *incoming.max(db_ent.get_changestate().get_max_cid())
+            })
+            .max();
+        if let Some(observed) = observed.filter(|observed| observed.ts <= latest) {
+            self.advance_cid_past(&observed);
+            if *self.get_cid() != txn_cid {
+                merged = merge(self.get_cid(), self.trim_cid(), &self.schema);
+            }
+        }
+
+        let proceed_update: Vec<(EntryIncrementalCommitted, Arc<EntrySealedCommitted>)> = merged
+            .into_iter()
+            .zip(proceed)
+            .map(|(merge_ent, (_, db_ent))| (merge_ent, db_ent))
             .collect();
 
         // We now merge the conflict updates and the updates that can proceed. This is correct
@@ -199,6 +236,19 @@ impl QueryServerWriteTransaction<'_> {
         //
         // incremental_apply here handles both the creations and the update processes to ensure that
         // everything is updated in a single consistent operation.
+
+        // Such a merge also needs an anchor, so that it's still supplied to the other servers
+        // after a restart.
+        let txn_cid = *self.get_cid();
+        if all_updates_valid
+            .iter()
+            .any(|(sealed_ent, _)| sealed_ent.get_changestate().contains_tail_cid(&txn_cid))
+        {
+            self.be_txn
+                .get_ruv_write()
+                .insert_change(&txn_cid, IDLBitRange::default())?;
+        }
+
         self.be_txn
             .incremental_apply(&all_updates_valid, conflict_create, supplied)
             .map_err(|e| {

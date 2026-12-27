@@ -22,6 +22,7 @@ use crate::{
         server::{IdmServer, IdmServerAuthTransaction, IdmServerTransaction},
     },
     prelude::*,
+    server::keys::KeyId,
 };
 
 // Clippy doesn't like Bind here. But proto needs unboxed ldapmsg,
@@ -43,12 +44,20 @@ pub enum LdapSession {
     // Maps through and provides anon read, but allows us to check the validity
     // of the account still.
     UnixBind(Uuid),
-    UserAuthToken(UserAuthToken),
-    ApiToken(ApiToken),
+    // Tokens are kept with the id of the key that signed them, as that key can be revoked while
+    // the connection is open.
+    UserAuthToken(UserAuthToken, KeyId),
+    ApiToken(ApiToken, KeyId),
     // The session id of a compact api token. It is resolved again for each operation, as its
     // session record is the only source of the token's details.
-    CompactApiToken(Uuid),
-    ApplicationPasswordBind(Uuid, Uuid),
+    CompactApiToken(Uuid, KeyId),
+    // The same rights as a unix bind, for as long as the account may use the application and still
+    // has the password that it bound with.
+    ApplicationPasswordBind {
+        account: Uuid,
+        application: Uuid,
+        password: Uuid,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -545,7 +554,8 @@ impl LdapServer {
             ]))),
         ]);
 
-        admin_info!(filter = ?lfilter, "LDAP Compare Filter");
+        // Clients can compare a password, so the value is not logged.
+        admin_info!(entry = ?ext_filter, attribute = %cr.atype, "LDAP Compare Filter");
 
         // Build the event, with the permissions from effective_session
         let ident = idm_read
@@ -625,11 +635,26 @@ impl LdapServer {
         let ct = duration_from_epoch_now();
         let mut idm_read = idms.proxy_read().await?;
 
-        idm_read
+        let ident = idm_read
             .validate_ldap_session(&uat.effective_session, source, ct)
             .inspect_err(|err| admin_error!(?err, "Invalid identity"))?;
 
-        Ok(wr.gen_success(format!("u: {}", uat.spn).as_str()))
+        // The account may have a new name since the bind. The identity of a password bind is
+        // anonymous, so it can't tell which account this is.
+        let uuid = match &uat.effective_session {
+            LdapSession::UnixBind(account)
+            | LdapSession::ApplicationPasswordBind { account, .. } => *account,
+            LdapSession::UserAuthToken(..)
+            | LdapSession::ApiToken(..)
+            | LdapSession::CompactApiToken(..) => ident.get_uuid(),
+        };
+        let spn = idm_read
+            .qs_read
+            .internal_search_uuid(uuid)?
+            .get_ava_single_proto_string(Attribute::Spn)
+            .ok_or(OperationError::MissingAttribute(Attribute::Spn))?;
+
+        Ok(wr.gen_success(format!("u: {spn}").as_str()))
     }
 
     pub async fn do_op(
@@ -916,9 +941,11 @@ mod tests {
     use crate::prelude::*;
 
     use compact_jwt::{
-        dangernoverify::JwsDangerReleaseWithoutVerify, Jws, JwsCompact, JwsVerifier,
+        dangernoverify::JwsDangerReleaseWithoutVerify, traits::JwsVerifiable, Jws, JwsCompact,
+        JwsVerifier,
     };
     use hashbrown::HashSet;
+    use itertools::Itertools;
     use kanidm_proto::internal::{ApiToken, UserAuthToken};
     use ldap3_proto::{
         proto::{
@@ -927,7 +954,7 @@ mod tests {
         simple::*,
     };
 
-    use super::{LdapBoundToken, LdapResponseState, LdapServer, LdapSession};
+    use super::{KeyId, LdapBoundToken, LdapResponseState, LdapServer, LdapSession};
     use crate::credential::Credential;
     use crate::idm::{
         account::Account,
@@ -2157,6 +2184,7 @@ mod tests {
             .unwrap()
             .from_json::<ApiToken>()
             .unwrap();
+        let kid: KeyId = apitoken.kid().expect("The token must have a key id").into();
 
         // Bind using the token as a DN
         let sa_lbt = ldaps
@@ -2166,7 +2194,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             sa_lbt.effective_session,
-            LdapSession::ApiToken(apitoken_inner.clone())
+            LdapSession::ApiToken(apitoken_inner.clone(), kid.clone())
         );
 
         // Bind using the token as a pw
@@ -2177,7 +2205,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             sa_lbt.effective_session,
-            LdapSession::ApiToken(apitoken_inner)
+            LdapSession::ApiToken(apitoken_inner, kid)
         );
 
         // Search and retrieve mail that's now accessible.
@@ -3146,16 +3174,13 @@ mod tests {
         let ct = duration_from_epoch_now();
         let lbt = bind_and_revoke_api_token(idms, &ldaps, ct, false).await;
 
-        // Standard tokens are accepted without a session record during the grace window, as the
-        // record may not have been replicated to this server yet.
-        assert_eq!(
-            validate_session_at(idms, &lbt, ct).await,
-            Ok(UUID_TOKEN_TEST_ACCOUNT)
-        );
-        assert_eq!(
-            validate_session_at(idms, &lbt, ct + AUTH_TOKEN_GRACE_WINDOW).await,
-            Err(OperationError::SessionExpired)
-        );
+        // The grace window is only for tokens that this server has no record of.
+        for at in [ct, ct + AUTH_TOKEN_GRACE_WINDOW] {
+            assert_eq!(
+                validate_session_at(idms, &lbt, at).await,
+                Err(OperationError::SessionExpired)
+            );
+        }
     }
 
     /// Issue a user auth token to an account, and optionally record its session.
@@ -3316,19 +3341,15 @@ mod tests {
 
         revoke_ldap_api_token(idms, lbt.session_id, now).await;
 
-        // The grace window applies to a bind as it does to any other operation.
-        let grace_end = issued + AUTH_TOKEN_GRACE_WINDOW;
-        assert!(
-            try_token_bind_at(idms, &token, grace_end - Duration::from_secs(1))
-                .await
-                .is_ok()
-        );
-        assert_eq!(
-            try_token_bind_at(idms, &token, grace_end)
-                .await
-                .expect_err("Bind must be refused"),
-            OperationError::SessionExpired
-        );
+        // The grace window doesn't apply to a revoked token.
+        for at in [issued, issued + AUTH_TOKEN_GRACE_WINDOW] {
+            assert_eq!(
+                try_token_bind_at(idms, &token, at)
+                    .await
+                    .expect_err("Bind must be refused"),
+                OperationError::SessionExpired
+            );
+        }
 
         // As when the token is expired, the client is disconnected.
         assert!(matches!(bind().await, Ok(LdapResponseState::Disconnect(_))));
@@ -3416,6 +3437,309 @@ mod tests {
                 .expect_err("Bind must be refused"),
             OperationError::SessionExpired
         );
+    }
+
+    async fn modify_uuid(idms: &IdmServer, target: Uuid, modlist: ModifyList<ModifyInvalid>) {
+        let mut idms_prox_write = idms.proxy_write(duration_from_epoch_now()).await.unwrap();
+        idms_prox_write
+            .qs_write
+            .internal_modify_uuid(target, &modlist)
+            .expect("Failed to modify");
+        idms_prox_write.commit().expect("Failed to commit");
+    }
+
+    /// Every operation of a connection must be refused with this error.
+    async fn assert_refused(
+        ldaps: &LdapServer,
+        idms: &IdmServer,
+        lbt: &LdapBoundToken,
+        err: OperationError,
+    ) {
+        assert_eq!(
+            whoami(ldaps, idms, lbt).await,
+            WhoamiRequest { msgid: 3 }.gen_operror(&format!("{err:?}"))
+        );
+        assert_eq!(
+            ldaps
+                .do_search(idms, &token_test_search(), lbt, Source::Internal)
+                .await
+                .expect_err("Search must be refused"),
+            err
+        );
+    }
+
+    async fn assert_whoami(ldaps: &LdapServer, idms: &IdmServer, lbt: &LdapBoundToken, spn: &str) {
+        assert_eq!(
+            whoami(ldaps, idms, lbt).await,
+            WhoamiRequest { msgid: 3 }.gen_success(&format!("u: {spn}"))
+        );
+    }
+
+    async fn check_signing_key_after_bind(idms: &IdmServer, token: JwsCompact, spn: &str) {
+        let ldaps = LdapServer::new(idms).await.expect("failed to start ldap");
+        let ct = duration_from_epoch_now();
+        let kid = token
+            .kid()
+            .expect("The token must have a key id")
+            .to_string();
+        let lbt = token_bind_at(idms, token, ct).await;
+
+        // A key that is no longer used to sign is still trusted.
+        modify_uuid(
+            idms,
+            UUID_DOMAIN_INFO,
+            ModifyList::new_append(Attribute::KeyActionRotate, Value::new_datetime_epoch(ct)),
+        )
+        .await;
+        let keys = idms
+            .proxy_read()
+            .await
+            .unwrap()
+            .qs_read
+            .get_domain_key_object_handle()
+            .expect("No key object")
+            .jws_es256_kid()
+            .len();
+        assert_eq!(keys, 2);
+        assert_whoami(&ldaps, idms, &lbt, spn).await;
+
+        modify_uuid(
+            idms,
+            UUID_DOMAIN_INFO,
+            ModifyList::new_append(Attribute::KeyActionRevoke, Value::HexString(kid)),
+        )
+        .await;
+        assert_refused(&ldaps, idms, &lbt, OperationError::NotAuthenticated).await;
+    }
+
+    #[idm_test]
+    async fn test_ldap_api_token_key_revoked_after_bind(
+        idms: &IdmServer,
+        _idms_delayed: &IdmServerDelayed,
+    ) {
+        let token = setup_ldap_api_token(idms, duration_from_epoch_now(), None, false).await;
+        check_signing_key_after_bind(idms, token, "token_test@example.com").await;
+    }
+
+    #[idm_test]
+    async fn test_ldap_compact_api_token_key_revoked_after_bind(
+        idms: &IdmServer,
+        _idms_delayed: &IdmServerDelayed,
+    ) {
+        let token = setup_ldap_api_token(idms, duration_from_epoch_now(), None, true).await;
+        check_signing_key_after_bind(idms, token, "token_test@example.com").await;
+    }
+
+    #[idm_test]
+    async fn test_ldap_user_auth_token_key_revoked_after_bind(
+        idms: &IdmServer,
+        _idms_delayed: &IdmServerDelayed,
+    ) {
+        let ct = duration_from_epoch_now();
+        let (token, _) = setup_ldap_user_auth_token(idms, UUID_ADMIN, ct, true).await;
+        check_signing_key_after_bind(idms, token, "admin@example.com").await;
+    }
+
+    const UUID_APP_TEST_PERSON: Uuid = uuid!("0f4b7f0b-6a0c-4a53-8a4e-0f6f0c1c7a01");
+    const UUID_APP_TEST_GROUP: Uuid = uuid!("0f4b7f0b-6a0c-4a53-8a4e-0f6f0c1c7a02");
+    const UUID_APP_TEST_OTHER_GROUP: Uuid = uuid!("0f4b7f0b-6a0c-4a53-8a4e-0f6f0c1c7a03");
+    const UUID_APP_TEST_APPLICATION: Uuid = uuid!("0f4b7f0b-6a0c-4a53-8a4e-0f6f0c1c7a04");
+
+    /// Create a person with access to an application, and two passwords for it. Returns the
+    /// connections that are bound with them, and the ids of the passwords.
+    async fn setup_application_binds(
+        idms: &IdmServer,
+        ldaps: &LdapServer,
+    ) -> [(LdapBoundToken, Uuid); 2] {
+        let mut idms_prox_write = idms.proxy_write(duration_from_epoch_now()).await.unwrap();
+        idms_prox_write
+            .qs_write
+            .internal_create(vec![
+                entry_init!(
+                    (Attribute::Class, EntryClass::Object.to_value()),
+                    (Attribute::Class, EntryClass::Account.to_value()),
+                    (Attribute::Class, EntryClass::Person.to_value()),
+                    (Attribute::Name, Value::new_iname("app_person")),
+                    (Attribute::Uuid, Value::Uuid(UUID_APP_TEST_PERSON)),
+                    (Attribute::DisplayName, Value::new_utf8s("app_person"))
+                ),
+                entry_init!(
+                    (Attribute::Class, EntryClass::Object.to_value()),
+                    (Attribute::Class, EntryClass::Group.to_value()),
+                    (Attribute::Name, Value::new_iname("app_group")),
+                    (Attribute::Uuid, Value::Uuid(UUID_APP_TEST_GROUP)),
+                    (Attribute::Member, Value::ReferN(UUID_APP_TEST_PERSON))
+                ),
+                entry_init!(
+                    (Attribute::Class, EntryClass::Object.to_value()),
+                    (Attribute::Class, EntryClass::Group.to_value()),
+                    (Attribute::Name, Value::new_iname("app_other_group")),
+                    (Attribute::Uuid, Value::Uuid(UUID_APP_TEST_OTHER_GROUP))
+                ),
+                entry_init!(
+                    (Attribute::Class, EntryClass::Object.to_value()),
+                    (Attribute::Class, EntryClass::Account.to_value()),
+                    (Attribute::Class, EntryClass::ServiceAccount.to_value()),
+                    (Attribute::Class, EntryClass::Application.to_value()),
+                    (Attribute::DisplayName, Value::new_utf8s("Application")),
+                    (Attribute::Name, Value::new_iname("app")),
+                    (Attribute::Uuid, Value::Uuid(UUID_APP_TEST_APPLICATION)),
+                    (Attribute::LinkedGroup, Value::Refer(UUID_APP_TEST_GROUP))
+                ),
+            ])
+            .expect("Failed to create entries");
+        let passwords = ["one", "two"].map(|label| {
+            idms_prox_write
+                .generate_application_password(&GenerateApplicationPasswordEvent::new_internal(
+                    UUID_APP_TEST_PERSON,
+                    UUID_APP_TEST_APPLICATION,
+                    label.to_string(),
+                ))
+                .expect("Failed to generate application password")
+        });
+        idms_prox_write.commit().expect("Failed to commit");
+
+        let mut binds = Vec::new();
+        for (password, id) in passwords {
+            let lbt = ldaps
+                .do_bind(idms, "name=app_person,app=app,dc=example,dc=com", &password)
+                .await
+                .expect("Failed to bind")
+                .expect("Bind was refused");
+            assert_whoami(ldaps, idms, &lbt, "app_person@example.com").await;
+            binds.push((lbt, id));
+        }
+        binds.try_into().expect("There must be two binds")
+    }
+
+    #[idm_test]
+    async fn test_ldap_application_password_deleted_after_bind(
+        idms: &IdmServer,
+        _idms_delayed: &IdmServerDelayed,
+    ) {
+        let ldaps = LdapServer::new(idms).await.expect("failed to start ldap");
+        let [(deleted, id), (retained, _)] = setup_application_binds(idms, &ldaps).await;
+
+        let mut idms_prox_write = idms.proxy_write(duration_from_epoch_now()).await.unwrap();
+        idms_prox_write
+            .application_password_delete(&Identity::from_internal(), UUID_APP_TEST_PERSON, id)
+            .expect("Failed to delete application password");
+        idms_prox_write.commit().expect("Failed to commit");
+
+        assert_refused(&ldaps, idms, &deleted, OperationError::SessionExpired).await;
+        assert_whoami(&ldaps, idms, &retained, "app_person@example.com").await;
+
+        // A new password with the label of the other one replaces it.
+        let mut idms_prox_write = idms.proxy_write(duration_from_epoch_now()).await.unwrap();
+        let (_, id) = idms_prox_write
+            .generate_application_password(&GenerateApplicationPasswordEvent::new_internal(
+                UUID_APP_TEST_PERSON,
+                UUID_APP_TEST_APPLICATION,
+                "two".to_string(),
+            ))
+            .expect("Failed to generate application password");
+        let passwords = idms_prox_write
+            .qs_write
+            .internal_search_uuid(UUID_APP_TEST_PERSON)
+            .expect("Failed to find person")
+            .get_ava_application_password(Attribute::ApplicationPassword)
+            .and_then(|passwords| passwords.get(&UUID_APP_TEST_APPLICATION).cloned())
+            .expect("There must be a password");
+        assert_eq!(passwords.iter().map(|ap| ap.uuid).collect_vec(), [id]);
+        idms_prox_write.commit().expect("Failed to commit");
+
+        assert_refused(&ldaps, idms, &retained, OperationError::SessionExpired).await;
+    }
+
+    #[idm_test]
+    async fn test_ldap_application_access_removed_after_bind(
+        idms: &IdmServer,
+        _idms_delayed: &IdmServerDelayed,
+    ) {
+        let ldaps = LdapServer::new(idms).await.expect("failed to start ldap");
+        let [(lbt, _), _] = setup_application_binds(idms, &ldaps).await;
+
+        // The person leaves the group of the application.
+        let member = Value::ReferN(UUID_APP_TEST_PERSON);
+        modify_uuid(
+            idms,
+            UUID_APP_TEST_GROUP,
+            ModifyList::new_remove(Attribute::Member, PartialValue::Refer(UUID_APP_TEST_PERSON)),
+        )
+        .await;
+        assert_refused(&ldaps, idms, &lbt, OperationError::SessionExpired).await;
+
+        modify_uuid(
+            idms,
+            UUID_APP_TEST_GROUP,
+            ModifyList::new_append(Attribute::Member, member),
+        )
+        .await;
+        assert_whoami(&ldaps, idms, &lbt, "app_person@example.com").await;
+
+        // The application changes to a group that the person isn't in.
+        modify_uuid(
+            idms,
+            UUID_APP_TEST_APPLICATION,
+            ModifyList::new_purge_and_set(
+                Attribute::LinkedGroup,
+                Value::Refer(UUID_APP_TEST_OTHER_GROUP),
+            ),
+        )
+        .await;
+        assert_refused(&ldaps, idms, &lbt, OperationError::SessionExpired).await;
+    }
+
+    #[idm_test]
+    async fn test_ldap_application_deleted_after_bind(
+        idms: &IdmServer,
+        _idms_delayed: &IdmServerDelayed,
+    ) {
+        let ldaps = LdapServer::new(idms).await.expect("failed to start ldap");
+        let [(lbt, _), _] = setup_application_binds(idms, &ldaps).await;
+
+        let mut idms_prox_write = idms.proxy_write(duration_from_epoch_now()).await.unwrap();
+        idms_prox_write
+            .qs_write
+            .internal_delete_uuid(UUID_APP_TEST_APPLICATION)
+            .expect("Failed to delete application");
+        idms_prox_write.commit().expect("Failed to commit");
+
+        assert_refused(&ldaps, idms, &lbt, OperationError::SessionExpired).await;
+    }
+
+    #[idm_test]
+    async fn test_ldap_whoami_after_rename(idms: &IdmServer, _idms_delayed: &IdmServerDelayed) {
+        let ldaps = LdapServer::new(idms).await.expect("failed to start ldap");
+        let ct = duration_from_epoch_now();
+
+        let token = setup_ldap_api_token(idms, ct, None, false).await;
+        let api_token = token_bind_at(idms, token, ct).await;
+        let (token, _) = setup_ldap_user_auth_token(idms, UUID_ADMIN, ct, true).await;
+        let user_auth_token = token_bind_at(idms, token, ct).await;
+        let [(application, _), _] = setup_application_binds(idms, &ldaps).await;
+        let unix = LdapBoundToken {
+            effective_session: LdapSession::UnixBind(UUID_APP_TEST_PERSON),
+            ..application.clone()
+        };
+
+        for (target, name) in [
+            (UUID_TOKEN_TEST_ACCOUNT, "token_renamed"),
+            (UUID_ADMIN, "admin_renamed"),
+            (UUID_APP_TEST_PERSON, "person_renamed"),
+        ] {
+            modify_uuid(
+                idms,
+                target,
+                ModifyList::new_purge_and_set(Attribute::Name, Value::new_iname(name)),
+            )
+            .await;
+        }
+
+        assert_whoami(&ldaps, idms, &api_token, "token_renamed@example.com").await;
+        assert_whoami(&ldaps, idms, &user_auth_token, "admin_renamed@example.com").await;
+        assert_whoami(&ldaps, idms, &application, "person_renamed@example.com").await;
+        assert_whoami(&ldaps, idms, &unix, "person_renamed@example.com").await;
     }
 
     #[idm_test]

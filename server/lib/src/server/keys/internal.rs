@@ -608,7 +608,6 @@ impl KeyObjectInternalJwtEs256 {
         }
     }
 
-    #[cfg(test)]
     fn kid_status(&self, key_id: &KeyId) -> Result<Option<KeyStatus>, OperationError> {
         if let Some(key_to_check) = self.all.get(key_id) {
             let status = match &key_to_check.status {
@@ -998,7 +997,6 @@ impl KeyObjectInternalJwtRs256 {
         }
     }
 
-    #[cfg(test)]
     fn kid_status(&self, key_id: &KeyId) -> Result<Option<KeyStatus>, OperationError> {
         if let Some(key_to_check) = self.all.get(key_id) {
             let status = match &key_to_check.status {
@@ -1348,7 +1346,6 @@ impl KeyObjectT for KeyObjectInternal {
             .unwrap_or_default()
     }
 
-    #[cfg(test)]
     fn kid_status(&self, key_id: &KeyId) -> Result<Option<KeyStatus>, OperationError> {
         if let Some(jws_es256_object) = &self.jws_es256 {
             if let Some(status) = jws_es256_object.kid_status(key_id)? {
@@ -1358,6 +1355,12 @@ impl KeyObjectT for KeyObjectInternal {
 
         if let Some(jws_rs256_object) = &self.jws_rs256 {
             if let Some(status) = jws_rs256_object.kid_status(key_id)? {
+                return Ok(Some(status));
+            }
+        }
+
+        if let Some(jws_hs256_object) = &self.jws_hs256 {
+            if let Some(status) = jws_hs256_object.kid_status(key_id)? {
                 return Ok(Some(status));
             }
         }
@@ -1759,7 +1762,6 @@ impl KeyObjectInternalJwtHs256 {
         Ok(None)
     }
 
-    #[cfg(test)]
     fn kid_status(&self, key_id: &KeyId) -> Result<Option<KeyStatus>, OperationError> {
         if let Some(key_to_check) = self.all.get(key_id) {
             let status = match &key_to_check.status {

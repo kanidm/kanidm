@@ -101,6 +101,9 @@ impl ServiceAccount {
         if session_present {
             security_info!("A valid session value exists for this token");
             true
+        } else if entry.is_revoked_id(Attribute::ApiTokenSession, &apit.token_id) {
+            security_info!("The token is revoked.");
+            false
         } else {
             let grace = apit.issued_at + AUTH_TOKEN_GRACE_WINDOW;
             let current = time::OffsetDateTime::UNIX_EPOCH + ct;
@@ -490,12 +493,13 @@ mod tests {
             .service_account_destroy_api_token(&dte)
             .is_ok());
 
-        // Within gracewindow?
-        // This is okay, because we are within the gracewindow.
-        let ident = idms_prox_write
-            .validate_client_auth_info_to_ident(api_token.clone().into(), ct)
-            .expect("Unable to verify api token.");
-        assert_eq!(ident.get_uuid(), testaccount_uuid);
+        // The gracewindow is only for tokens that this server has no record of.
+        assert!(
+            idms_prox_write
+                .validate_client_auth_info_to_ident(api_token.clone().into(), ct)
+                .expect_err("Should not succeed")
+                == OperationError::SessionExpired
+        );
 
         // Past gracewindow?
         assert!(

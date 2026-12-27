@@ -200,7 +200,8 @@ impl fmt::Debug for CredentialUpdateSession {
             .field("account.spn", &self.account.spn())
             .field("account.unix", &self.account.unix_extn().is_some())
             .field("resolved_account_policy", &self.resolved_account_policy)
-            .field("intent_token_id", &self.intent_token_id)
+            // Whoever has the id can use the intent.
+            .field("intent_token_id", &self.intent_token_id.is_some())
             .field("primary.detail()", &primary)
             .field("primary.state", &self.primary_state)
             .field("passkeys.list()", &passkeys)
@@ -1953,7 +1954,7 @@ impl IdmServerCredUpdateTransaction<'_> {
         Ok(status)
     }
 
-    #[instrument(level = "trace", skip(self))]
+    #[instrument(level = "trace", skip_all)]
     fn check_password_quality(
         &self,
         cleartext: &str,
@@ -2124,7 +2125,7 @@ impl IdmServerCredUpdateTransaction<'_> {
         }
     }
 
-    #[instrument(level = "trace", skip(cust, self))]
+    #[instrument(level = "trace", skip_all)]
     pub fn credential_check_password_quality(
         &self,
         cust: &CredentialUpdateSessionToken,
@@ -2163,7 +2164,7 @@ impl IdmServerCredUpdateTransaction<'_> {
         Ok(session.deref().into())
     }
 
-    #[instrument(level = "trace", skip(cust, self))]
+    #[instrument(level = "trace", skip_all)]
     pub fn credential_primary_set_password(
         &self,
         cust: &CredentialUpdateSessionToken,
@@ -2794,7 +2795,7 @@ impl IdmServerCredUpdateTransaction<'_> {
         Ok(session.deref().into())
     }
 
-    #[instrument(level = "trace", skip(cust, self))]
+    #[instrument(level = "trace", skip_all)]
     pub fn credential_unix_set_password(
         &self,
         cust: &CredentialUpdateSessionToken,

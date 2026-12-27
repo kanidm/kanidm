@@ -464,7 +464,7 @@ pub async fn view_device_post(
     VerifiedClientInformation(_client_auth_info): VerifiedClientInformation,
     Form(form): Form<Oauth2DeviceLoginForm>,
 ) -> Result<String, (StatusCode, &'static str)> {
-    debug!("User code: {}", form.user_code);
+    debug!("User code length: {}", form.user_code.len());
     debug!("User confirmed: {}", form.confirm_login);
 
     // TODO: when the user POST's this form we need to check the user code and see if it's valid

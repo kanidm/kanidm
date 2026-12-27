@@ -2,6 +2,7 @@ mod account_request;
 mod administration;
 mod apidocs;
 mod authorise;
+mod credential_log;
 mod domain;
 mod group;
 mod http_manifest;

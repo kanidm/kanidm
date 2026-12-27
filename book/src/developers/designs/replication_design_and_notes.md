@@ -173,6 +173,13 @@ Each of these strategies has pros and cons. In Kanidm we have used a modified at
 attributes can internally perform value level resolution if needed in limited cases. This allows fast and simple
 replication, while still allowing the best properties of value level resolution in limited cases.
 
+When such an attribute is merged, and the older side adds something to the newer side, the result is a new state that no
+other node has. The merging node records it as a change of its own. If it kept the change ID of the newer side, the node
+that made the newer change would never be supplied with the result.
+
+A value that is removed from such an attribute leaves a record of the removal. Otherwise a merge can't tell a value that
+was removed from a value that the other node hasn't received yet.
+
 ### Schema Conflicts
 
 When an entry is updated on two nodes at once, it may be possible that the updates on each node individually are valid,
