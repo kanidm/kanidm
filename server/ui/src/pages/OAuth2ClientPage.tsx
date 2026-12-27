@@ -18,6 +18,7 @@ import { ConnectionCard } from "@/oauth2/ConnectionCard";
 import { ImageCard } from "@/oauth2/ImageCard";
 import { KeysCard } from "@/oauth2/KeysCard";
 import { NobodyNote } from "@/oauth2/NobodyNote";
+import { ResourcesCard } from "@/oauth2/ResourcesCard";
 import { ScopesCard, type ScopesDialog } from "@/oauth2/ScopesCard";
 import { SettingsCard } from "@/oauth2/SettingsCard";
 import { useHomePageField } from "@/oauth2/fields";
@@ -123,6 +124,7 @@ function Client({ state }: { state: EntryState }) {
         )}
         <TabsContent value="advanced" keepMounted className="data-hidden:hidden">
           <SettingsCard state={state} onEditing={setIsEditingSettings} />
+          <ResourcesCard state={state} />
           <KeysCard state={state} />
         </TabsContent>
       </Tabs>

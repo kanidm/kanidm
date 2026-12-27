@@ -176,6 +176,7 @@ describe("registration grants", () => {
     ["missing cursor", { ...PAGE, next: undefined }],
     ["grant state", { ...PAGE, grants: [{ ...GRANT_ROW, state: "unknown" }] }],
     ["grant label", { ...PAGE, grants: [{ ...GRANT_ROW, unverified_label: true }] }],
+    ["grant resource", { ...PAGE, grants: [{ ...GRANT_ROW, resource: true }] }],
     ["fractional issue time", { ...PAGE, grants: [{ ...GRANT_ROW, issued_at: NOW + 0.5 }] }],
     ["out-of-range expiry", { ...PAGE, grants: [{ ...GRANT_ROW, expires_at: 8_640_000_000_001 }] }],
     ["count", { ...PAGE, registrations: [{ ...SUMMARY, grants: Number.MAX_SAFE_INTEGER + 1 }] }],

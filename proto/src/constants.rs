@@ -187,6 +187,7 @@ pub const ATTR_OAUTH2_RS_IMPLICIT_SCOPES: &str = "oauth2_rs_implicit_scopes";
 pub const ATTR_OAUTH2_RS_NAME: &str = "oauth2_rs_name";
 pub const ATTR_OAUTH2_RS_ORIGIN_LANDING: &str = "oauth2_rs_origin_landing";
 pub const ATTR_OAUTH2_RS_ORIGIN: &str = "oauth2_rs_origin";
+pub const ATTR_OAUTH2_RS_RESOURCE_INDICATORS: &str = "oauth2_rs_resource_indicators";
 pub const ATTR_OAUTH2_RS_SCOPE_MAP: &str = "oauth2_rs_scope_map";
 pub const ATTR_OAUTH2_RS_SUP_SCOPE_MAP: &str = "oauth2_rs_sup_scope_map";
 pub const ATTR_OAUTH2_RS_TOKEN_KEY: &str = "oauth2_rs_token_key";

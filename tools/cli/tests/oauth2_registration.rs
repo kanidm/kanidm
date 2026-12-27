@@ -365,45 +365,51 @@ fn status_and_grants_work_with_a_read_only_session() {
         }],
         "next": {"registration": REGISTRATION, "person": PERSON, "grant": OTHER_GRANT},
     });
-    let mut server_page = page.clone();
-    server_page["registrations"][0]["can_revoke"] = json!(false);
     let after = format!("{REGISTRATION},{PERSON},{GRANT}");
-    let result = cli.run(
-        &[
-            "grants",
-            SERVICE,
-            "--registration",
-            REGISTRATION,
-            "--person",
-            PERSON,
-            "--include-inactive",
-            "--after",
-            &after,
-            "--limit",
-            "1",
-        ],
-        Some(Response::json("200 OK", json!({"grants": server_page}))),
-    );
-    result.expect_post(
-        QUERY,
-        json!({"grants": {
-            "registration": REGISTRATION,
-            "person": PERSON,
-            "include_inactive": true,
-            "after": after_cursor,
-            "limit": 1,
-        }}),
-    );
-    // A client can accept the additive console hint while preserving all inventory fields.
-    let mut actual_page = result.json_output();
-    let summary = actual_page["registrations"][0]
-        .as_object_mut()
-        .expect("registration summary in CLI output");
-    assert!(matches!(
-        summary.remove("can_revoke"),
-        None | Some(Value::Bool(false))
-    ));
-    assert_eq!(actual_page, page);
+    for resource in [None, Some("imaps://mail.example.com")] {
+        let mut page = page.clone();
+        if let Some(resource) = resource {
+            page["grants"][0]["resource"] = json!(resource);
+        }
+        let mut server_page = page.clone();
+        server_page["registrations"][0]["can_revoke"] = json!(false);
+        let result = cli.run(
+            &[
+                "grants",
+                SERVICE,
+                "--registration",
+                REGISTRATION,
+                "--person",
+                PERSON,
+                "--include-inactive",
+                "--after",
+                &after,
+                "--limit",
+                "1",
+            ],
+            Some(Response::json("200 OK", json!({"grants": server_page}))),
+        );
+        result.expect_post(
+            QUERY,
+            json!({"grants": {
+                "registration": REGISTRATION,
+                "person": PERSON,
+                "include_inactive": true,
+                "after": after_cursor,
+                "limit": 1,
+            }}),
+        );
+        // A client can accept the additive console hint while preserving all inventory fields.
+        let mut actual_page = result.json_output();
+        let summary = actual_page["registrations"][0]
+            .as_object_mut()
+            .expect("registration summary in CLI output");
+        assert!(matches!(
+            summary.remove("can_revoke"),
+            None | Some(Value::Bool(false))
+        ));
+        assert_eq!(actual_page, page);
+    }
 
     let empty_page = json!({
         "replica": REPLICA,

@@ -432,6 +432,7 @@ impl QueryServerWriteTransaction<'_> {
             SyntaxType::DateTime => ValueSetDateTime::from_scim_json_put(value),
             SyntaxType::EmailAddress => ValueSetEmailAddress::from_scim_json_put(value),
             SyntaxType::OauthScope => ValueSetOauthScope::from_scim_json_put(value),
+            SyntaxType::ResourceIndicator => ValueSetResourceIndicator::from_scim_json_put(value),
             SyntaxType::OauthScopeMap => ValueSetOauthScopeMap::from_scim_json_put(value),
             SyntaxType::OauthClaimMap => ValueSetOauthClaimMap::from_scim_json_put(value),
             SyntaxType::UiHint => ValueSetUiHint::from_scim_json_put(value),

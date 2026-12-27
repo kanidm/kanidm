@@ -73,9 +73,22 @@ const Key = v.object({
 });
 export type Key = v.InferOutput<typeof Key>;
 
+/** SCIM has one value of this kind on its own, and several as a list. */
+const Texts = v.optional(
+  v.union([
+    v.array(v.string()),
+    v.pipe(
+      v.string(),
+      v.transform((text) => [text]),
+    ),
+  ]),
+  [],
+);
+
 /** The attributes as they are in SCIM. */
 export const ClientAttributes = v.object({
   oauth2_rs_origin: v.optional(v.array(v.string()), []),
+  oauth2_rs_resource_indicators: Texts,
   oauth2_rs_scope_map: ScopeMap,
   oauth2_rs_sup_scope_map: ScopeMap,
   oauth2_rs_claim_map: ClaimMap,
@@ -87,6 +100,8 @@ export const ClientAttributes = v.object({
 export interface OAuth2Client {
   /** Where people can be sent after they sign in, other than to the home page. */
   addresses: string[];
+  /** Other services that the application can ask for access to. */
+  resources: string[];
   scopes: GroupScopes[];
   extraScopes: GroupScopes[];
   claims: Claim[];
@@ -97,6 +112,7 @@ export interface OAuth2Client {
 
 export const NO_CLIENT: OAuth2Client = {
   addresses: [],
+  resources: [],
   scopes: [],
   extraScopes: [],
   claims: [],
@@ -116,6 +132,7 @@ export function clientOf(
   const [hash] = attributes.image;
   return {
     addresses: attributes.oauth2_rs_origin,
+    resources: attributes.oauth2_rs_resource_indicators,
     scopes: attributes.oauth2_rs_scope_map,
     extraScopes: attributes.oauth2_rs_sup_scope_map,
     claims: [...claims.values()],
@@ -136,6 +153,12 @@ export const addAddress = (uuid: string, address: string): Promise<null> =>
 
 export const removeAddress = (uuid: string, address: string): Promise<null> =>
   send("DELETE", pathOf(uuid, "_attr", "oauth2_rs_origin"), [address]);
+
+export const addResource = (uuid: string, address: string): Promise<null> =>
+  send("POST", pathOf(uuid, "_attr", "oauth2_rs_resource_indicators"), [address]);
+
+export const removeResource = (uuid: string, address: string): Promise<null> =>
+  send("DELETE", pathOf(uuid, "_attr", "oauth2_rs_resource_indicators"), [address]);
 
 /** Null if the user can't see it. */
 export const getSecret = (uuid: string, signal: AbortSignal): Promise<string | null> =>

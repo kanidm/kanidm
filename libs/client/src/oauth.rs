@@ -6,8 +6,8 @@ use kanidm_proto::{
         ATTR_OAUTH2_ALLOW_INSECURE_CLIENT_DISABLE_PKCE, ATTR_OAUTH2_ALLOW_LOCALHOST_REDIRECT,
         ATTR_OAUTH2_CONSENT_PROMPT_ENABLE, ATTR_OAUTH2_JWT_LEGACY_CRYPTO_ENABLE,
         ATTR_OAUTH2_PREFER_SHORT_USERNAME, ATTR_OAUTH2_RFC9068_TOKENS, ATTR_OAUTH2_RS_BASIC_SECRET,
-        ATTR_OAUTH2_RS_ORIGIN, ATTR_OAUTH2_RS_ORIGIN_LANDING, ATTR_OAUTH2_STRICT_REDIRECT_URI,
-        ATTR_TAG,
+        ATTR_OAUTH2_RS_ORIGIN, ATTR_OAUTH2_RS_ORIGIN_LANDING, ATTR_OAUTH2_RS_RESOURCE_INDICATORS,
+        ATTR_OAUTH2_STRICT_REDIRECT_URI, ATTR_TAG,
     },
     internal::{ImageValue, Oauth2ClaimMapJoin},
     scim_v1::{client::ScimOAuth2ServicePut, ScimAsymmetricAlg, ScimEntryGeneric},
@@ -484,6 +484,30 @@ impl KanidmClient {
         self.perform_delete_request_with_body(
             format!("/v1/oauth2/{id}/_attr/{ATTR_OAUTH2_RS_ORIGIN}").as_str(),
             url_to_remove,
+        )
+        .await
+    }
+
+    pub async fn idm_oauth2_client_add_resource(
+        &self,
+        id: &str,
+        resource: &str,
+    ) -> Result<(), ClientError> {
+        self.perform_post_request(
+            &format!("/v1/oauth2/{id}/_attr/{ATTR_OAUTH2_RS_RESOURCE_INDICATORS}"),
+            [resource],
+        )
+        .await
+    }
+
+    pub async fn idm_oauth2_client_remove_resource(
+        &self,
+        id: &str,
+        resource: &str,
+    ) -> Result<(), ClientError> {
+        self.perform_delete_request_with_body(
+            &format!("/v1/oauth2/{id}/_attr/{ATTR_OAUTH2_RS_RESOURCE_INDICATORS}"),
+            [resource],
         )
         .await
     }

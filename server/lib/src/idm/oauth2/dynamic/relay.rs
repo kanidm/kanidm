@@ -97,10 +97,7 @@ impl IdmServerProxyReadTransaction<'_> {
         headers: &[Vec<u8>],
         ct: Duration,
     ) -> Option<RoutingTarget> {
-        if !public_auth(auth)
-            || request.client_post_auth.client_secret.is_some()
-            || !request.grant_type.resource_indicators().is_empty()
-        {
+        if !public_auth(auth) || request.client_post_auth.client_secret.is_some() {
             return None;
         }
         let credentials = get_client_auth(auth, &request.client_post_auth).ok()?;

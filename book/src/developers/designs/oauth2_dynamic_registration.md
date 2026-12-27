@@ -11,7 +11,7 @@ The server supports interactive access without refresh and optional DPoP backgro
 stateless registration, explicit browser consent, replicated grants, an authenticated relay and local restore containment.
 
 **Release work.** Independent-host and load-balancer recovery rehearsals, real native and mail client compatibility,
-resource-indicator and audience policy, and maximum-observed last-use telemetry remain open. The 1.13 fixture results
+and maximum-observed last-use telemetry remain open. The 1.13 fixture results
 below record historical evidence. Generic DCR requires no SCIM destination or mailbox. The receiving mail service controls
 address reuse. Mailbox selection and account linking belong to the separate mail integration. Registration cannot select an inbox or establish
 ownership. Mailbox requirements retained below describe that future integration.
@@ -444,10 +444,11 @@ registration can receive new consent. Check the inventory again after replicatio
 ### Administrator control
 
 Start disabled on every existing and new resource server. Enabling DCR requires an authorised administrator and a
-nonempty scope ceiling. The parent fixes the resource audience. Explicit `resource` indicators are currently rejected
-with `invalid_target` on dynamic exchange. Manually configured clients keep their existing controls. The registration
-endpoint resolves the parent from its URL and server configuration. A known registration URL stays unavailable while its
-parent's DCR policy is disabled.
+nonempty scope ceiling. The parent supplies the default access-token audience. An authorization request can select one
+exact URI from the parent's [resource indicator allowlist](../../integrations/oauth2.md#resource-indicators). The grant
+retains that URI through code exchange and refresh, and introspection reports it as the access-token audience. The
+registration endpoint resolves the parent from its URL and server configuration. A known registration URL stays
+unavailable while its parent's DCR policy is disabled.
 
 The existing `oauth2_public_post` in `server/core/src/https/v1_oauth2.rs` creates a resource server and account through
 the administrative entry API. Keep that API privileged. Registration issues only a self-contained client ID. The caller
@@ -602,6 +603,7 @@ this step must stop.
   "scopes": ["email", "openid", "read"],
   "pii_scopes": ["email", "email_verified"],
   "background_access": true,
+  "resource": null,
   "consent_token": "..."
 }
 ```
@@ -611,6 +613,7 @@ interrupted, discard the previous decision and resume the transaction for the co
 
 Display the application label as unverified text. It may be null. The registration UUID identifies this installation's
 registration and conveys no trust. Derive background access from the selected profile and explain it before approval.
+Show `resource`, which is the audience of the access token, unless it is null.
 Keep the consent token in memory and send only `{"consent_token":"..."}` to `_permit` or `_reject`. A token belongs to
 exactly one transaction, registration, person and login session. The bearer API and the old web views cannot decide a
 browser transaction. Starting a new authorisation after a lost response requires explicit consent again.

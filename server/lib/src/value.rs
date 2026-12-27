@@ -300,6 +300,7 @@ pub enum SyntaxType {
 
     AsymmetricAlg = 52,
     Oauth2DcrState = 53,
+    ResourceIndicator = 54,
 }
 
 impl TryFrom<&str> for SyntaxType {
@@ -364,6 +365,7 @@ impl TryFrom<&str> for SyntaxType {
 
             "ASYMMETRIC_ALG" => Ok(SyntaxType::AsymmetricAlg),
             "OAUTH2_DCR_STATE" => Ok(SyntaxType::Oauth2DcrState),
+            "RESOURCE_INDICATOR" => Ok(SyntaxType::ResourceIndicator),
 
             _ => Err(()),
         }
@@ -429,6 +431,7 @@ impl fmt::Display for SyntaxType {
 
             SyntaxType::AsymmetricAlg => "ASYMMETRIC_ALG",
             SyntaxType::Oauth2DcrState => "OAUTH2_DCR_STATE",
+            SyntaxType::ResourceIndicator => "RESOURCE_INDICATOR",
         })
     }
 }
@@ -436,7 +439,9 @@ impl fmt::Display for SyntaxType {
 impl SyntaxType {
     pub fn index_types(&self) -> &[IndexType] {
         match self {
-            SyntaxType::Utf8String => &[IndexType::Equality, IndexType::Presence],
+            SyntaxType::Utf8String | SyntaxType::ResourceIndicator => {
+                &[IndexType::Equality, IndexType::Presence]
+            }
             // Used by classes, needs to change ...
             // Probably need an attrname syntax too
             SyntaxType::Utf8StringInsensitiveN | SyntaxType::Utf8StringInsensitive => {
@@ -1494,6 +1499,8 @@ impl OAuth2DynamicProfile {
 /// What a person approved for one dynamically registered client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OAuth2DynamicGrant {
+    /// The optional RFC 8707 audience that this person approved.
+    pub(crate) resource: Option<String>,
     pub(crate) profile: Option<OAuth2DynamicProfile>,
     /// Losses observed before this approval. Absence is incomplete legacy state.
     pub(crate) eligibility: Option<BTreeMap<Uuid, Cid>>,
@@ -1602,6 +1609,7 @@ pub enum Value {
     Url(Url),
     UrlN(Url),
     OauthScope(String),
+    ResourceIndicator(String),
     OauthScopeMap(Uuid, BTreeSet<String>),
     PrivateBinary(Vec<u8>),
     PublicBinary(String, Vec<u8>),
@@ -1662,6 +1670,7 @@ impl PartialEq for Value {
             | (Value::EmailAddress(a, _), Value::EmailAddress(b, _))
             | (Value::PhoneNumber(a, _), Value::PhoneNumber(b, _))
             | (Value::OauthScope(a), Value::OauthScope(b))
+            | (Value::ResourceIndicator(a), Value::ResourceIndicator(b))
             | (Value::PublicBinary(a, _), Value::PublicBinary(b, _)) => a.eq(b),
             // Spn - need to check both name and domain.
             (Value::Spn(a, c), Value::Spn(b, d)) => a.eq(b) && c.eq(d),
@@ -2429,7 +2438,9 @@ impl Value {
         // data.
         match &self {
             // String security is required here
-            Value::Utf8(s)
+            // The value set checks the URI, after the access controls.
+            Value::ResourceIndicator(s)
+            | Value::Utf8(s)
             | Value::Iutf8(s)
             | Value::Iutf8N(s)
             | Value::Cred(s, _)

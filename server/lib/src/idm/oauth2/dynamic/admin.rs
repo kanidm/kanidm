@@ -315,10 +315,11 @@ impl Row {
             SessionState::RevokedAt(_) => GrantState::Revoked,
             SessionState::ExpiresAt(expires) if *expires <= now => GrantState::Expired,
             SessionState::ExpiresAt(_) | SessionState::NeverExpires => {
-                let is_permitted = match policy {
-                    Some(policy) => policy.permits(tx, o2rs, &self.person, &self.grant)?,
-                    None => false,
-                };
+                let is_permitted = o2rs.permits_resource(self.grant.resource.as_deref())
+                    && match policy {
+                        Some(policy) => policy.permits(tx, o2rs, &self.person, &self.grant)?,
+                        None => false,
+                    };
                 if !is_permitted {
                     GrantState::Blocked
                 } else if self.grant.pending {
@@ -448,6 +449,7 @@ impl IdmServerProxyReadTransaction<'_> {
                             person_name: person_name.clone(),
                             unverified_label: row.grant.label.clone(),
                             scopes: row.grant.scopes.clone(),
+                            resource: row.grant.resource.clone(),
                             state,
                             authorised_at: row.grant.authorised_at.unix_timestamp(),
                             issued_at: row.session.issued_at.unix_timestamp(),

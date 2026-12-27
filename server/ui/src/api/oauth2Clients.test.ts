@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getEntry, saveEntry } from "./entry";
-import { removeAddress, setClaimValues, setImage, setScopes } from "./oauth2Clients";
+import {
+  addResource,
+  removeAddress,
+  removeResource,
+  setClaimValues,
+  setImage,
+  setScopes,
+} from "./oauth2Clients";
 
 const { signal } = new AbortController();
 const ID = "11111111-2222-4333-8444-555555555555";
@@ -50,6 +57,7 @@ describe("getEntry", () => {
     });
     expect(client).toEqual({
       addresses: [],
+      resources: [],
       scopes: [{ group: reference(), scopes: ["openid"] }],
       extraScopes: [],
       claims: [
@@ -66,6 +74,19 @@ describe("getEntry", () => {
       keys: [],
       image: `/v1/oauth2/${ID}/_image?a%2Fb`,
     });
+  });
+
+  it.each([
+    ["one resource", "https://api.example/", ["https://api.example/"]],
+    ["several resources", ["urn:a:b", "https://api.example/"], ["urn:a:b", "https://api.example/"]],
+  ])("has %s", async (_name, oauth2_rs_resource_indicators, resources) => {
+    answerWith({
+      id: ID,
+      oauth2_rs_resource_indicators,
+      ...access("Grant", "Grant", "Grant"),
+    });
+    const { client } = await getEntry("oauth2_client", ID, signal);
+    expect(client.resources).toEqual(resources);
   });
 
   it("only needs one kind of access for some actions", async () => {
@@ -102,13 +123,18 @@ it("changes one thing at a time", async () => {
   await setClaimValues(ID, "role", "staff", ["a"]);
   await removeAddress(ID, "https://a.example/");
   await setImage(ID, new File(["x"], "logo.png", { type: "image/png" }));
-  const [scopes, claim, address, image] = fetch.mock.calls;
+  await addResource(ID, "urn:a:b");
+  await removeResource(ID, "urn:a:b");
+  const [scopes, claim, address, image, added, removed] = fetch.mock.calls;
   expect(scopes).toMatchObject([`/v1/oauth2/${ID}/_scopemap/a%2Fb`, { body: '["openid"]' }]);
   expect(claim).toMatchObject([`/v1/oauth2/${ID}/_claimmap/role/staff`, { body: '["a"]' }]);
   expect(address).toMatchObject([
     `/v1/oauth2/${ID}/_attr/oauth2_rs_origin`,
     { method: "DELETE", body: '["https://a.example/"]' },
   ]);
+  const resources = `/v1/oauth2/${ID}/_attr/oauth2_rs_resource_indicators`;
+  expect(added).toMatchObject([resources, { method: "POST", body: '["urn:a:b"]' }]);
+  expect(removed).toMatchObject([resources, { method: "DELETE", body: '["urn:a:b"]' }]);
   expect(image?.[1]).toMatchObject({ headers: { Accept: "application/json" } });
   expect(image?.[1].body).toBeInstanceOf(FormData);
 });

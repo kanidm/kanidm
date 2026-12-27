@@ -354,6 +354,23 @@ impl Oauth2Opt {
                     Err(e) => handle_client_error(e, opt.output_mode),
                 }
             }
+            Oauth2Opt::AddResource { name, resource } => {
+                let client = opt.to_client(OpType::Write).await;
+                match client.idm_oauth2_client_add_resource(name, resource).await {
+                    Ok(_) => opt.output_mode.print_message("Success"),
+                    Err(e) => handle_client_error(e, opt.output_mode),
+                }
+            }
+            Oauth2Opt::RemoveResource { name, resource } => {
+                let client = opt.to_client(OpType::Write).await;
+                match client
+                    .idm_oauth2_client_remove_resource(name, resource)
+                    .await
+                {
+                    Ok(_) => opt.output_mode.print_message("Success"),
+                    Err(e) => handle_client_error(e, opt.output_mode),
+                }
+            }
             Oauth2Opt::UpdateClaimMap {
                 name,
                 group,

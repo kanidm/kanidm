@@ -763,6 +763,7 @@ impl ValueSetOauth2Session {
                             issued_at: parse(&issued_at)?,
                             rs_uuid,
                             dynamic: Some(Box::new(OAuth2DynamicGrant {
+                                resource: dynamic.resource,
                                 profile,
                                 binding: dynamic.binding,
                                 eligibility: dynamic.eligibility,
@@ -1034,6 +1035,7 @@ impl ValueSetT for ValueSetOauth2Session {
                                 issued_at,
                                 rs_uuid,
                                 dynamic: Box::new(DbValueOauth2DynamicGrant {
+                                    resource: grant.resource.clone(),
                                     binding: grant.binding,
                                     eligibility: grant.eligibility.clone(),
                                     writer: grant.writer,
@@ -2231,12 +2233,13 @@ mod tests {
         let settled_id = Uuid::new_v4();
         let manual_id = Uuid::new_v4();
         let resource_server = Uuid::new_v4();
-        let session = |pending| OAuth2Session {
+        let session = |pending: bool| OAuth2Session {
             state: SessionState::NeverExpires,
             issued_at: OffsetDateTime::UNIX_EPOCH,
             parent: Some(UUID_SYSTEM),
             rs_uuid: resource_server,
             dynamic: Some(Box::new(OAuth2DynamicGrant {
+                resource: pending.then(|| "imaps://mail.example.com".to_string()),
                 profile: None,
                 eligibility: Some(Default::default()),
                 binding: None,

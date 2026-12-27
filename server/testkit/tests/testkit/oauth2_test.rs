@@ -1,6 +1,8 @@
 #![deny(warnings)]
 use base64::{engine::general_purpose, Engine as _};
-use compact_jwt::{JwkKeySet, JwsEs256Verifier, JwsVerifier, OidcToken, OidcUnverified};
+use compact_jwt::{
+    JwkKeySet, JwsCompact, JwsEs256Verifier, JwsVerifier, OidcToken, OidcUnverified,
+};
 use kanidm_client::{http::header, ClientError, KanidmClient, StatusCode};
 use kanidm_proto::{
     constants::{
@@ -11,7 +13,8 @@ use kanidm_proto::{
     oauth2::{
         AccessTokenIntrospectRequest, AccessTokenIntrospectResponse, AccessTokenRequest,
         AccessTokenResponse, AccessTokenType, AuthorisationResponse, ClientPostAuth, GrantTypeReq,
-        OidcDiscoveryResponse, TokenRevokeRequest,
+        OAuth2RFC9068Token, OAuth2RFC9068TokenExtensions, OidcDiscoveryResponse,
+        TokenRevokeRequest,
     },
 };
 use kanidmd_lib::{
@@ -391,25 +394,8 @@ async fn test_oauth2_openid_basic_flow_impl(
         }
     }
 
-    // Existing manually configured clients ignored extra resource parameters.
-    // Keep that behaviour even for repeated or malformed values.
-    let value = serde_json::to_value(&form_req).unwrap();
-    let mut form: Vec<(String, String)> = value
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_string()))
-        .collect();
-    form.extend([
-        (
-            "resource".to_string(),
-            "imaps://mail.example.com".to_string(),
-        ),
-        ("resource".to_string(), "not a URI#fragment".to_string()),
-        ("resource".to_string(), String::new()),
-    ]);
     let response = response
-        .form(&form)
+        .form(&form_req)
         .send()
         .await
         .expect("Failed to send code exchange request.");
@@ -554,6 +540,7 @@ async fn test_oauth2_openid_basic_flow_impl(
     // Step 6 - Show that our client can perform a client credentials grant
 
     let form_req: AccessTokenRequest = GrantTypeReq::ClientCredentials {
+        resource: Vec::new(),
         scope: Some(BTreeSet::from([
             "email".to_string(),
             "read".to_string(),
@@ -651,6 +638,301 @@ async fn test_oauth2_openid_basic_flow_impl(
         .idm_oauth2_rs_delete_sup_scope_map(TEST_INTEGRATION_RS_ID, TEST_INTEGRATION_RS_GROUP_ALL)
         .await
         .expect("Failed to update oauth2 scopes");
+}
+
+#[kanidmd_testkit::test]
+async fn static_resource_indicator_restricts_access_token_audience(rsclient: &KanidmClient) {
+    const RESOURCE: &str = "imaps://mail.example.com";
+    const OTHER_RESOURCE: &str = "https://mail.example.com/jmap/";
+    const MAIL_SCOPE: &str = "urn:ietf:params:oauth:scope:mail";
+
+    rsclient
+        .auth_simple_password(ADMIN_TEST_USER, ADMIN_TEST_PASSWORD)
+        .await
+        .unwrap();
+    rsclient
+        .idm_oauth2_rs_basic_create(
+            TEST_INTEGRATION_RS_ID,
+            TEST_INTEGRATION_RS_DISPLAY,
+            TEST_INTEGRATION_RS_URL,
+        )
+        .await
+        .unwrap();
+    rsclient
+        .idm_oauth2_client_add_origin(
+            TEST_INTEGRATION_RS_ID,
+            &Url::parse(TEST_INTEGRATION_RS_REDIRECT_URL).unwrap(),
+        )
+        .await
+        .unwrap();
+    for resource in [RESOURCE, OTHER_RESOURCE] {
+        rsclient
+            .idm_oauth2_client_add_resource(TEST_INTEGRATION_RS_ID, resource)
+            .await
+            .unwrap();
+    }
+    rsclient
+        .idm_oauth2_rs_enable_rfc9068(TEST_INTEGRATION_RS_ID)
+        .await
+        .unwrap();
+    rsclient
+        .idm_oauth2_rs_update_scope_map(
+            TEST_INTEGRATION_RS_ID,
+            NAME_IDM_ALL_ACCOUNTS,
+            vec![MAIL_SCOPE, OAUTH2_SCOPE_OPENID],
+        )
+        .await
+        .unwrap();
+    let secret = rsclient
+        .idm_oauth2_rs_get_basic_secret(TEST_INTEGRATION_RS_ID)
+        .await
+        .unwrap()
+        .unwrap();
+    rsclient
+        .idm_person_account_create(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_USERNAME)
+        .await
+        .unwrap();
+    rsclient
+        .idm_person_account_primary_credential_set_password(
+            NOT_ADMIN_TEST_USERNAME,
+            NOT_ADMIN_TEST_PASSWORD,
+        )
+        .await
+        .unwrap();
+    let person = rsclient.new_session().unwrap();
+    person
+        .auth_simple_password(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
+        .await
+        .unwrap();
+    let person_token = person.get_token().await.unwrap();
+
+    let client = get_reqwest_client();
+    let keys: JwkKeySet = client
+        .get(rsclient.make_url(&format!(
+            "/oauth2/openid/{TEST_INTEGRATION_RS_ID}/public_key.jwk"
+        )))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let verifier = JwsEs256Verifier::try_from(keys.keys.first().unwrap()).unwrap();
+
+    let send_token = |form: &[(&str, &str)]| {
+        client
+            .post(rsclient.make_url(OAUTH2_TOKEN_ENDPOINT))
+            .basic_auth(TEST_INTEGRATION_RS_ID, Some(&secret))
+            .form(form)
+            .send()
+    };
+    let introspect = async |access_token: &str| {
+        client
+            .post(rsclient.make_url(OAUTH2_TOKEN_INTROSPECT_ENDPOINT))
+            .basic_auth(TEST_INTEGRATION_RS_ID, Some(&secret))
+            .form(&[("token", access_token)])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<AccessTokenIntrospectResponse>()
+            .await
+            .unwrap()
+    };
+    let inspect = async |tokens: &AccessTokenResponse, signed_access_token: bool| {
+        let claims = introspect(&tokens.access_token).await;
+        assert!(claims.active);
+        assert_eq!(claims.aud.as_deref(), Some(RESOURCE));
+        assert_eq!(claims.client_id.as_deref(), Some(TEST_INTEGRATION_RS_ID));
+        if let Some(id_token) = tokens.id_token.as_ref() {
+            let unverified = OidcUnverified::from_str(id_token).unwrap();
+            let verified = verifier.verify(&unverified).unwrap().verify_exp(0).unwrap();
+            assert_eq!(verified.aud, TEST_INTEGRATION_RS_ID);
+        } else if signed_access_token {
+            let compact = JwsCompact::from_str(&tokens.access_token).unwrap();
+            let verified: OAuth2RFC9068Token<OAuth2RFC9068TokenExtensions> =
+                verifier.verify(&compact).unwrap().from_json().unwrap();
+            assert_eq!(compact.header().typ.as_deref(), Some("at+jwt"));
+            assert_eq!(verified.aud, RESOURCE);
+            assert_eq!(verified.client_id, TEST_INTEGRATION_RS_ID);
+        }
+    };
+
+    // OpenID requests return an ID token alongside an opaque access token. The
+    // OAuth-only request exercises the signed RFC 9068 access-token audience.
+    for with_openid in [false, true] {
+        let scope = if with_openid {
+            format!("{MAIL_SCOPE} {OAUTH2_SCOPE_OPENID}")
+        } else {
+            MAIL_SCOPE.to_string()
+        };
+        let pkce = PkceS256Secret::default();
+        let challenge = general_purpose::URL_SAFE_NO_PAD.encode(pkce.to_challenge());
+        let code_verifier = pkce.to_verifier();
+        let response = client
+            .get(rsclient.make_url(OAUTH2_AUTHORISE))
+            .bearer_auth(&person_token)
+            .query(&[
+                ("response_type", "code"),
+                ("client_id", TEST_INTEGRATION_RS_ID),
+                ("redirect_uri", TEST_INTEGRATION_RS_REDIRECT_URL),
+                ("scope", scope.as_str()),
+                ("resource", RESOURCE),
+                ("code_challenge", challenge.as_str()),
+                ("code_challenge_method", "S256"),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let AuthorisationResponse::ConsentRequested {
+            client_name,
+            consent_token,
+            ..
+        } = response.json().await.unwrap()
+        else {
+            panic!("Expected static client consent");
+        };
+        // Clients of this older API only show the name.
+        assert!(client_name.ends_with(&format!(" ({RESOURCE})")));
+        let response = client
+            .get(rsclient.make_url(OAUTH2_AUTHORISE_PERMIT))
+            .bearer_auth(&person_token)
+            .query(&[("token", consent_token.as_str())])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FOUND);
+        let callback = Url::parse(response.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+        let code = callback
+            .query_pairs()
+            .find(|(name, _)| name == "code")
+            .unwrap()
+            .1;
+        let mut form = [
+            ("grant_type", "authorization_code"),
+            ("code", code.as_ref()),
+            ("redirect_uri", TEST_INTEGRATION_RS_REDIRECT_URL),
+            ("code_verifier", code_verifier.as_str()),
+            ("resource", OTHER_RESOURCE),
+        ];
+        let response = send_token(&form).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap()["error"],
+            "invalid_target"
+        );
+        form[4].1 = RESOURCE;
+        let tokens: AccessTokenResponse = send_token(&form)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(tokens.id_token.is_some(), with_openid);
+        inspect(&tokens, !with_openid).await;
+
+        if with_openid {
+            let response = client
+                .get(
+                    rsclient.make_url(&format!("/oauth2/openid/{TEST_INTEGRATION_RS_ID}/userinfo")),
+                )
+                .bearer_auth(&tokens.access_token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                response.json::<serde_json::Value>().await.unwrap()["error"],
+                "invalid_token"
+            );
+        }
+
+        let refresh = tokens.refresh_token.unwrap();
+        let mut form = vec![
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh.as_str()),
+            ("resource", OTHER_RESOURCE),
+        ];
+        let response = send_token(&form).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap()["error"],
+            "invalid_target"
+        );
+
+        form.pop();
+        if !with_openid {
+            form.push(("resource", RESOURCE));
+        }
+        let response = send_token(&form).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let refreshed: AccessTokenResponse = response.json().await.unwrap();
+        assert_eq!(refreshed.id_token.is_some(), with_openid);
+        inspect(&refreshed, !with_openid).await;
+
+        if !with_openid {
+            let access_token = refreshed.access_token.as_str();
+            // Removing the URI alone only blocks this session until the URI returns.
+            rsclient
+                .idm_oauth2_client_remove_resource(TEST_INTEGRATION_RS_ID, RESOURCE)
+                .await
+                .unwrap();
+            assert!(!introspect(access_token).await.active);
+            rsclient
+                .idm_oauth2_client_add_resource(TEST_INTEGRATION_RS_ID, RESOURCE)
+                .await
+                .unwrap();
+            assert!(introspect(access_token).await.active);
+
+            rsclient
+                .idm_oauth2_client_remove_resource(TEST_INTEGRATION_RS_ID, RESOURCE)
+                .await
+                .unwrap();
+            assert!(!introspect(access_token).await.active);
+
+            let response = client
+                .post(rsclient.make_url(OAUTH2_TOKEN_REVOKE_ENDPOINT))
+                .basic_auth(TEST_INTEGRATION_RS_ID, Some(&secret))
+                .form(&[("token", access_token)])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+
+            rsclient
+                .idm_oauth2_client_add_resource(TEST_INTEGRATION_RS_ID, RESOURCE)
+                .await
+                .unwrap();
+            assert!(!introspect(access_token).await.active);
+        }
+    }
+
+    let mut form = [
+        ("grant_type", "client_credentials"),
+        ("scope", MAIL_SCOPE),
+        ("resource", "mail.example.com"),
+    ];
+    let response = send_token(&form).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        response.json::<serde_json::Value>().await.unwrap()["error"],
+        "invalid_target"
+    );
+
+    form[2].1 = RESOURCE;
+    let response = send_token(&form).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let tokens: AccessTokenResponse = response.json().await.unwrap();
+    assert!(tokens.refresh_token.is_none());
+    assert!(tokens.id_token.is_none());
+    assert_eq!(tokens.scope, BTreeSet::from([MAIL_SCOPE.to_string()]));
+    inspect(&tokens, false).await;
 }
 
 /// Test an OAuth 2.0/OpenID confidential client Authorisation Code flow, with

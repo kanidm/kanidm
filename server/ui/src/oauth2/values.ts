@@ -79,3 +79,33 @@ export function addressProblem(
   }
   return isInsecure(text, existing) ? "insecure" : null;
 }
+
+/** An address with a host, or one without such as `urn:example:mail`. */
+const RESOURCE =
+  /^([a-z][a-z0-9+.-]*):(?:\/\/([^/?]+))?((?:[\w.~:/?@!$&'()*+,;=-]|%[0-9a-f]{2})*)$/i;
+const AUTHORITY = /^(?:[\w.~:[\]!$&'()+,;=-]|%[0-9a-f]{2})+$/i;
+const NEEDS_HOST = /^(?:https?|ftp|wss?)$/i;
+
+/**
+ * Why the server would refuse a resource, or null if it would not. Applications have to send exactly
+ * the same text, so this doesn't treat any addresses as equal.
+ */
+export function resourceProblem(
+  text: string,
+  existing: string[],
+): "invalid" | "fragment" | "exists" | null {
+  if (text.includes("#")) {
+    return "fragment";
+  }
+  const [, scheme = "", authority, rest = ""] = RESOURCE.exec(text) ?? [];
+  const isValid =
+    authority === undefined
+      ? // The server accepts `mail.example.com:993`, but takes the host for a scheme.
+        !NEEDS_HOST.test(scheme) && !/^(?:\/\/.*|\d*)$/.test(rest)
+      : // The server needs a host, which `file://localhost` doesn't have once it is parsed.
+        AUTHORITY.test(authority) && !!URL.parse(text)?.host;
+  if (!isValid || !URL.canParse(text)) {
+    return "invalid";
+  }
+  return existing.includes(text) ? "exists" : null;
+}

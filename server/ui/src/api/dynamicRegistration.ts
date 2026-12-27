@@ -48,6 +48,7 @@ const Grant = v.object({
   person_name: v.nullish(v.string()),
   unverified_label: v.nullish(v.string()),
   scopes: v.array(v.string()),
+  resource: v.nullish(v.string()),
   state: v.picklist(["pending", "active", "blocked", "expired", "revoked"]),
   authorised_at: SignedTimestamp,
   issued_at: SignedTimestamp,

@@ -566,8 +566,13 @@ asks for the next step.
 
 `consent`: the user decides whether the OAuth2 client may have access. `scopes` has every scope that would be granted,
 including those that the server adds. `pii_scopes` names the personal data that these give access to. `email` is the
-address that the client will receive, or `null` if it receives none. The consent token is valid for 5 minutes, and only
-for this transaction, user, session and OAuth2 client. Each `consent` step has a new token.
+address that the client will receive, or `null` if it receives none. `resource` is the audience of the access
+token, if the client asked for one with [RFC 8707](../../integrations/oauth2.md#resource-indicators), or else `null`. An
+ID token is still for the client itself. The page shows the resource on its own, apart from the name of the application.
+A `dynamic_consent` step has the same field. The older consent page and API show it after the name instead. The consent
+token is valid for 5 minutes, and only for this transaction, user, session and OAuth2 client. Each `consent` step has a
+new token. If the resource is removed meanwhile, `_permit` refuses the consent token, and the next step returns to the
+application with `invalid_target`.
 
 ```json
 {
@@ -577,6 +582,7 @@ for this transaction, user, session and OAuth2 client. Each `consent` step has a
   "scopes": ["email", "openid"],
   "pii_scopes": ["email", "email_verified"],
   "email": "alice@example.com",
+  "resource": null,
   "consent_token": "..."
 }
 ```
@@ -959,6 +965,7 @@ A date with a time zone other than UTC is now stored in UTC, as dates from other
 | `PUT /scim/v1/Entry`                                                | Change the details and settings                  |     |
 | `DELETE /scim/v1/Entry/{id}`                                        | Move a client to the recycle bin                 |     |
 | `POST`, `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_origin`             | Add or remove redirect addresses                 |     |
+| `POST`, `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_resource_indicators` | Add or remove resources (RFC 8707)              |     |
 | `GET /v1/oauth2/{id}/_basic_secret`                                 | Show the client secret                           |     |
 | `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_basic_secret`               | Replace the client secret                        |     |
 | `GET`, `POST`, `DELETE /v1/oauth2/{id}/_image`                      | Show, set or remove the image                    |     |
@@ -1003,6 +1010,11 @@ A date with a time zone other than UTC is now stored in UTC, as dates from other
   server now refuses. It does not add addresses with a fragment either, because the server ignores that part. The home
   page can have either, because people also open it from their applications page. The list shows addresses without their
   fragment.
+- The resources that an application can ask for are under **Advanced**, because most applications don't use them. The
+  server compares them character by character, so the client doesn't treat two addresses as equal, and shows them as
+  they are. It does not add `mail.example.com:993`, which the server accepts, but takes the host for a scheme. The command
+  line tool can add such an address. A server below domain level 1.14 has no such setting. That looks the same as not
+  having permission to see it, so the page leaves the card out in both cases.
 - A user can open the page of a client that they can sign in to. It says which parts they don't have permission to see.
 - A user who can't see groups can still give access to one by its exact name. The server names the groups that a client
   already has.
@@ -1048,6 +1060,10 @@ filters by one person or registration. Counts reflect the whole filtered result 
 between pages, the browser asks to load the list again. Each app has a page at
 `/ui/oauth2-clients/{id}/apps/{registration}` with everybody who approved it, as far as the caller can see them. The
 replica that answered is under **Technical details**.
+
+An approval can be for one resource, which the page of the app shows. If the approval is blocked and the client no
+longer lists the resource, the page says so, and where to add it again. It only does so if the caller can see the
+resources of the client. Other things can block an approval too, and the server does not say which one did.
 
 `can_revoke` reflects the current write scope and complete authority over the registration's open grants, regardless of
 paging and person or state filters. A missing `can_revoke` is false. Authority is checked again in the write transaction.

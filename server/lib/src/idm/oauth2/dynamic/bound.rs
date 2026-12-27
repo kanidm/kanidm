@@ -185,11 +185,6 @@ impl IdmServerProxyWriteTransaction<'_> {
                 .check_oauth2_token_exchange(auth, request, ct)
                 .map_err(Into::into);
         }
-        // Preserve the existing endpoint's explicit-target rejection before
-        // client resolution. Parsing a target never authorises that audience.
-        if !request.grant_type.resource_indicators().is_empty() {
-            return Err(Oauth2Error::InvalidTarget.into());
-        }
         let (client, server) = Client::for_token(
             &mut self.qs_write,
             &self.oauth2rs.inner,
@@ -318,6 +313,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                         auth_time: token.auth_time,
                         nonce: token.nonce,
                         account_uuid: token.uuid,
+                        resource: token.resource,
                         dynamic: Some(DynamicContext {
                             client_id: client.id,
                             grant: live.grant,

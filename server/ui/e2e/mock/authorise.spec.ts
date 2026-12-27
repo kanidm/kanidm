@@ -229,6 +229,25 @@ test("interactive dynamic consent describes access without background permission
   expect(visits).toEqual([`${APP}?error=access_denied`]);
 });
 
+for (const name of ["consent", "dynamicConsent"] as const) {
+  test(`the resource that the access is for: ${name}`, async ({ page, api }) => {
+    const resource = `https://api.example.test/teams/${"engineering".repeat(12)}?version=1`;
+    api.authorise.next = api.authorise[name]({ resource });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(PAGE);
+    const main = page.getByRole("main");
+    await expect(main).toContainText(`It will use this access at: ${resource}`);
+    await expect(heading(page)).not.toContainText(resource);
+    await expect(main.getByRole("link", { name: resource })).toHaveCount(0);
+    await checkAccessibility(page);
+
+    api.authorise.next = api.authorise[name]();
+    await page.reload();
+    await expect(heading(page)).toBeVisible();
+    await expect(main).not.toContainText(/will use this access/);
+  });
+}
+
 test("cancel", async ({ page, api, visits }) => {
   await page.goto(PAGE);
   await button(page, "Cancel").click();

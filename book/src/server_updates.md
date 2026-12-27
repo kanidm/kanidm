@@ -31,6 +31,32 @@ If _any_ task yields a `FAIL` then a future upgrade will also fail. A `FAIL` sta
 and affected entries that must be resolved before the next upgrade can complete successfully. If all tasks yield a
 `PASS` status then you can begin the upgrade process.
 
+## 1.14 Pilot Patch Level 4
+
+Patch level 4 adds OAuth2 resource indicators at domain level 1.14 (18). Earlier builds ignored `resource` from manually
+configured OAuth2 clients. The pilot build checks it against the client's allowlist and issues an access token for that
+audience. Grants without an explicit resource keep the default audience.
+
+1. Identify the target build by source commit or image digest. The functional review build reports `1.13.0-dev` and
+   targets domain level 18. A pilot RC build can have the same package version as an earlier RC with a different schema.
+2. Before upgrading, run the upgrade check and inventory the `resource` values your manually configured clients send.
+   Pause client traffic and replication, then [back up each replica](backup_and_restore.md) and keep the original builds
+   for rollback. Keep every old peer isolated, including peers that already report domain level 18. Avoid a full
+   replication refresh between builds.
+3. Start every replica on the target build with traffic and replication still paused. Startup migrates each local
+   database. Check `kanidmd domain show` for domain level 18 and look for `Domain patch level has been raised to 4` in
+   the startup logs on replicas that needed the patch migration. Resume replication once all peers have upgraded.
+4. Before reopening client traffic, [allowlist each exact resource URI](integrations/oauth2.md#resource-indicators) the
+   client intends to use, or remove the parameter from the client to keep the default audience. For clients using the
+   authorization-code flow, obtain a fresh grant with `resource` in the authorization request. Confirm the allowlist has
+   replicated and check the expected token audience against each issuer that will serve the client.
+
+To roll back, [restore each pre-upgrade backup](backup_and_restore.md) with the build that created it.
+Logical backups are checked against the
+package's major and minor version (`1.13` for `1.13.0-dev`, `1.14` for `1.14.0-rc.1`). Builds with matching package
+versions can have different schemas. On replicas that served dynamic registration, complete
+[DCR recovery](backup_and_restore.md#dcr-recovery-after-restore-or-a-physical-copy) before reopening DCR traffic.
+
 ## Docker Update Procedure
 
 Docker doesn't follow a "traditional" method of updates. Rather you remove the old version of the container and recreate

@@ -174,12 +174,14 @@ function Access({
   seen,
   email = null,
   other,
+  resource,
   later,
 }: {
   title: string;
   seen: SeenItem[];
   email?: string | null;
   other: string[];
+  resource: string | null;
   later: string;
 }) {
   const { t } = useTranslation();
@@ -203,6 +205,14 @@ function Access({
       {other.length > 0 && (
         <p>
           {t("consent.other")} <span className="font-mono text-sm">{other.join(", ")}</span>
+        </p>
+      )}
+      {resource && (
+        <p>
+          {t("consent.resource")}{" "}
+          <bdi dir="ltr" className="font-mono text-sm">
+            {resource}
+          </bdi>
         </p>
       )}
       <p className="text-muted-foreground">{later}</p>
@@ -275,6 +285,7 @@ function Consent({ flow, state, step }: StepProps<"consent" | "dynamic_consent">
             title={t("dynamicConsent.seen")}
             seen={step.seen}
             other={step.other}
+            resource={step.resource}
             later={
               step.backgroundAccess
                 ? t("dynamicConsent.background")
@@ -288,6 +299,7 @@ function Consent({ flow, state, step }: StepProps<"consent" | "dynamic_consent">
           seen={step.seen}
           email={step.email}
           other={step.other}
+          resource={step.resource}
           later={t("consent.later")}
         />
       )}

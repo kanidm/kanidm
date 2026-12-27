@@ -379,6 +379,84 @@ Supplemental URLs are shown in the OAuth2 client configuration in the `oauth2_rs
 >
 > Multiple origins are **ONLY** to allow supplemental redirects within the _same_ client application.
 
+## Resource indicators
+
+On domain level 1.14, an OAuth2 administrator can allow a service to request an access token for a
+specific resource using [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html). Configure each
+resource identifier the clients of this service will request. For example, for a service named
+`mail` that provides both JMAP and IMAP, run the commands for the endpoints it serves.
+
+```shell
+kanidm system oauth2 add-resource mail https://mail.example.com/jmap
+kanidm system oauth2 add-resource mail imaps://mail.example.com:993
+kanidm system oauth2 get mail
+```
+
+In the web interface, these are under **Advanced** on the page of the OAuth2 client.
+
+Each requested `resource` must match one configured absolute URI character for character, including
+its path, port, case, and any trailing slash. For a network endpoint, include the scheme and
+double slash. For example, use `imaps://mail.example.com:993`. The string `mail.example.com:993`
+is a different, opaque URI whose scheme is `mail.example.com`. It has no host and will never
+match the IMAPS endpoint. Use fragment-free URIs without user information. A
+query is permitted when part of the resource identifier. Configure each additional endpoint
+identifier explicitly, including separate submission or other mail services when the client requests
+them. The setting is independent of redirect URLs and scope mappings.
+
+An explicit resource indicator that a manually configured client previously sent without effect now requires an
+allowlist entry. Follow the [1.14 pilot upgrade steps](../server_updates.md#114-pilot-patch-level-4) before reopening
+client traffic.
+
+For the authorization-code flow, send one resource indicator in the authorization request. The
+code and refresh token retain the selected resource. Token requests can repeat that same value.
+Switching an older grant from its default audience to a specific resource requires fresh
+authorization. Kanidm does not remember consent for explicit resources across authorizations.
+When the service requires consent, `prompt=none` returns `interaction_required`.
+
+For client credentials, an authenticated client can send one configured resource indicator in the
+token request. The existing service-account token exchange continues to use its legacy audience
+rules.
+
+Access tokens issued for an explicit resource report it as their audience during introspection and
+in JWT access tokens. Configure each receiving service to verify its intended audience. A grant
+without a resource indicator keeps its default audience.
+OpenID Connect UserInfo rejects access tokens with an explicit audience for a different service.
+
+Authorization server and OpenID Connect discovery advertise configured HTTPS resource identifiers in
+`protected_resources`. These metadata documents are public. Absolute URIs for other schemes can be
+configured for clients that already know the URI. Bare hostnames from the
+[draft OAuth profile for mail](https://datatracker.ietf.org/doc/html/draft-ietf-mailmaint-oauth-public-08#section-3.3.1)
+are outside the RFC 8707 URI format accepted by Kanidm. See
+[RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html#section-4) for the discovery field.
+
+Remove a resource using its configured spelling.
+
+```shell
+kanidm system oauth2 remove-resource mail imaps://mail.example.com:993
+```
+
+After the change reaches an issuing replica, that replica rejects code redemption and refresh for the removed resource
+and reports its issued access tokens as inactive on introspection. A resource server that validates a JWT access token
+offline can still accept it until expiry. Re-adding the same URI can make unexpired grants usable again.
+
+To revoke a manually configured client's OAuth2 session, send an unexpired access or refresh token from that session as
+a form field named `token` in a `POST` to the discovery document's `revocation_endpoint` (`/oauth2/token/revoke`).
+Send the request to a replica known to hold that session. Repeat for each affected session. With permission to
+read the person's OAuth2 sessions, use `GET /v1/person/{id}/_oauth2_sessions?include_inactive=true`
+and check the matching session's `revoked` timestamp. Let the change replicate before re-adding the URI.
+Manual sessions do not list the resource URI, so use the session ID to identify the record. Neither a successful
+HTTP response nor inactive introspection while the URI is absent proves that the revocation was recorded.
+
+If you cannot verify revocation, keep the URI removed until all affected tokens expire, including refresh tokens
+with client-specific lifetimes. Start the wait once all issuing replicas have applied the removal. Also let any
+pending consent requests and authorization codes for that resource expire before re-adding the URI.
+
+The equivalent administrative API appends or removes a JSON array of URI strings using
+`POST` or `DELETE` on `/v1/oauth2/{name}/_attr/oauth2_rs_resource_indicators`.
+
+An explicit remigration that reapplies the built-in OAuth2 administration profiles restores their
+resource indicator permissions.
+
 ## Short names
 
 By default Kanidm will use SPN as a display username for users. In some cases you may want to use the user's `name`

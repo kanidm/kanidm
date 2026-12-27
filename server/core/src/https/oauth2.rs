@@ -29,7 +29,7 @@ use kanidm_proto::{
 use kanidmd_lib::{
     idm::oauth2::{
         dynamic::{admin::Introspection, is_dynamic, TokenEndpointError},
-        AccessTokenIntrospectRequest, AccessTokenRequest, AuthorisationRequest,
+        name_with_resource, AccessTokenIntrospectRequest, AccessTokenRequest, AuthorisationRequest,
         AuthorisationRequestContext, AuthoriseResponse, ErrorResponse, Oauth2Error,
         TokenRevokeRequest,
     },
@@ -77,18 +77,36 @@ impl JktCapture {
     }
 }
 
-pub(crate) fn authorisation_query_capture(raw: Option<&str>) -> DpopJktCapture {
+pub(crate) fn capture_authorisation_query(
+    mut request: AuthorisationRequest,
+    raw: Option<&str>,
+) -> (AuthorisationRequest, DpopJktCapture) {
+    let (resources, capture) = authorisation_query_fields(raw);
+    if resources.is_empty() {
+        request.unknown_keys.remove("resource");
+    } else {
+        request
+            .unknown_keys
+            .insert("resource".into(), serde_json::Value::Array(resources));
+    }
+    (request, capture)
+}
+
+fn authorisation_query_fields(raw: Option<&str>) -> (Vec<serde_json::Value>, DpopJktCapture) {
     let pairs = match serde_urlencoded::from_str::<Vec<(String, String)>>(raw.unwrap_or_default()) {
         Ok(pairs) => pairs,
-        Err(_) => return DpopJktCapture::Invalid,
+        Err(_) => return (Vec::new(), DpopJktCapture::Invalid),
     };
     let mut capture = JktCapture::default();
+    let mut resources = Vec::new();
     for (key, value) in pairs {
-        if key == "dpop_jkt" {
-            capture.member(Some(&value));
+        match key.as_str() {
+            "dpop_jkt" => capture.member(Some(&value)),
+            "resource" if !value.is_empty() => resources.push(serde_json::Value::String(value)),
+            _ => {}
         }
     }
-    capture.finish()
+    (resources, capture.finish())
 }
 
 /// A JSON sidecar, leaving the ordinary request deserializer in control of all
@@ -113,13 +131,21 @@ impl<'de> Deserialize<'de> for CapturedAuthorisationRequest {
                 map: A,
             ) -> Result<Self::Value, A::Error> {
                 let mut capture = JktCapture::default();
-                let request = AuthorisationRequest::deserialize(
+                let mut resource_count = 0;
+                let mut request = AuthorisationRequest::deserialize(
                     serde::de::value::MapAccessDeserializer::new(CaptureMap {
                         map,
                         capture: &mut capture,
                         is_jkt: false,
+                        resource_count: &mut resource_count,
                     }),
                 )?;
+                if resource_count > 1 {
+                    // Keep duplicate selectors invalid even if a map retains only the last value.
+                    request
+                        .unknown_keys
+                        .insert("resource".into(), serde_json::Value::Null);
+                }
                 Ok(CapturedAuthorisationRequest {
                     request,
                     capture: capture.finish(),
@@ -134,6 +160,7 @@ struct CaptureMap<'a, A> {
     map: A,
     capture: &'a mut JktCapture,
     is_jkt: bool,
+    resource_count: &'a mut usize,
 }
 
 impl<'de, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de> for CaptureMap<'_, A> {
@@ -147,6 +174,9 @@ impl<'de, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de> for CaptureMap
             return Ok(None);
         };
         self.is_jkt = key == "dpop_jkt";
+        if key == "resource" {
+            *self.resource_count += 1;
+        }
         seed.deserialize(serde::de::value::StringDeserializer::<A::Error>::new(key))
             .map(Some)
     }
@@ -307,7 +337,7 @@ pub async fn oauth2_authorise_get(
     RawQuery(raw): RawQuery,
 ) -> impl IntoResponse {
     // Start the oauth2 authorisation flow to present to the user.
-    let capture = authorisation_query_capture(raw.as_deref());
+    let (auth_req, capture) = capture_authorisation_query(auth_req, raw.as_deref());
     oauth2_authorise(state, auth_req, capture, kopid, client_auth_info).await
 }
 
@@ -346,9 +376,10 @@ async fn oauth2_authorise(
             scopes,
             pii_scopes,
             background_access,
+            resource,
             consent_token,
         }) => Json(AuthorisationResponse::DynamicConsentRequested {
-            service_name,
+            service_name: name_with_resource(service_name, resource.as_deref()),
             unverified_label,
             registration,
             account,
@@ -362,6 +393,7 @@ async fn oauth2_authorise(
             client_name,
             scopes,
             pii_scopes,
+            resource,
             consent_token,
         }) => {
             // Render a redirect to the consent page for the user to interact with
@@ -369,7 +401,7 @@ async fn oauth2_authorise(
             // This is json so later we can expand it with better detail.
             #[allow(clippy::unwrap_used)]
             let body = serde_json::to_string(&AuthorisationResponse::ConsentRequested {
-                client_name,
+                client_name: name_with_resource(client_name, resource.as_deref()),
                 scopes,
                 pii_scopes,
                 consent_token,
@@ -677,13 +709,22 @@ fn parse_access_token_request(
     mut form: Vec<(String, String)>,
 ) -> Result<AccessTokenRequest, Oauth2Error> {
     let collect_resources = form.iter().any(|(key, value)| {
-        key == "grant_type" && matches!(value.as_str(), "authorization_code" | "refresh_token")
+        key == "grant_type"
+            && matches!(
+                value.as_str(),
+                "authorization_code"
+                    | "refresh_token"
+                    | "client_credentials"
+                    | "urn:ietf:params:oauth:grant-type:device_code"
+            )
     });
     let mut resources = Vec::new();
     if collect_resources {
         form.retain(|(key, value)| {
             if key == "resource" {
-                resources.push(value.clone());
+                if !value.is_empty() {
+                    resources.push(value.clone());
+                }
                 false
             } else {
                 true
@@ -695,9 +736,9 @@ fn parse_access_token_request(
         serde_urlencoded::from_str(&encoded).map_err(|_| Oauth2Error::InvalidRequest)?;
     match &mut request.grant_type {
         kanidm_proto::oauth2::GrantTypeReq::AuthorizationCode { resource, .. }
-        | kanidm_proto::oauth2::GrantTypeReq::RefreshToken { resource, .. } => {
-            *resource = resources
-        }
+        | kanidm_proto::oauth2::GrantTypeReq::RefreshToken { resource, .. }
+        | kanidm_proto::oauth2::GrantTypeReq::ClientCredentials { resource, .. }
+        | kanidm_proto::oauth2::GrantTypeReq::DeviceCode { resource, .. } => *resource = resources,
         _ => {}
     }
     Ok(request)
@@ -1374,10 +1415,10 @@ mod tests {
             ("dpop_jkt=x&dpop_jkt=x", Duplicate),
             ("dpop_jkt=x&dpop_jkt=y", Duplicate),
         ] {
-            assert_eq!(authorisation_query_capture(Some(query)), expected);
+            assert_eq!(authorisation_query_fields(Some(query)).1, expected);
         }
         assert_eq!(
-            authorisation_query_capture(Some(&format!("dpop_jkt={}", "x".repeat(4096)))),
+            authorisation_query_fields(Some(&format!("dpop_jkt={}", "x".repeat(4096)))).1,
             Invalid
         );
 
@@ -1582,7 +1623,7 @@ mod tests {
     }
 
     #[test]
-    fn token_form_preserves_repeated_and_malformed_resources() {
+    fn token_form_ignores_empty_resources_and_preserves_other_values() {
         for grant in [
             "grant_type=authorization_code&code=code&redirect_uri=com.example.mail%3A%2Fcallback",
             "grant_type=refresh_token&refresh_token=refresh",
@@ -1595,12 +1636,12 @@ mod tests {
                 [
                     "imaps://mail.example.com",
                     "https://mail.example.com/jmap/",
-                    "",
                     "relative#fragment",
                     "not a URI"
                 ]
             );
-            let form: Vec<(String, String)> = serde_urlencoded::from_str(grant).unwrap();
+            let valueless = format!("{grant}&resource=&resource");
+            let form: Vec<(String, String)> = serde_urlencoded::from_str(&valueless).unwrap();
             let request = parse_access_token_request(form).unwrap();
             assert!(request.grant_type.resource_indicators().is_empty());
         }

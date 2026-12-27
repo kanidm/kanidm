@@ -164,15 +164,8 @@ pub(crate) async fn authorise_begin_get(
 
     let result = match auth_req {
         Ok(Query(auth_req)) => {
-            begin(
-                &state,
-                jar,
-                client_auth_info,
-                auth_req,
-                oauth2::authorisation_query_capture(raw.as_deref()),
-                eventid,
-            )
-            .await
+            let (auth_req, capture) = oauth2::capture_authorisation_query(auth_req, raw.as_deref());
+            begin(&state, jar, client_auth_info, auth_req, capture, eventid).await
         }
         Err(_) => {
             // The reason can contain the values of the parameters.

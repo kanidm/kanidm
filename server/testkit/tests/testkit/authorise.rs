@@ -472,6 +472,7 @@ async fn test_authorise_permit(rsclient: &KanidmClient) {
             "scopes": ["openid"],
             "pii_scopes": [],
             "email": null,
+            "resource": null,
             "consent_token": consent_token,
         })
     );

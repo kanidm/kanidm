@@ -14,6 +14,7 @@ export const CLIENT_ATTRIBUTES = [
   "oauth2_rs_claim_map",
   "oauth2_rs_origin",
   "oauth2_rs_origin_landing",
+  "oauth2_rs_resource_indicators",
   "oauth2_rs_scope_map",
   "oauth2_rs_sup_scope_map",
 ];
@@ -124,6 +125,17 @@ function changeAttribute(
         keys.map((key) => (key.keyId === value ? { ...key, status: "revoked" } : key)),
       );
       return;
+    case "oauth2_rs_resource_indicators": {
+      const old = v.parse(v.optional(v.union([v.string(), TEXTS]), []), entry[name]);
+      const others = [old].flat().filter((other) => other !== value);
+      set(name, isRemoving ? others : [...others, value]);
+      const [only, ...more] = others.concat(isRemoving ? [] : value);
+      // In SCIM, one value of this kind is not in a list.
+      if (only !== undefined && more.length === 0) {
+        entry[name] = only;
+      }
+      return;
+    }
     default: {
       const others = v.parse(v.optional(TEXTS, []), entry[name]).filter((old) => old !== value);
       set(name, isRemoving ? others : [...others, value]);

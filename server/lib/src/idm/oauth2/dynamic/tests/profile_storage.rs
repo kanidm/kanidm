@@ -12,6 +12,7 @@ fn session(
         issued_at: OffsetDateTime::UNIX_EPOCH + HOUR,
         rs_uuid: SERVICE,
         dynamic: Some(Box::new(OAuth2DynamicGrant {
+            resource: None,
             profile: profile.map(|profile| OAuth2DynamicProfile {
                 registration_format: 2,
                 profile,
@@ -105,6 +106,21 @@ fn new_profile_storage_requires_provenance_and_preserves_historical_format() {
             .unwrap()
             .get(&SAM),
         Some(&old)
+    );
+}
+
+#[test]
+fn resource_grant_round_trips_through_database_format() {
+    let mut original = session(Some(DynamicProfile::Interactive), None, false);
+    let resource = "https://mail.example.com/tenant-a?name=Example%2fTest";
+    original.dynamic.as_mut().unwrap().resource = Some(resource.to_string());
+    let json = serde_json::to_value(encoded(original.clone())).unwrap();
+    assert_eq!(json["V5"]["d"]["t"], resource);
+    let stored = serde_json::from_value(json).unwrap();
+    let restored = ValueSetOauth2Session::from_dbvs2(vec![stored]).unwrap();
+    assert_eq!(
+        restored.as_oauth2session_map().unwrap().get(&SAM),
+        Some(&original)
     );
 }
 

@@ -6,6 +6,7 @@ import {
   isScope,
   isWebAddress,
   listOf,
+  resourceProblem,
   valuesIn,
 } from "./values";
 
@@ -84,5 +85,46 @@ describe("addresses", () => {
   it("must be on the web for a home page", () => {
     expect(["https://a.example", "http://a.example/x"].every(isWebAddress)).toBe(true);
     expect(["a.example", "com.example:/a", "https://"].some(isWebAddress)).toBe(false);
+  });
+});
+
+describe("resourceProblem", () => {
+  const existing = ["https://api.example.com/v1"];
+
+  it.each([
+    "https://api.example.com",
+    "https://api.example.com/v1/",
+    "https://API.example.com/v1",
+    "https://api.example.com/teams/Engineering%2FRead?version=1&all=*",
+    "https://[::1]:8443/",
+    "imaps://mail.example.com:993",
+    "urn:example:mail",
+  ])("accepts %s", (text) => {
+    expect(resourceProblem(text, existing)).toBeNull();
+  });
+
+  it.each([
+    "",
+    "api",
+    "api.example.com/v1",
+    "mail.example.com:993",
+    "https:",
+    "https://",
+    "https:api.example.com",
+    "imaps:///inbox",
+    "file://localhost/srv/mail",
+    "https://user@api.example.com",
+    "https://*.example.com",
+    "https://api.example.com/a b",
+    "https://api.example.com/é",
+    "https://api.example.com/%2",
+    "https://api.example.com/[1]",
+  ])("refuses %s", (text) => {
+    expect(resourceProblem(text, existing)).toBe("invalid");
+  });
+
+  it("explains a fragment and an address that is there already", () => {
+    expect(resourceProblem("https://api.example.com/#a", existing)).toBe("fragment");
+    expect(resourceProblem("https://api.example.com/v1", existing)).toBe("exists");
   });
 });
