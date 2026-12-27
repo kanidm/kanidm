@@ -104,7 +104,9 @@ export function PatternField({
   hint,
   error,
   name,
+  describedBy,
   isUsername = false,
+  hasUuid = false,
   isPending,
   value,
   onChange,
@@ -113,8 +115,12 @@ export function PatternField({
   hint: string;
   error: string | null | undefined;
   name: string;
+  /** What else is about it on the page. */
+  describedBy?: string;
   /** Display names aren't unique, so a username can't have one. */
   isUsername?: boolean;
+  /** Only an extra address can have the person's UUID. */
+  hasUuid?: boolean;
   isPending: boolean;
   value: string;
   onChange: (value: string) => void;
@@ -133,6 +139,7 @@ export function PatternField({
         hint={hint}
         error={error}
         name={name}
+        aria-describedby={describedBy}
         className="font-mono text-sm"
         autoComplete="off"
         autoCapitalize="none"
@@ -143,6 +150,7 @@ export function PatternField({
       />
       <InsertMenu
         isUsername={isUsername}
+        hasUuid={hasUuid}
         disabled={isPending}
         finalFocus={input}
         onInsert={insert}
@@ -154,11 +162,13 @@ export function PatternField({
 /** The values of a person that a pattern can have. */
 function InsertMenu({
   isUsername,
+  hasUuid,
   disabled,
   finalFocus,
   onInsert,
 }: {
   isUsername: boolean;
+  hasUuid: boolean;
   disabled: boolean;
   finalFocus: RefObject<HTMLInputElement | null>;
   onInsert: (text: string) => void;
@@ -168,6 +178,7 @@ function InsertMenu({
   const values = [
     { name: "name", label: t("profile.username") },
     ...(isUsername ? [] : [{ name: "displayname", label: t("profile.displayName") }]),
+    ...(hasUuid ? [{ name: "uuid", label: t("entries.uuid") }] : []),
     ...[...labels]
       .map(([name, label]) => ({ name, label: label ?? name }))
       .toSorted((a, b) => a.label.localeCompare(b.label)),

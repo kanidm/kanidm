@@ -15,6 +15,7 @@ use kanidm_proto::scim_outbound::{
     Command, Designation, EffectiveAccess, Explanation, Loss, Mutation, Proposal, Query, Reply,
     Review, Status,
 };
+use mapping::MappingKind;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -96,12 +97,12 @@ impl DestinationAccess {
 
     // A search grant for an extension on this destination allows its use
     // here only. It grants neither person visibility nor routing/display.
-    fn allows_extensions(&self, value: &Mapping) -> bool {
-        mapping::extensions_permitted(value, |attr| permits(&self.0.search, attr))
+    fn allows_extensions(&self, value: &Mapping, kind: MappingKind) -> bool {
+        mapping::extensions_permitted(value, kind, |attr| permits(&self.0.search, attr))
     }
 
     fn allows_rule(&self, config: &RuleConfig) -> bool {
-        mapping::mappings(config).all(|value| self.allows_extensions(value))
+        mapping::mappings(config).all(|(value, kind)| self.allows_extensions(value, kind))
     }
 }
 

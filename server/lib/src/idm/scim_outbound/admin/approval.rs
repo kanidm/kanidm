@@ -156,10 +156,10 @@ impl<'a> Revalidation<'a> {
             self.actor(tx, actor).is_some_and(|(ident, target)| {
                 target.can(RULES)
                     && target.can(ROUTING)
-                    && target.allows_extensions(&alias.value)
+                    && target.allows_extensions(&alias.value, MappingKind::Alias)
                     && effective(tx, ident, person).is_ok_and(|access| {
                         review::scope_visible(&access.search)
-                            && review::readable(&access.search, &alias.value)
+                            && review::readable(&access.search, &alias.value, MappingKind::Alias)
                     })
                     && (alias.sources.is_none()
                         || selected.into_iter().any(|source| {
@@ -173,19 +173,21 @@ impl<'a> Revalidation<'a> {
                         }))
             })
         });
-        let mut mapping = |actor, right, value: Option<&Mapping>| {
+        let mut mapping = |actor, right, value: Option<&Mapping>, kind| {
             self.actor(tx, actor).is_some_and(|(ident, target)| {
                 target.can(RULES)
                     && target.can(right)
                     && value.is_none_or(|value| {
-                        target.allows_extensions(value)
-                            && mapping::extensions_permitted(value, |attr| published.contains(attr))
+                        target.allows_extensions(value, kind)
+                            && mapping::extensions_permitted(value, kind, |attr| {
+                                published.contains(attr)
+                            })
                     })
                     && effective(tx, ident, person).is_ok_and(|access| {
                         review::scope_visible(&access.search)
                             && value.map_or_else(
                                 || permits(&access.search, &Attribute::DisplayName),
-                                |value| review::readable(&access.search, value),
+                                |value| review::readable(&access.search, value, kind),
                             )
                     })
             })
@@ -197,11 +199,13 @@ impl<'a> Revalidation<'a> {
                 approval.and_then(|a| a.primary),
                 ROUTING,
                 Some(&config.primary),
+                MappingKind::Primary,
             ),
             display: mapping(
                 approval.and_then(|a| a.display),
                 DISPLAY,
                 config.display_mapping.as_ref(),
+                MappingKind::Display,
             ),
         }
     }

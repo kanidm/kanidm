@@ -16,8 +16,19 @@ pub(super) fn published<'a>(tx: &mut impl QueryServerTransaction<'a>) -> Publish
         .unwrap_or_default()
 }
 
-pub(super) fn extensions_permitted(mapping: &Mapping, allows: impl Fn(&Attribute) -> bool) -> bool {
-    render(mapping.into(), |attr| {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MappingKind {
+    Primary,
+    Display,
+    Alias,
+}
+
+pub(super) fn extensions_permitted(
+    mapping: &Mapping,
+    kind: MappingKind,
+    allows: impl Fn(&Attribute) -> bool,
+) -> bool {
+    render(mapping.into(), kind, |attr| {
         if !DomainSchemaManifest::is_extension(&attr) || allows(&attr) {
             Ok("sample")
         } else {
@@ -27,17 +38,29 @@ pub(super) fn extensions_permitted(mapping: &Mapping, allows: impl Fn(&Attribute
     .is_ok()
 }
 
-pub(super) fn mappings(config: &RuleConfig) -> impl Iterator<Item = &Mapping> {
-    std::iter::once(&config.primary)
-        .chain(config.display_mapping.iter())
-        .chain(config.aliases.values().map(|a| &a.value))
+pub(super) fn mappings(config: &RuleConfig) -> impl Iterator<Item = (&Mapping, MappingKind)> {
+    std::iter::once((&config.primary, MappingKind::Primary))
+        .chain(
+            config
+                .display_mapping
+                .iter()
+                .map(|value| (value, MappingKind::Display)),
+        )
+        .chain(
+            config
+                .aliases
+                .values()
+                .map(|alias| (&alias.value, MappingKind::Alias)),
+        )
 }
 
 pub(super) fn check_published(
     config: &RuleConfig,
     fields: &Published,
 ) -> Result<(), OperationError> {
-    if mappings(config).all(|value| extensions_permitted(value, |attr| fields.contains(attr))) {
+    if mappings(config)
+        .all(|(value, kind)| extensions_permitted(value, kind, |attr| fields.contains(attr)))
+    {
         Ok(())
     } else {
         Err(OperationError::InvalidValueState)
@@ -60,7 +83,9 @@ impl AliasRestrictions {
 
     pub(super) fn permits(&self, mapping: &Mapping) -> bool {
         !self.denied
-            && render(mapping.into(), |attr| match attr {
+            && render(mapping.into(), MappingKind::Alias, |attr| match attr {
+                // The committed UUID cannot be edited, even with an ACP grant.
+                Attribute::Uuid => Ok("sample"),
                 Attribute::Name if !self.name => Ok("sample"),
                 Attribute::DisplayName if !self.display_name => Ok("sample"),
                 _ if self.routable(&attr) => Ok("sample"),
@@ -82,6 +107,7 @@ impl<'a> From<&'a Mapping> for Primary<'a> {
 
 pub(super) fn render<'a>(
     mapping: Primary,
+    kind: MappingKind,
     mut read: impl FnMut(Attribute) -> Result<&'a str, Issue>,
 ) -> Result<String, Issue> {
     let mut template = match mapping {
@@ -102,6 +128,9 @@ pub(super) fn render<'a>(
         let mut value = match parts.next() {
             Some("name") => read(Attribute::Name)?,
             Some("displayname") => read(Attribute::DisplayName)?,
+            Some("uuid") if kind == MappingKind::Alias && parts.clone().next().is_none() => {
+                read(Attribute::Uuid)?
+            }
             Some(name) if DomainSchemaManifest::valid_name(name) => read(Attribute::from(name))?,
             _ => return Err(Issue::InvalidMapping),
         }
@@ -157,7 +186,7 @@ impl AliasRestrictions {
 }
 
 pub(super) fn validate(config: &RuleConfig, policy: &AddressPolicy) -> Result<(), Issue> {
-    let sample = render((&config.primary).into(), |attr| {
+    let sample = render((&config.primary).into(), MappingKind::Primary, |attr| {
         if attr == Attribute::Name || DomainSchemaManifest::is_extension(&attr) {
             Ok("sample")
         } else {
@@ -169,7 +198,7 @@ pub(super) fn validate(config: &RuleConfig, policy: &AddressPolicy) -> Result<()
         return Err(Issue::UnapprovedDisplayName);
     }
     if let Some(display) = &config.display_mapping {
-        let sample = render(display.into(), |_| Ok("sample"))?;
+        let sample = render(display.into(), MappingKind::Display, |_| Ok("sample"))?;
         if sample.trim().is_empty() || sample.chars().any(char::is_control) {
             return Err(Issue::InvalidMapping);
         }
@@ -178,7 +207,12 @@ pub(super) fn validate(config: &RuleConfig, policy: &AddressPolicy) -> Result<()
         if id.is_nil() {
             return Err(Issue::InvalidAlias);
         }
-        let sample = render((&alias.value).into(), |_| Ok("sample"))?;
+        let sample = render((&alias.value).into(), MappingKind::Alias, |attr| {
+            Ok(match attr {
+                Attribute::Uuid => "00000000-0000-0000-0000-000000000000",
+                _ => "sample",
+            })
+        })?;
         policy::validate_alias(policy, &sample)?;
     }
     Ok(())

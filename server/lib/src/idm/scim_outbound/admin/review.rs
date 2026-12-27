@@ -383,9 +383,11 @@ impl Target {
                     if after {
                         require(mapping_visible(&access, next))?;
                         let restricted = alias_restrictions(tx, &person, &published);
-                        require(mapping::extensions_permitted(&next.primary, |attr| {
-                            restricted.routable(attr)
-                        }))?;
+                        require(mapping::extensions_permitted(
+                            &next.primary,
+                            MappingKind::Primary,
+                            |attr| restricted.routable(attr),
+                        ))?;
                         for alias in next.aliases.values() {
                             if alias.sources.as_ref().is_none_or(|sources| {
                                 sources.iter().any(|s| mapping::matches(&person, s))
@@ -433,8 +435,8 @@ pub(super) fn scope_visible(access: &Access) -> bool {
     .all(|attr| permits(access, attr))
 }
 
-pub(super) fn readable(access: &Access, mapping: &Mapping) -> bool {
-    mapping::render(mapping.into(), |attr| {
+pub(super) fn readable(access: &Access, mapping: &Mapping, kind: MappingKind) -> bool {
+    mapping::render(mapping.into(), kind, |attr| {
         permits(access, &attr)
             .then_some("sample")
             .ok_or(super::super::Issue::InvalidMapping)
@@ -443,18 +445,18 @@ pub(super) fn readable(access: &Access, mapping: &Mapping) -> bool {
 }
 
 pub(super) fn routing_visible(access: &Access, rule: &RuleConfig) -> bool {
-    readable(access, &rule.primary)
+    readable(access, &rule.primary, MappingKind::Primary)
         && rule
             .aliases
             .values()
-            .all(|alias| readable(access, &alias.value))
+            .all(|alias| readable(access, &alias.value, MappingKind::Alias))
 }
 
 pub(super) fn display_visible(access: &Access, rule: &RuleConfig) -> bool {
     !rule.display_name
         || rule.display_mapping.as_ref().map_or_else(
             || permits(access, &Attribute::DisplayName),
-            |display| readable(access, display),
+            |display| readable(access, display, MappingKind::Display),
         )
 }
 

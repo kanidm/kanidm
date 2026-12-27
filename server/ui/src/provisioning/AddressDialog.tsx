@@ -1,14 +1,15 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { findEntry } from "@/api/administration";
 import { saveRule, type AddressPolicy, type Alias, type Rule } from "@/api/scimOutbound";
 import { NameField } from "@/administration/NameField";
 import { SelectField } from "@/components/Field";
 import { titleOf as entryTitle } from "@/entry/describe";
+import { InfoNote } from "@/layout/Note";
 import { useSession } from "@/session/SessionGate";
 import { CommandDialog } from "./CommandDialog";
 import { PatternField } from "./UsernameFields";
-import { NameProblem, mappingOf, patternOf } from "./describe";
+import { NameProblem, hasUuid, mappingOf, patternOf, uuidAddressExample } from "./describe";
 import { useEntries } from "./queries";
 import { useMissingTexts, usePatternCheck } from "./texts";
 import { useHasChanged, type DestinationState } from "./useActions";
@@ -45,6 +46,8 @@ export function AddressDialog({
   const [source] = sources ?? [];
   const onlyGroup = sources?.length === 1 && source && "Group" in source ? source.Group : null;
   const [address, setAddress] = useState(before ? patternOf(before.alias.value) : "");
+  const example = uuidAddressExample(address, policy);
+  const aboutId = useId();
   const [who, setWho] = useState<(typeof WHO)[number]>(
     onlyGroup ? "members" : sources ? "kept" : "everybody",
   );
@@ -98,15 +101,34 @@ export function AddressDialog({
     >
       {({ problems, isPending }) => (
         <>
-          <PatternField
-            label={t("provisioning.address")}
-            hint={t("provisioning.patternHintAddress")}
-            error={problems["address"]}
-            name="address"
-            isPending={isPending}
-            value={address}
-            onChange={setAddress}
-          />
+          <div>
+            <PatternField
+              label={t("provisioning.address")}
+              hint={t("provisioning.patternHintAddress")}
+              error={problems["address"]}
+              name="address"
+              describedBy={aboutId}
+              hasUuid
+              isPending={isPending}
+              value={address}
+              onChange={setAddress}
+            />
+            <div id={aboutId}>
+              {example !== null && (
+                <p className="pt-3 text-sm wrap-anywhere text-muted-foreground">
+                  {t("provisioning.patternUuidExample", { address: example })}
+                </p>
+              )}
+              {/* It appears while the user types, or when they insert the value. */}
+              <div aria-live="polite">
+                {hasUuid(address) && (
+                  <div className="pt-3">
+                    <InfoNote>{t("provisioning.patternUuidNote", { app })}</InfoNote>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
           <SelectField
             label={t("provisioning.extraWho")}
             hint={who === "kept" ? whoGot : ""}
