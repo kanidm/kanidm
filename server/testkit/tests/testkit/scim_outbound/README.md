@@ -5,6 +5,8 @@ These tests implement stage 1 of the
 They establish what a writer can know after a failed request, and what it must then do. The contract runner uses an
 independent client. Separate tests exercise the exporter.
 
+Use the [independent-host rehearsal](independent_hosts.md) to collect release evidence for writer handover and restore.
+
 The contract is for any SCIM provider. It uses [RFC 7643](https://www.rfc-editor.org/rfc/rfc7643.html),
 [RFC 7644](https://www.rfc-editor.org/rfc/rfc7644.html) and HTTP. For a destination with a `contacts` email policy,
 verify preservation of existing contact values. The provider can omit `emails` because Kanidm leaves that data
