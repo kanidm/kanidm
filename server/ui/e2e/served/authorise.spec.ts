@@ -119,6 +119,7 @@ async function signInToConsent(page: Page, address: string, { username, password
   const main = page.getByRole("main");
   await expect(main).toContainText(username);
   await expect(main.getByText(LABEL, { exact: true })).toBeVisible();
+  await expect(main).toContainText("The app chose this name itself, and nobody has checked it.");
   await expect(main.getByText(SCOPE, { exact: true })).toBeVisible();
 }
 
@@ -254,6 +255,15 @@ test("the page of an external provider that failed", async ({ page }) => {
   await expect(heading(page)).toHaveText("Signing in didn't finish");
   await page.getByRole("link", { name: "Try again" }).click();
   await expect(olderLogin(page)).toBeVisible();
+});
+
+test("the tab icon", async ({ page }) => {
+  await openClient(page, "/ui/login/external-failed", "/ui/login/external-failed");
+  const icon = (await page.locator('link[rel="icon"]').getAttribute("href")) ?? "none";
+  expect(icon).toMatch(/^\/ui\/assets\//);
+  const response = await page.request.get(icon);
+  expect(response.status()).toBe(200);
+  expect(response.headers()["content-type"]).toBe("image/svg+xml");
 });
 
 test("the files of the older UI don't include this client", async ({ request }) => {

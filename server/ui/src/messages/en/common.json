@@ -653,16 +653,13 @@
   },
   "dynamicConsent": {
     "allow": "Allow access",
-    "background": "The app can keep using this access in the background.",
+    "background": "It can renew this access in the background without asking you.",
     "deny": "Deny access",
-    "label": "App name (unverified)",
-    "noBackground": "This request does not include background access.",
-    "personal": "Personal information shared",
-    "registration": "Registration ID",
-    "resource": "Where it will use this access",
-    "scopes": "Permissions (scopes)",
+    "label": "App name",
+    "noBackground": "It gets access for a short time. Then it has to ask you again.",
+    "seen": "The app will be able to see:",
     "title": "Allow an unverified app to access {{service}}?",
-    "warning": "This app registered itself. Only allow access if you recognise and trust the app you opened."
+    "warning": "No administrator added this app. Only allow access if you opened it yourself and trust it."
   },
   "editing": {
     "locked": "Editing has locked again",
@@ -728,7 +725,7 @@
     "unexpected": "This page stopped working because of an unexpected error."
   },
   "externalFailed": {
-    "description": "Your login provider didn't confirm the sign-in.",
+    "description": "Your login provider didn't confirm the sign-in. If you came from an application, go back to it and sign in again.",
     "title": "Signing in didn't finish"
   },
   "fields": {

@@ -41,8 +41,8 @@ export type Step =
       serviceName: string;
       unverifiedLabel: string | null;
       registration: string;
-      scopes: string[];
-      piiScopes: string[];
+      seen: SeenItem[];
+      other: string[];
       backgroundAccess: boolean;
       resource: string | null;
     }
@@ -299,8 +299,7 @@ export class AuthoriseFlow {
             serviceName: data.service_name,
             unverifiedLabel: data.unverified_label ?? null,
             registration: data.registration,
-            scopes: data.scopes,
-            piiScopes: data.pii_scopes,
+            ...describeScopes(data.scopes),
             backgroundAccess: data.background_access,
             resource: data.resource ?? null,
           },

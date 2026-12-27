@@ -81,15 +81,19 @@ test("separate decisions for two registrations with the same name and a manual c
     let registration = "";
     if (manual) {
       await expect(heading(page)).toHaveText(`Continue to ${service}?`);
-      await expect(page.getByText("Registration ID")).toHaveCount(0);
+      await expect(page.getByText("App ID")).toHaveCount(0);
     } else {
       await expect(heading(page)).toHaveText(`Allow an unverified app to access ${service}?`);
       const main = page.getByRole("main");
       await expect(main).toContainText(person.username);
-      await expect(main).toContainText("App name (unverified)");
+      await expect(main).toContainText(
+        "The app chose this name itself, and nobody has checked it.",
+      );
       await expect(main.getByText(label, { exact: true })).toBeVisible();
       await expect(main.getByText("read", { exact: true })).toBeVisible();
-      await expect(main).toContainText("This request does not include background access.");
+      await expect(main).toContainText(
+        "It gets access for a short time. Then it has to ask you again.",
+      );
       const id = main.getByRole("definition").filter({ hasText: /^[\da-f-]{36}$/ });
       await expect(id).toBeVisible();
       registration = await id.innerText();
@@ -220,7 +224,9 @@ test("background consent follows the registered profile and can be denied by key
   const main = page.getByRole("main");
   await expect(main).toContainText(person.username);
   await expect(main.getByText("read", { exact: true })).toBeVisible();
-  await expect(main).toContainText("The app can keep using this access in the background.");
+  await expect(main).toContainText(
+    "It can renew this access in the background without asking you.",
+  );
   await button(page, "Deny access").press("Enter");
   await expect(heading(page)).toHaveText("Callback");
   const callback = new URL(page.url());

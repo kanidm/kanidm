@@ -439,7 +439,8 @@ same one. The address is therefore chosen when a login begins and kept with it:
 
 Until cutover, a provider that is used with both needs both addresses registered. The
 [pages served before cutover](#pages-served-before-cutover) use the first one, so this applies to every provider that
-people use to sign in to an OAuth2 client with dynamic registration. The second address is removed at cutover.
+people use to sign in to an OAuth2 client with dynamic registration. The operator documentation changes at cutover, when
+the second address is removed.
 
 ### Return destinations
 
@@ -1323,9 +1324,9 @@ are improved with each area, and generation can be reconsidered later.
   `scripts/run_insecure_dev_server.sh` launch check both paths early. With a custom configuration or build
   options, the script leaves the check to the daemon. The tests in `server/testkit` use a small synthetic
   client, so `cargo test` needs no Node.js.
-- With the `WriteReplicaNoUI` role, the client, `/v1/authorise` and `/oauth2/callback` are not served.
-  Until cutover, `/oauth2/authorise` continues to return JSON there. On a read-only replica the client
-  must explain that changes are unavailable.
+- With the `WriteReplicaNoUI` role, the client, `/v1/authorise` and `/oauth2/callback` are not served. Until cutover,
+  `/oauth2/authorise` continues to return JSON there. From cutover, it is not served there either. On a read-only replica
+  the client must explain that changes are unavailable.
 
 ### Quality requirements
 
