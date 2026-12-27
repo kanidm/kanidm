@@ -195,11 +195,15 @@ impl CookieLogin {
                 return Err(OperationError::InvalidState);
             }
             AuthState::Success(token, AuthIssueSession::Cookie) => {
-                jar = cookies::add_bearer(jar, state, token.to_string());
                 jar = cookies::destroy_login(jar, state);
-                // The browser must never be able to read the token, so it is only present in the
-                // cookie.
-                ProtoAuthState::Success(String::new())
+                let response = AuthResponse {
+                    sessionid,
+                    // The browser must never be able to read the token, so it is only present in
+                    // the cookie.
+                    state: ProtoAuthState::Success(String::new()),
+                };
+                let bearer = cookies::add_bearer(jar, state, token.to_string());
+                return Ok((bearer, Json(response)).into_response());
             }
             AuthState::Denied(reason) => {
                 jar = cookies::destroy_login(jar, state);

@@ -255,8 +255,16 @@ pub(crate) fn assert_cookie_issued(cookies: &[String], state: AuthState) -> Stri
 
 /// Check that a login has ended with a session, and return the bearer cookie.
 pub(crate) fn assert_session_issued(cookies: &[String]) -> String {
-    assert_eq!(cookies.len(), 2);
-    let bearer = find_cookie(cookies, "bearer");
+    assert_eq!(cookies.len(), 3);
+    // The domain-wide cookie of earlier versions is removed first, in case a browser doesn't
+    // distinguish the two.
+    let mut bearer = cookies.iter().filter(|c| c.starts_with("bearer="));
+    let domain_wide = bearer.next().expect("Cookie not removed");
+    assert_removed(domain_wide);
+    assert!(has_attribute(domain_wide, "Path=/"));
+    assert!(has_attribute(domain_wide, "Domain=localhost"));
+
+    let bearer = bearer.next().expect("Cookie not set");
     assert!(has_attribute(bearer, "HttpOnly"));
     assert!(has_attribute(bearer, "SameSite=Lax"));
     assert!(has_attribute(bearer, "Path=/"));

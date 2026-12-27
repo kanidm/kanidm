@@ -2,7 +2,7 @@
 
 use crate::testkit::{
     login::{
-        callback, cookie_content, location, navigate, password, query, Login, Provider,
+        callback, cookie_content, location, navigate, password, query, step_path, Login, Provider,
         EXTERNAL_USER,
     },
     session::{
@@ -16,7 +16,7 @@ use kanidm_client::{KanidmClient, StatusCode};
 use kanidm_proto::{
     constants::uri::OAUTH2_AUTHORISE,
     internal::{Filter, Modify, ModifyList, COOKIE_AUTHORISE, COOKIE_BEARER_TOKEN, COOKIE_LOGIN},
-    v1::{AuthCredential, AuthMech},
+    v1::{AuthCredential, AuthIssueSession, AuthMech, AuthStep},
 };
 use kanidmd_core::config::ServerRole;
 use kanidmd_lib::{idm::oauth2::PkceS256Secret, prelude::duration_from_epoch_now};
@@ -28,7 +28,8 @@ use kanidmd_testkit::{
 };
 use reqwest::{Method, Response};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
+use tokio::time::sleep;
 use url::Url;
 use uuid::Uuid;
 
@@ -295,6 +296,96 @@ impl<'a> Window<'a> {
             )
             .await;
         self.keep(&bearer);
+    }
+}
+
+/// A browser that stores cookies by name, domain and path, so that it can have both the host-only
+/// bearer cookie and the domain-wide one of earlier versions.
+struct ScopedWindow<'a> {
+    browser: &'a Browser<'a>,
+    /// The name, domain, path and value of each cookie, with the most recent last. The domain of a
+    /// host-only cookie is empty.
+    cookies: Vec<([String; 3], String)>,
+    /// Chromium sends the oldest of several cookies with the same name first, and WebKit the newest.
+    newest_first: bool,
+}
+
+impl ScopedWindow<'_> {
+    fn receive(&mut self, cookies: &[String]) {
+        for cookie in cookies {
+            let (name, value) = cookie_pair(cookie).split_once('=').expect("Invalid cookie");
+            let attribute = |name: &str| {
+                let value = cookie.split("; ").find_map(|a| a.strip_prefix(name));
+                value.unwrap_or_default().to_string()
+            };
+            let id = [name.to_string(), attribute("Domain="), attribute("Path=")];
+            self.cookies.retain(|(other, _)| *other != id);
+            if !has_attribute(cookie, "Max-Age=0") {
+                self.cookies.push((id, value.to_string()));
+            }
+        }
+    }
+
+    fn cookies(&self) -> String {
+        let mut pairs: Vec<_> = self
+            .cookies
+            .iter()
+            .map(|([name, ..], value)| format!("{name}={value}"))
+            .collect();
+        if self.newest_first {
+            pairs.reverse();
+        }
+        pairs.join("; ")
+    }
+
+    /// The domain of every bearer cookie.
+    fn bearer_domains(&self) -> Vec<&str> {
+        self.cookies
+            .iter()
+            .filter(|([name, ..], _)| name == COOKIE_BEARER_TOKEN)
+            .map(|([_, domain, _], _)| domain.as_str())
+            .collect()
+    }
+
+    async fn post(&mut self, path: &str, body: Value) -> Value {
+        let response = self
+            .browser
+            .bare(Method::POST, path, Some(&self.cookies()))
+            .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
+            .json(&body)
+            .send()
+            .await
+            .expect("Failed to send request");
+        assert_eq!(response.status(), StatusCode::OK);
+        self.receive(&set_cookies(&response));
+        response.json().await.expect("Invalid response")
+    }
+
+    async fn auth_step(&mut self, step: AuthStep) {
+        let path = step_path(&self.cookies());
+        self.post(&path, json!({ "step": step })).await;
+    }
+
+    async fn login(&mut self) {
+        self.auth_step(AuthStep::Init2 {
+            username: NOT_ADMIN_TEST_USERNAME.to_string(),
+            issue: AuthIssueSession::Cookie,
+            privileged: false,
+        })
+        .await;
+        self.auth_step(AuthStep::Begin(AuthMech::Password)).await;
+        self.auth_step(AuthStep::Cred(password(NOT_ADMIN_TEST_PASSWORD)))
+            .await;
+    }
+
+    async fn reauth(&mut self, path: &str) {
+        self.post(path, json!(AuthIssueSession::Cookie)).await;
+        self.auth_step(AuthStep::Cred(password(NOT_ADMIN_TEST_PASSWORD)))
+            .await;
+    }
+
+    async fn session(&self) -> Value {
+        self.browser.session(Some(&self.cookies())).await
     }
 }
 
@@ -578,6 +669,108 @@ async fn test_authorise_reject(rsclient: &KanidmClient) {
     window.cookies = earlier;
     window.assert_refused(tx, &consent_token).await;
     window.assert_no_consent().await;
+}
+
+/// Earlier versions set the bearer cookie for the whole domain. A browser can have that cookie as
+/// well as the host-only one, and must not continue to use it after the user logs in.
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
+async fn test_authorise_bearer_of_earlier_version(rsclient: &KanidmClient) {
+    const DOMAIN_WIDE: &str = "Domain=localhost";
+    const HOST_ONLY: &str = "HttpOnly";
+
+    setup(rsclient).await;
+    let browser = Browser::new(rsclient);
+
+    let login = || browser.cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD);
+    let set_expiry = async |seconds| {
+        rsclient
+            .group_account_policy_authsession_expiry_set("idm_all_accounts", seconds)
+            .await
+            .expect("Failed to set session expiry");
+    };
+    let valid = login().await;
+    // It can only be verified once it is recorded.
+    recorded_sessions(&browser, &valid, 1).await;
+    set_expiry(1).await;
+    let expired = login().await;
+    set_expiry(3600).await;
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(browser.session(Some(&expired)).await["state"], "expired");
+
+    let window_with = |stored: &[(&str, &str)], newest_first| {
+        let mut window = ScopedWindow {
+            browser: &browser,
+            cookies: Vec::new(),
+            newest_first,
+        };
+        for (pair, attribute) in stored {
+            window.receive(&[format!("{pair}; Path=/; {attribute}")]);
+        }
+        assert_eq!(window.bearer_domains().len(), stored.len());
+        window
+    };
+
+    // From the oldest to the most recent.
+    let stored: [&[(&str, &str)]; 5] = [
+        &[],
+        &[(&expired, DOMAIN_WIDE)],
+        &[(&valid, DOMAIN_WIDE)],
+        &[(&expired, DOMAIN_WIDE), (&valid, HOST_ONLY)],
+        &[(&valid, DOMAIN_WIDE), (&expired, HOST_ONLY)],
+    ];
+    let request = AuthRequest::new().set("prompt", "login").path();
+    for stored in stored {
+        for newest_first in [true, false] {
+            let mut window = window_with(stored, newest_first);
+            // The server uses the cookie that is sent last, and never tries the other.
+            let used = if newest_first {
+                stored.first()
+            } else {
+                stored.last()
+            };
+            let state = match used {
+                None => "anonymous",
+                Some((pair, _)) if *pair == valid => "authenticated",
+                Some(_) => "expired",
+            };
+            assert_eq!(window.session().await["state"], state);
+
+            let response = navigate(&browser, &request, &window.cookies()).await;
+            window.receive(&set_cookies(&response));
+            let tx = query(&rsclient.make_url(location(&response)), "tx");
+            let next = format!("/v1/authorise/{tx}/_next");
+
+            let step = window.post(&next, Value::Null).await;
+            if state == "authenticated" {
+                assert_eq!(step["step"], "verify", "{step}");
+                window.reauth("/v1/reauth/_verify").await;
+            } else {
+                assert_eq!(step["step"], "login", "{step}");
+                window.login().await;
+            }
+
+            // The user only has to do this once, whichever cookie the browser sends last.
+            let step = window.post(&next, Value::Null).await;
+            assert_eq!(step["step"], "consent", "{step}");
+            assert_eq!(window.bearer_domains(), [""]);
+        }
+    }
+
+    for newest_first in [true, false] {
+        // Elevating the session of the domain-wide cookie replaces that cookie.
+        let mut window = window_with(&[(&valid, DOMAIN_WIDE)], newest_first);
+        window.reauth("/v1/reauth").await;
+        assert_eq!(window.session().await["privilege"]["state"], "active");
+        assert_eq!(window.bearer_domains(), [""]);
+
+        // Logging out removes both cookies, and the user can then log in again.
+        let both = [(expired.as_str(), DOMAIN_WIDE), (&expired, HOST_ONLY)];
+        let mut window = window_with(&both, newest_first);
+        window.post("/v1/logout", Value::Null).await;
+        assert!(window.bearer_domains().is_empty());
+        window.login().await;
+        assert_eq!(window.session().await["state"], "authenticated");
+    }
 }
 
 /// Returning to the transaction is not evidence of a login. Only a later verification is.

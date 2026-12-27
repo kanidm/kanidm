@@ -179,6 +179,12 @@ The bearer cookie is currently scoped to the domain, so browsers also send it to
 only the server's own host receives it. Servers with different host names will need separate logins. The origin check is
 still required, because sibling subdomains count as the same site for `SameSite`.
 
+A browser that used an earlier version can still have the domain-wide cookie. It can keep and send both, and browsers
+differ in which they send last, which is the one that the server uses. Every response that sets the bearer cookie
+therefore also removes the domain-wide one, so that the browser has only the new session after a login or elevation. The
+removal comes first, as a browser that treats the two as one cookie would otherwise lose the new session. This does not
+remove a cookie of a former domain name. The server never tries another cookie if the one that it uses is not valid.
+
 ### Content security policy
 
 Every response has this policy, unless it has one of its own:

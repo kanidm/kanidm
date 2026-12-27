@@ -3,7 +3,7 @@
 use crate::https::ServerState;
 use axum::{
     http::{header::SET_COOKIE, HeaderName},
-    response::AppendHeaders,
+    response::{AppendHeaders, IntoResponseParts},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use compact_jwt::{Jws, JwsSigner};
@@ -55,6 +55,12 @@ fn new_bearer(state: &ServerState, token: String) -> Cookie<'static> {
     new_host_cookie(state, COOKIE_BEARER_TOKEN, token)
 }
 
+/// Earlier versions set the bearer cookie for the whole domain. A browser can keep it beside the
+/// host-only cookie, and send both.
+fn new_domain_bearer(state: &ServerState) -> Cookie<'static> {
+    new_cookie(state, COOKIE_BEARER_TOKEN, String::new())
+}
+
 fn new_api_auth_session(state: &ServerState, token: String) -> Cookie<'static> {
     let mut cookie = new_host_cookie(state, COOKIE_AUTH_SESSION_ID, token);
     cookie.set_same_site(SameSite::Strict);
@@ -79,12 +85,22 @@ fn new_authorise(state: &ServerState, token: String) -> Cookie<'static> {
 }
 
 /// Set the bearer cookie. This is the only function that sets it.
-pub(crate) fn add_bearer(jar: CookieJar, state: &ServerState, token: String) -> CookieJar {
+///
+/// This also removes the domain-wide cookie of earlier versions. Browsers differ in which of the two
+/// they send last, which is the one that we use, so the earlier session could otherwise replace the
+/// new one. The removal is a separate header because a jar can only hold one cookie for each name. It
+/// comes first, as a browser that treats the two as one cookie would otherwise lose the new one.
+pub(crate) fn add_bearer(
+    jar: CookieJar,
+    state: &ServerState,
+    token: String,
+) -> impl IntoResponseParts {
     // The token does not need a signed cookie as it has its own signature.
     let mut cookie = new_bearer(state, token);
     // Can be permanent as the token has its own expiration time internally.
     cookie.make_permanent();
-    jar.add(cookie)
+    let removal = into_removal(new_domain_bearer(state)).to_string();
+    (AppendHeaders([(SET_COOKIE, removal)]), jar.add(cookie))
 }
 
 /// Set the in-progress login cookie of API clients that receive a token.
@@ -147,8 +163,7 @@ pub(crate) fn destroy_session_cookies(
     AppendHeaders(
         [
             new_bearer(state, String::new()),
-            // Earlier versions set this cookie for the whole domain, and it is persistent.
-            new_cookie(state, COOKIE_BEARER_TOKEN, String::new()),
+            new_domain_bearer(state),
             new_login(state, String::new()),
             new_authorise(state, String::new()),
             new_api_auth_session(state, String::new()),
