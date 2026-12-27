@@ -17,7 +17,7 @@ use kanidmd_lib::{
 };
 use reqwest::{Client, Response};
 use serde_json::{json, Value as JsonValue};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tokio::task::JoinHandle;
 
 const CALLBACK: &str = "com.example.mail:/callback";
@@ -901,14 +901,14 @@ async fn browser_rejection_expiration_and_uncaptured_v2_never_grant_access() {
 }
 
 #[tokio::test]
-async fn dynamic_authorisation_resources_fail_before_browser_state_is_stored() {
+async fn unapproved_authorisation_resources_fail_before_browser_state_is_stored() {
     for profile in [DynamicProfile::Interactive, DynamicProfile::BackgroundDpop] {
         let http = HttpFixture::new().await;
         let client = http.register(profile).await;
-        let request = http.request(&client);
+        let mut request = http.request(&client);
+        request["state"] = json!("test-state");
         let before = http.fixture.sessions(&http.server).await;
         for extra in [
-            "&resource=",
             "&resource=imaps%3A%2F%2Fmail.example.com",
             "&%72esource=first&resource=second",
         ] {
@@ -931,16 +931,27 @@ async fn dynamic_authorisation_resources_fail_before_browser_state_is_stored() {
                 .await
                 .unwrap();
             assert_eq!(browser.status(), 303);
-            assert!(browser
-                .headers()
-                .get("location")
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .starts_with("/ui/authorise/failed?opid="));
+            let location = browser.headers().get("location").unwrap().to_str().unwrap();
+            let callback = Url::parse(location).unwrap();
+            let mut expected = Url::parse(request["redirect_uri"].as_str().unwrap()).unwrap();
+            expected.set_query(None);
+            let mut actual = callback.clone();
+            actual.set_query(None);
+            assert_eq!(actual, expected);
+            let params: BTreeMap<_, _> = callback.query_pairs().into_owned().collect();
+            assert_eq!(
+                params.get("error").map(String::as_str),
+                Some("invalid_target")
+            );
+            assert_eq!(params.get("state").map(String::as_str), Some("test-state"));
             assert!(!browser.headers().contains_key("set-cookie"));
             assert!(before == http.fixture.sessions(&http.server).await);
         }
+        let valueless = http.api_get(&request, "&resource=&resource").await;
+        assert_eq!(valueless.status(), 200);
+        assert!(
+            valueless.json::<JsonValue>().await.unwrap()["DynamicConsentRequested"].is_object()
+        );
         let api = http
             .api_json(&request, r#", "resource":"imaps://mail.example.com""#)
             .await;
@@ -956,19 +967,84 @@ async fn dynamic_authorisation_resources_fail_before_browser_state_is_stored() {
             http.api_get(&manual, "&resource=first&resource=second")
                 .await
                 .status(),
-            200
+            400
         );
         assert_eq!(
             http.api_json(&manual, r#", "resource":"imaps://mail.example.com""#)
                 .await
                 .status(),
-            200
+            400
         );
-        let (_, cookie) = http
-            .browser_begin(&manual, "&resource=imaps%3A%2F%2Fmail.example.com")
-            .await;
-        assert!(!cookie.is_empty());
+        let mut invalid = request.clone();
+        invalid["redirect_uri"] = json!("https://different.example/redirect");
+        let browser = http
+            .client
+            .get(format!(
+                "{}/oauth2/authorise?{}&resource=imaps%3A%2F%2Fmail.example.com",
+                http.url,
+                HttpFixture::query(&invalid)
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(browser.status(), 303);
+        assert!(browser
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("/ui/authorise/failed?opid="));
     }
+}
+
+#[tokio::test]
+async fn approved_resource_survives_browser_continuation_and_code_exchange() {
+    let http = HttpFixture::new().await;
+    let client = http.register(DynamicProfile::Interactive).await;
+    let resource = "imaps://mail.example.com";
+    http.fixture
+        .set_resource(&http.server, resource, duration_from_epoch_now())
+        .await;
+
+    let target = serde_urlencoded::to_string([("resource", resource)]).unwrap();
+    let (tx, cookie) = http
+        .browser_begin(&http.request(&client), &format!("&{target}"))
+        .await;
+    let consent: JsonValue = http.next(&tx, &cookie).await.json().await.unwrap();
+    assert!(consent["service_name"].as_str().unwrap().contains(resource));
+    let permit = http
+        .decision(
+            &tx,
+            &cookie,
+            consent["consent_token"].as_str().unwrap(),
+            true,
+        )
+        .await;
+    assert_eq!(permit.status(), 200);
+    let permit: JsonValue = permit.json().await.unwrap();
+    let location = Url::parse(permit["location"].as_str().unwrap()).unwrap();
+    let code = location
+        .query_pairs()
+        .find(|(key, _)| key == "code")
+        .unwrap()
+        .1;
+    let tokens = http.exchange(&client, &code, None, VERIFIER).await;
+    assert_eq!(tokens.status(), 200);
+    let tokens: JsonValue = tokens.json().await.unwrap();
+    let mut read = http.server.proxy_read().await.unwrap();
+    let result = read
+        .check_oauth2_token_introspect(
+            &kanidm_proto::oauth2::AccessTokenIntrospectRequest {
+                token: tokens["access_token"].as_str().unwrap().to_string(),
+                token_type_hint: None,
+                client_post_auth: Default::default(),
+            },
+            duration_from_epoch_now(),
+        )
+        .unwrap();
+    assert!(result.active);
+    assert_eq!(result.aud.as_deref(), Some(resource));
 }
 
 #[tokio::test]

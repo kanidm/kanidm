@@ -188,6 +188,12 @@ pub enum GrantTypeReq {
         resource: Vec<String>,
     },
     ClientCredentials {
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deserialize_resources"
+        )]
+        resource: Vec<String>,
         #[serde_as(as = "Option<StringWithSeparator::<SpaceSeparator, String>>")]
         scope: Option<BTreeSet<String>>,
     },
@@ -219,6 +225,12 @@ pub enum GrantTypeReq {
     /// ref <https://www.rfc-editor.org/rfc/rfc8628#section-3.4>
     #[serde(rename = "urn:ietf:params:oauth:grant-type:device_code")]
     DeviceCode {
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deserialize_resources"
+        )]
+        resource: Vec<String>,
         device_code: String,
         // #[serde_as(as = "Option<StringWithSeparator::<SpaceSeparator, String>>")]
         scope: Option<BTreeSet<String>>,
@@ -248,17 +260,18 @@ impl GrantTypeReq {
     /// enforce the resource and audience policy before using these identifiers.
     pub fn resource_indicators(&self) -> &[String] {
         match self {
-            Self::AuthorizationCode { resource, .. } | Self::RefreshToken { resource, .. } => {
-                resource
-            }
-            _ => &[],
+            Self::AuthorizationCode { resource, .. }
+            | Self::RefreshToken { resource, .. }
+            | Self::ClientCredentials { resource, .. }
+            | Self::DeviceCode { resource, .. } => resource,
+            Self::TokenExchange { .. } => &[],
         }
     }
 }
 
 /// An Access Token request. This requires a set of grant-type parameters to satisfy the request.
 ///
-/// Code and refresh grants with nonempty `resource` values require explicit
+/// RFC 8707 requests with nonempty `resource` values require explicit
 /// key/value pairs for `application/x-www-form-urlencoded` requests. Serialising
 /// this struct directly with `serde_urlencoded` (including reqwest's
 /// `.form(&request)`) cannot encode the nonempty vector. Use repeated pairs with
@@ -275,8 +288,6 @@ impl GrantTypeReq {
 /// assert_eq!(encoded, "grant_type=refresh_token&refresh_token=opaque&resource=imaps%3A%2F%2Fmail.example.com&resource=https%3A%2F%2Fmail.example.com%2Fjmap%2F");
 /// ```
 ///
-/// This describes encoding only; an experimental dynamic client request with
-/// explicit resources is currently rejected until resource/audience policy exists.
 #[skip_serializing_none]
 #[derive(Serialize, Deserialize, Debug)]
 pub struct AccessTokenRequest {
@@ -307,7 +318,7 @@ where
     pub iss: String,
     /// Unique id of the subject
     pub sub: Uuid,
-    /// client_id of the oauth2 rp
+    /// Audience of the access token
     pub aud: String,
     /// Expiry in UTC epoch seconds
     pub exp: i64,
@@ -719,6 +730,8 @@ pub struct OidcDiscoveryResponse {
     /// RFC 9207 §3. This describes the issuer as a whole, across all clients.
     pub authorization_response_iss_parameter_supported: Option<bool>,
     pub scopes_supported: Option<Vec<String>>,
+    /// HTTPS resource identifiers advertised under RFC 9728 Section 4.
+    pub protected_resources: Option<Vec<String>>,
     // https://datatracker.ietf.org/doc/html/rfc6749#section-3.1.1
     pub response_types_supported: Vec<ResponseType>,
     // https://openid.net/specs/oauth-v2-multiple-response-types-1_0.html#ResponseModes
@@ -804,6 +817,8 @@ pub struct Oauth2Rfc8414MetadataResponse {
     pub authorization_response_iss_parameter_supported: Option<bool>,
 
     pub scopes_supported: Option<Vec<String>>,
+    /// HTTPS resource identifiers advertised under RFC 9728 Section 4.
+    pub protected_resources: Option<Vec<String>>,
 
     // For Oauth2 should be Code, Token.
     pub response_types_supported: Vec<ResponseType>,

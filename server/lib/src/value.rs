@@ -1494,6 +1494,8 @@ impl OAuth2DynamicProfile {
 /// What a person approved for one dynamically registered client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OAuth2DynamicGrant {
+    /// The optional RFC 8707 audience that this person approved.
+    pub(crate) resource: Option<String>,
     pub(crate) profile: Option<OAuth2DynamicProfile>,
     /// Losses observed before this approval. Absence is incomplete legacy state.
     pub(crate) eligibility: Option<BTreeMap<Uuid, Cid>>,

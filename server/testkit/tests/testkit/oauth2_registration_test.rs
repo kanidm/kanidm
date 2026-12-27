@@ -12,10 +12,18 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use compact_jwt::{jws::JwsBuilder, JwsEs256Signer, JwsSigner};
 use kanidm_client::{ClientError, KanidmClient, StatusCode};
 use kanidm_proto::{
-    constants::uri::{OAUTH2_AUTHORISE, OAUTH2_AUTHORISE_PERMIT, OAUTH2_TOKEN_ENDPOINT},
+    constants::uri::{
+        OAUTH2_AUTHORISE, OAUTH2_AUTHORISE_PERMIT, OAUTH2_TOKEN_ENDPOINT,
+        OAUTH2_TOKEN_INTROSPECT_ENDPOINT,
+    },
     internal::{COOKIE_AUTHORISE, COOKIE_OAUTH2_REQ},
-    oauth2::{AccessTokenResponse, AuthorisationResponse, OidcDiscoveryResponse},
-    oauth2_registration::{DynamicProfile, RegistrationRequest, RegistrationResponse},
+    oauth2::{
+        AccessTokenIntrospectResponse, AccessTokenResponse, AuthorisationResponse,
+        OidcDiscoveryResponse,
+    },
+    oauth2_registration::{
+        Command, DynamicProfile, RegistrationRequest, RegistrationResponse, Reply,
+    },
 };
 use kanidmd_core::config::{Configuration, ServerRole, TlsConfiguration};
 use kanidmd_lib::{
@@ -39,6 +47,19 @@ const REGISTER: &str = "/oauth2/openid/service/register";
 const DISCOVERY: &str = "/oauth2/openid/service/.well-known/openid-configuration";
 const CALLBACK: &str = "com.example.mail:/callback";
 const DYNAMIC_ID: &str = "dcr~e30.e30.e30";
+const MAIL_SCOPE: &str = "urn:ietf:params:oauth:scope:mail";
+const MAIL_RESOURCE: &str = "imaps://mail.example.com";
+const OTHER_RESOURCE: &str = "https://mail.example.com/jmap/";
+const INVALID_RESOURCES: &[&[&str]] = &[
+    &["relative/mail"],
+    &["mail.example.com"],
+    &["imaps://mail.example.com#fragment"],
+    &["imaps://mail.example.com/%ZZ"],
+    &["imaps://unconfigured.example.com"],
+    &["imaps://MAIL.example.com"],
+    &[MAIL_RESOURCE, MAIL_RESOURCE],
+    &[MAIL_RESOURCE, OTHER_RESOURCE],
+];
 
 async fn setup(rsclient: &KanidmClient) {
     rsclient
@@ -104,6 +125,15 @@ async fn registration_is_unavailable_before_opt_in(rsclient: &KanidmClient) {
 
 #[tokio::test]
 async fn registration_enable_authorise_and_refresh() {
+    registration_authorise_and_refresh(false).await;
+}
+
+#[tokio::test]
+async fn registration_mail_resource_indicator() {
+    registration_authorise_and_refresh(true).await;
+}
+
+async fn registration_authorise_and_refresh(configure_resources: bool) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = Configuration::new_for_test();
     config.origin = "https://localhost".parse().unwrap();
@@ -117,8 +147,16 @@ async fn registration_enable_authorise_and_refresh() {
     let rsclient = &env.rsclient;
     setup(rsclient).await;
 
+    let scopes = if configure_resources {
+        vec!["read", MAIL_SCOPE]
+    } else {
+        vec!["read"]
+    };
+    let scope_parameter = scopes.join(" ");
+    let expected_scopes: BTreeSet<String> =
+        scopes.iter().map(|scope| (*scope).to_string()).collect();
     rsclient
-        .idm_oauth2_rs_update_scope_map(SERVICE, NAME_IDM_ALL_ACCOUNTS, vec!["read"])
+        .idm_oauth2_rs_update_scope_map(SERVICE, NAME_IDM_ALL_ACCOUNTS, scopes)
         .await
         .unwrap();
     rsclient
@@ -148,7 +186,7 @@ async fn registration_enable_authorise_and_refresh() {
             .idm_oauth2_registration_enable(
                 SERVICE,
                 BTreeSet::from([DynamicProfile::BackgroundDpop]),
-                BTreeSet::from(["read".to_string()]),
+                expected_scopes.clone(),
                 BTreeSet::from([eligible]),
             )
             .await
@@ -165,6 +203,30 @@ async fn registration_enable_authorise_and_refresh() {
     enable(rsclient).await.unwrap();
 
     let client = get_reqwest_client();
+    let admin_token = rsclient.get_token().await.unwrap();
+    let introspection = if configure_resources {
+        for resource in [MAIL_RESOURCE, OTHER_RESOURCE] {
+            rsclient
+                .idm_oauth2_client_add_resource(SERVICE, resource)
+                .await
+                .unwrap();
+        }
+        let response = client
+            .post(rsclient.make_url("/v1/oauth2/service/_registration"))
+            .bearer_auth(&admin_token)
+            .json(&Command::IssueIntrospectionCredential)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let Reply::IntrospectionCredential { client_id, secret } = response.json().await.unwrap()
+        else {
+            panic!("Expected a dedicated introspection credential");
+        };
+        Some((client_id, secret))
+    } else {
+        None
+    };
     let discovery: OidcDiscoveryResponse = client
         .get(rsclient.make_url(DISCOVERY))
         .send()
@@ -179,7 +241,7 @@ async fn registration_enable_authorise_and_refresh() {
         .post(registration_endpoint)
         .json(&RegistrationRequest {
             redirect_uris: vec![CALLBACK.to_string()],
-            scope: Some("read".to_string()),
+            scope: Some(scope_parameter.clone()),
             grant_types: Some(vec![
                 "authorization_code".to_string(),
                 "refresh_token".to_string(),
@@ -194,62 +256,81 @@ async fn registration_enable_authorise_and_refresh() {
     let registration: RegistrationResponse = response.json().await.unwrap();
     assert!(registration.dpop_bound_access_tokens);
 
-    let pkce = PkceS256Secret::default();
-    let challenge = URL_SAFE_NO_PAD.encode(pkce.to_challenge());
-    let authorise = |token: &str| {
+    let authorise = |token: &str, challenge: &str, resources: &[&str]| {
+        let mut query = vec![
+            ("response_type", "code"),
+            ("client_id", registration.client_id.as_str()),
+            ("redirect_uri", CALLBACK),
+            ("scope", scope_parameter.as_str()),
+            ("code_challenge", challenge),
+            ("code_challenge_method", "S256"),
+        ];
+        query.extend(resources.iter().map(|&resource| ("resource", resource)));
         client
             .get(rsclient.make_url(OAUTH2_AUTHORISE))
             .bearer_auth(token)
-            .query(&[
-                ("response_type", "code"),
-                ("client_id", &registration.client_id),
-                ("redirect_uri", CALLBACK),
-                ("scope", "read"),
-                ("code_challenge", &challenge),
-                ("code_challenge_method", "S256"),
-            ])
+            .query(&query)
             .send()
     };
-    let admin_token = rsclient.get_token().await.unwrap();
-    let denied = authorise(&admin_token).await.unwrap();
+    let challenge = URL_SAFE_NO_PAD.encode(PkceS256Secret::default().to_challenge());
+    let denied = authorise(&admin_token, &challenge, &[]).await.unwrap();
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     assert!(!denied.headers().contains_key(LOCATION));
 
     let person_token = person.get_token().await.unwrap();
-    let response = authorise(&person_token).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let AuthorisationResponse::DynamicConsentRequested {
-        consent_token,
-        background_access,
-        ..
-    } = response.json().await.unwrap()
-    else {
-        panic!("Expected dynamic client consent");
+    let denied_authorisation_resources = if configure_resources {
+        INVALID_RESOURCES
+    } else {
+        &[&[MAIL_RESOURCE][..]]
     };
-    assert!(background_access);
-    let response = client
-        .post(rsclient.make_url(OAUTH2_AUTHORISE_PERMIT))
-        .bearer_auth(&person_token)
-        .json(&consent_token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let callback = Url::parse(response.headers()[LOCATION].to_str().unwrap()).unwrap();
-    let code = callback
-        .query_pairs()
-        .find(|(key, _)| key == "code")
-        .unwrap()
-        .1;
-    assert!(callback
-        .query_pairs()
-        .any(|(key, value)| key == "iss" && value == discovery.issuer.as_str()));
+    for resources in denied_authorisation_resources {
+        let response = authorise(&person_token, &challenge, resources)
+            .await
+            .unwrap();
+        assert_oauth_error(response, "invalid_target").await;
+    }
 
-    let token_endpoint = discovery.token_endpoint;
+    let approve = async |challenge: &str, resources: &[&str]| {
+        let response = authorise(&person_token, challenge, resources)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let AuthorisationResponse::DynamicConsentRequested {
+            consent_token,
+            background_access,
+            scopes,
+            ..
+        } = response.json().await.unwrap()
+        else {
+            panic!("Expected dynamic client consent");
+        };
+        assert!(background_access);
+        assert_eq!(scopes, expected_scopes);
+        let response = client
+            .post(rsclient.make_url(OAUTH2_AUTHORISE_PERMIT))
+            .bearer_auth(&person_token)
+            .json(&consent_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let callback = Url::parse(response.headers()[LOCATION].to_str().unwrap()).unwrap();
+        assert!(callback
+            .query_pairs()
+            .any(|(key, value)| key == "iss" && value == discovery.issuer.as_str()));
+        callback
+            .query_pairs()
+            .find(|(key, _)| key == "code")
+            .unwrap()
+            .1
+            .into_owned()
+    };
+
+    let token_endpoint = &discovery.token_endpoint;
     let signer = JwsEs256Signer::generate_es256()
         .unwrap()
         .set_sign_option_embed_jwk(true);
-    let send_token = |grant: &[(&str, &str)], nonce: Option<&str>| {
+    let send_token = |grant: &[(&str, &str)], resources: &[&str], nonce: Option<&str>| {
         let mut claims = json!({
             "htm": "POST",
             "htu": token_endpoint,
@@ -264,47 +345,178 @@ async fn registration_enable_authorise_and_refresh() {
             .set_typ(Some("dpop+jwt"))
             .build();
         let proof = signer.sign(&proof).unwrap().to_string();
+        let mut form = grant.to_vec();
+        form.extend(resources.iter().map(|&resource| ("resource", resource)));
         client
             .post(token_endpoint.clone())
             .header("dpop", proof)
-            .form(grant)
+            .form(&form)
             .send()
     };
-    let verifier = pkce.to_verifier();
-    let code_grant = [
-        ("grant_type", "authorization_code"),
-        ("client_id", &registration.client_id),
-        ("code", &code),
-        ("redirect_uri", CALLBACK),
-        ("code_verifier", &verifier),
-    ];
-    let response = send_token(&code_grant, None).await.unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let nonce = response.headers()["dpop-nonce"]
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(
-        response.json::<Value>().await.unwrap()["error"],
-        "use_dpop_nonce"
-    );
-    let response = send_token(&code_grant, Some(&nonce)).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let tokens: AccessTokenResponse = response.json().await.unwrap();
-    let refresh = tokens
-        .refresh_token
-        .expect("Expected a background refresh token");
-    let refresh_grant = [
-        ("grant_type", "refresh_token"),
-        ("client_id", &registration.client_id),
-        ("refresh_token", &refresh),
-    ];
-    let response = send_token(&refresh_grant, Some(&nonce)).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let refreshed: AccessTokenResponse = response.json().await.unwrap();
-    assert!(refreshed.refresh_token.as_deref() == Some(refresh.as_str()));
-    assert!(!refreshed.access_token.is_empty());
-    assert_eq!(refreshed.scope, BTreeSet::from(["read".to_string()]));
+    let introspect = |access_token: &str| {
+        let request = client
+            .post(rsclient.make_url(OAUTH2_TOKEN_INTROSPECT_ENDPOINT))
+            .form(&[("token", access_token)]);
+        if let Some((id, secret)) = introspection.as_ref() {
+            request.basic_auth(id, Some(secret)).send()
+        } else {
+            request.send()
+        }
+    };
+    let grant_resources: &[(Option<&str>, Option<&str>)] = if configure_resources {
+        &[
+            (Some(MAIL_RESOURCE), Some(MAIL_RESOURCE)),
+            (None, None),
+            (Some(MAIL_RESOURCE), None),
+        ]
+    } else {
+        &[(None, None)]
+    };
+    for &(authorised_resource, exchange_resource) in grant_resources {
+        let pkce = PkceS256Secret::default();
+        let challenge = URL_SAFE_NO_PAD.encode(pkce.to_challenge());
+        // Empty resource parameters are omitted even alongside a real target.
+        let authorisation_selectors = match (configure_resources, authorised_resource) {
+            (true, Some(resource)) => vec!["", resource],
+            (true, None) => vec![""],
+            (false, _) => Vec::new(),
+        };
+        let code = approve(&challenge, &authorisation_selectors).await;
+        let verifier = pkce.to_verifier();
+        let code_grant = [
+            ("grant_type", "authorization_code"),
+            ("client_id", registration.client_id.as_str()),
+            ("code", code.as_str()),
+            ("redirect_uri", CALLBACK),
+            ("code_verifier", verifier.as_str()),
+        ];
+        let exchange_selectors = match (authorised_resource, exchange_resource) {
+            (_, Some(resource)) => vec!["", resource],
+            (Some(_), None) => vec![""],
+            (None, None) => Vec::new(),
+        };
+        let response = send_token(&code_grant, &exchange_selectors, None)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let nonce = response.headers()["dpop-nonce"]
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_oauth_error(response, "use_dpop_nonce").await;
+
+        let denied_resources: Vec<&[&str]> = if exchange_resource.is_some() {
+            INVALID_RESOURCES
+                .iter()
+                .copied()
+                .chain([&[OTHER_RESOURCE][..]])
+                .collect()
+        } else if authorised_resource.is_none() {
+            vec![&[MAIL_RESOURCE]]
+        } else {
+            Vec::new()
+        };
+        for resources in &denied_resources {
+            let response = send_token(&code_grant, resources, Some(&nonce))
+                .await
+                .unwrap();
+            assert_oauth_error(response, "invalid_target").await;
+        }
+        // A rejected resource value should leave the authorization code usable.
+        let response = send_token(&code_grant, &exchange_selectors, Some(&nonce))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let tokens: AccessTokenResponse = response.json().await.unwrap();
+        assert_eq!(tokens.scope, expected_scopes);
+
+        let audience = authorised_resource.unwrap_or(SERVICE);
+        if exchange_resource.is_some() {
+            let response = client
+                .post(rsclient.make_url(OAUTH2_TOKEN_INTROSPECT_ENDPOINT))
+                .form(&[("token", &tokens.access_token)])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["error"],
+                "invalid_client"
+            );
+        }
+        let response = introspect(&tokens.access_token).await.unwrap();
+        assert_introspection(
+            response,
+            audience,
+            &registration.client_id,
+            &expected_scopes,
+        )
+        .await;
+
+        let refresh = tokens
+            .refresh_token
+            .expect("Expected a background refresh token");
+        let mut refresh_grant = vec![
+            ("grant_type", "refresh_token"),
+            ("client_id", registration.client_id.as_str()),
+            ("refresh_token", refresh.as_str()),
+        ];
+        for resources in &denied_resources {
+            let response = send_token(&refresh_grant, resources, Some(&nonce))
+                .await
+                .unwrap();
+            assert_oauth_error(response, "invalid_target").await;
+        }
+        let refreshed_scopes = if exchange_resource.is_some() {
+            refresh_grant.push(("scope", MAIL_SCOPE));
+            BTreeSet::from([MAIL_SCOPE.to_string()])
+        } else {
+            expected_scopes.clone()
+        };
+        // One flow omits the resource at refresh, while the other repeats the selected URI.
+        let refresh_resource = if exchange_resource.is_none() {
+            authorised_resource
+        } else {
+            None
+        };
+        let response = send_token(&refresh_grant, refresh_resource.as_slice(), Some(&nonce))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let refreshed: AccessTokenResponse = response.json().await.unwrap();
+        assert!(refreshed.refresh_token.as_deref() == Some(refresh.as_str()));
+        assert!(!refreshed.access_token.is_empty());
+        assert_eq!(refreshed.scope, refreshed_scopes);
+        let response = introspect(&refreshed.access_token).await.unwrap();
+        assert_introspection(
+            response,
+            audience,
+            &registration.client_id,
+            &refreshed_scopes,
+        )
+        .await;
+
+        if authorised_resource.is_some() && exchange_resource.is_none() {
+            rsclient
+                .idm_oauth2_client_remove_resource(SERVICE, MAIL_RESOURCE)
+                .await
+                .unwrap();
+            let response = introspect(&refreshed.access_token).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.json::<Value>().await.unwrap(),
+                json!({"active": false})
+            );
+
+            // Inheriting the earlier audience cannot revive a grant for a removed resource.
+            for resources in [&[][..], &[MAIL_RESOURCE][..]] {
+                let response = send_token(&refresh_grant, resources, Some(&nonce))
+                    .await
+                    .unwrap();
+                assert_oauth_error(response, "invalid_target").await;
+            }
+        }
+    }
     env.core_handle.shutdown().await;
 }
 
@@ -551,6 +763,30 @@ async fn discovered_client_completes_on_read_only_replica() {
     discovered_client_completes_in_a_browser(ServerRole::ReadOnlyReplica).await;
 }
 
+async fn assert_oauth_error(response: reqwest::Response, error: &str) {
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "expected {error}"
+    );
+    assert!(!response.headers().contains_key(LOCATION));
+    assert_eq!(response.json::<Value>().await.unwrap()["error"], error);
+}
+
+async fn assert_introspection(
+    response: reqwest::Response,
+    audience: &str,
+    client_id: &str,
+    scopes: &BTreeSet<String>,
+) {
+    assert_eq!(response.status(), StatusCode::OK);
+    let inspected: AccessTokenIntrospectResponse = response.json().await.unwrap();
+    assert!(inspected.active);
+    assert_eq!(inspected.aud.as_deref(), Some(audience));
+    assert_eq!(inspected.client_id.as_deref(), Some(client_id));
+    assert_eq!(&inspected.scope, scopes);
+}
+
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn unresolved_dynamic_clients_are_refused(rsclient: &KanidmClient) {
     setup(rsclient).await;
@@ -703,10 +939,9 @@ async fn capture_does_not_replace_unresolved_client_errors(rsclient: &KanidmClie
     }
 }
 
-// Exercise the real form extractor, token handler, actor and dynamic dispatch
-// without enabling a registration policy.
+// Unresolved clients receive the same authentication error regardless of the resource form.
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
-async fn dynamic_resource_indicators_are_refused(rsclient: &KanidmClient) {
+async fn resource_indicators_do_not_change_unresolved_client_errors(rsclient: &KanidmClient) {
     let client = get_reqwest_client();
     for grant in ["authorization_code", "refresh_token"] {
         for resources in [
@@ -729,9 +964,9 @@ async fn dynamic_resource_indicators_are_refused(rsclient: &KanidmClient) {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            let error: serde_json::Value = response.json().await.unwrap();
-            assert_eq!(error["error"], "invalid_target");
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert!(!response.headers().contains_key(LOCATION));
+            assert!(response.bytes().await.unwrap().is_empty());
         }
     }
 }

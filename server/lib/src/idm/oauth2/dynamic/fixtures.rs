@@ -393,23 +393,69 @@ impl Fixture {
         scopes: &str,
         ct: Duration,
     ) -> AccessTokenRequest {
+        self.approve_bound_request(server, client, scopes, None, ct)
+            .await
+    }
+
+    pub async fn set_resource(&self, server: &IdmServer, resource: &str, ct: Duration) {
+        let mut tx = server.proxy_write(ct).await.unwrap();
+        assert!(tx.qs_write.oauth2_dcr_test_fixture());
+        tx.qs_write
+            .internal_modify_uuid(
+                SERVICE,
+                &ModifyList::new_purge_and_set(
+                    Attribute::OAuth2RsResourceIndicators,
+                    Value::new_utf8s(resource),
+                ),
+            )
+            .unwrap();
+        tx.commit().unwrap();
+    }
+
+    pub async fn bound_request_for_resource(
+        &self,
+        server: &IdmServer,
+        client: &str,
+        resource: &str,
+        ct: Duration,
+    ) -> AccessTokenRequest {
+        self.set_resource(server, resource, ct).await;
+        self.approve_bound_request(server, client, "read", Some(resource), ct)
+            .await
+    }
+
+    async fn approve_bound_request(
+        &self,
+        server: &IdmServer,
+        client: &str,
+        scopes: &str,
+        target: Option<&str>,
+        ct: Duration,
+    ) -> AccessTokenRequest {
         let pkce = PkceS256Secret::default();
         let ident = ident(server, &self.logins.sam, ct).await;
         let mut tx = server.proxy_read().await.unwrap();
         assert!(tx.qs_read.oauth2_dcr_test_fixture());
-        let consent = consent_token(tx.check_oauth2_bound_authorisation(
-            &ident,
-            &authorisation(client, scopes, &pkce),
-            &[],
-            ct,
-        ));
+        let mut request = authorisation(client, scopes, &pkce);
+        if let Some(target) = target {
+            request
+                .unknown_keys
+                .insert("resource".to_string(), serde_json::json!(target));
+        }
+        let consent = consent_token(tx.check_oauth2_bound_authorisation(&ident, &request, &[], ct));
         drop(tx);
         let code = permit(server, &self.logins.sam, &consent, ct)
             .await
             .unwrap();
+        let mut grant_type = code_grant(&code, &pkce);
+        if let (Some(target), GrantTypeReq::AuthorizationCode { resource, .. }) =
+            (target, &mut grant_type)
+        {
+            resource.push(target.to_string());
+        }
         AccessTokenRequest {
             client_post_auth: (client, None).into(),
-            grant_type: code_grant(&code, &pkce),
+            grant_type,
         }
     }
     /// Configure the standard OIDC name claim's real synthetic account source.

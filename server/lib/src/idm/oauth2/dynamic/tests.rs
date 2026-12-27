@@ -307,6 +307,7 @@ fn manual_sessions_keep_their_stored_format() {
     };
     let dynamic = OAuth2Session {
         dynamic: Some(Box::new(OAuth2DynamicGrant {
+            resource: None,
             profile: None,
             binding: None,
             eligibility: Some(BTreeMap::from([(SAM, Cid::new(SAM, HOUR))])),
@@ -662,30 +663,43 @@ async fn resource_indicators_are_denied_without_spending_grants(
             .active
     );
 
-    // A manually configured client continues ignoring the same extra fields.
+    // Manually configured clients also reject an ungranted target, while the
+    // original no-resource exchange and refresh retain the legacy audience.
     let mut manual = manual_code(idms, &logins.sam, ct).await;
     let GrantTypeReq::AuthorizationCode { resource, .. } = &mut manual else {
         unreachable!()
     };
     *resource = vec![String::new(), "not a URI#fragment".to_string()];
+    reject_target_and_commit(idms, "service", manual, ct).await;
+    let manual = manual_code(idms, &logins.sam, ct).await;
     let first = token(idms, "service", manual, ct).await.unwrap();
+    let refresh_token = first.refresh_token.unwrap();
+    reject_target_and_commit(
+        idms,
+        "service",
+        GrantTypeReq::RefreshToken {
+            resource: vec!["imaps://mail.example.com".to_string()],
+            refresh_token: refresh_token.clone(),
+            scope: None,
+        },
+        ct,
+    )
+    .await;
     let next = token(
         idms,
         "service",
         GrantTypeReq::RefreshToken {
-            resource: vec![String::new(), "not a URI#fragment".to_string()],
-            refresh_token: first.refresh_token.unwrap(),
+            resource: Vec::new(),
+            refresh_token,
             scope: None,
         },
         ct + Duration::from_secs(2),
     )
     .await
     .unwrap();
-    assert!(
-        introspect(idms, &next, ct + Duration::from_secs(2))
-            .await
-            .active
-    );
+    let introspection = introspect(idms, &next, ct + Duration::from_secs(2)).await;
+    assert!(introspection.active);
+    assert_eq!(introspection.aud.as_deref(), Some("service"));
 }
 
 #[idm_test(oauth2_dcr_test_fixture = true)]
@@ -1607,7 +1621,10 @@ async fn authorisation_enforces_the_registration(
     }
 
     // The other grant types aren't available.
-    let credentials = GrantTypeReq::ClientCredentials { scope: None };
+    let credentials = GrantTypeReq::ClientCredentials {
+        resource: Vec::new(),
+        scope: None,
+    };
     assert!(matches!(
         token(idms, &client_id, credentials, ct).await,
         Err(Oauth2Error::UnauthorizedClient)

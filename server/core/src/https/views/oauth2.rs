@@ -17,7 +17,7 @@ use askama::Template;
 use askama_web::WebTemplate;
 use axum::{
     body::Body,
-    extract::{Query, State},
+    extract::{Query, RawQuery, State},
     handler::Handler,
     http::{header::ACCESS_CONTROL_ALLOW_ORIGIN, Request, StatusCode},
     response::{IntoResponse, Redirect, Response},
@@ -90,7 +90,9 @@ async fn view_index_get(
     DomainInfo(domain_info): DomainInfo,
     jar: CookieJar,
     Query(auth_req): Query<AuthorisationRequest>,
+    RawQuery(raw): RawQuery,
 ) -> Response {
+    let (auth_req, _) = crate::https::oauth2::capture_authorisation_query(auth_req, raw.as_deref());
     oauth2_auth_req(
         state,
         kopid,
@@ -141,8 +143,8 @@ async fn oauth2_auth_req(
     // from the cookie which means we won't see it again.
 
     let (auth_req, auth_req_ctx) = match auth_req {
-        AuthReqState::Initial(ar) => (ar, AuthorisationRequestContext::default()),
-        AuthReqState::Resumed(ar) => (ar, AuthorisationRequestContext::resumed_session()),
+        AuthReqState::Initial(ar) => (ar, AuthorisationRequestContext::browser(false)),
+        AuthReqState::Resumed(ar) => (ar, AuthorisationRequestContext::browser(true)),
         AuthReqState::None => {
             error!("unable to resume session, no valid auth_req was found in the cookie. This cookie has been removed.");
             return (

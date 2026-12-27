@@ -379,6 +379,74 @@ Supplemental URLs are shown in the OAuth2 client configuration in the `oauth2_rs
 >
 > Multiple origins are **ONLY** to allow supplemental redirects within the _same_ client application.
 
+## Resource indicators
+
+On domain level 1.14, an OAuth2 administrator can allow a service to request an access token for a
+specific resource using [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html). Configure each
+resource identifier the clients of this service will request. For example, for a service named
+`mail` that provides both JMAP and IMAP, run the commands for the endpoints it serves.
+
+```shell
+kanidm system oauth2 add-resource mail https://mail.example.com/jmap
+kanidm system oauth2 add-resource mail imaps://mail.example.com:993
+kanidm system oauth2 get mail
+```
+
+Each requested `resource` must match one configured absolute URI character for character, including
+its path, port, case, and any trailing slash. Use fragment-free URIs without user information. A
+query is permitted when part of the resource identifier. Configure each additional endpoint
+identifier explicitly, including separate submission or other mail services when the client requests
+them. The setting is independent of redirect URLs and scope mappings.
+
+An explicit resource indicator that a manually configured client previously sent without effect now
+requires an allowlist entry.
+
+For the authorization-code flow, send one resource indicator in the authorization request. The
+code and refresh token retain the selected resource. Token requests can repeat that same value.
+Switching an older grant from its default audience to a specific resource requires fresh
+authorization. Kanidm does not remember consent for explicit resources across authorizations.
+When the service requires consent, `prompt=none` returns `interaction_required`.
+
+For client credentials, an authenticated client can send one configured resource indicator in the
+token request. The existing service-account token exchange continues to use its legacy audience
+rules.
+
+Access tokens issued for an explicit resource report it as their audience during introspection and
+in JWT access tokens. Configure each receiving service to verify its intended audience. A grant
+without a resource indicator keeps its default audience.
+OpenID Connect UserInfo rejects access tokens with an explicit audience for a different service.
+
+Authorization server and OpenID Connect discovery advertise configured HTTPS resource identifiers in
+`protected_resources`. These metadata documents are public. Absolute URIs for other schemes can be
+configured for clients that already know the URI. Bare hostnames from the
+[draft OAuth profile for mail](https://datatracker.ietf.org/doc/html/draft-ietf-mailmaint-oauth-public-08#section-3.3.1)
+are outside the RFC 8707 URI format accepted by Kanidm. See
+[RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html#section-4) for the discovery field.
+
+Remove a resource using its configured spelling.
+
+```shell
+kanidm system oauth2 remove-resource mail imaps://mail.example.com:993
+```
+
+After the change reaches an issuing replica, that replica rejects code redemption and refresh for
+the removed resource and reports its issued access tokens as inactive on introspection. A resource
+server that validates a JWT access token offline can still accept it until expiry. Re-adding the
+same URI can restore a grant that is still valid. Revoke the underlying grant or session for lasting
+withdrawal.
+
+The equivalent administrative API appends or removes a JSON array of URI strings using
+`POST` or `DELETE` on `/v1/oauth2/{name}/_attr/oauth2_rs_resource_indicators`.
+
+For the 1.14 pilot, back up each replica before upgrading. Keep client traffic and replication
+paused until every node runs the same build and has migrated its local database to patch level 4.
+This also applies when upgrading from an earlier build with the same RC version string. Avoid
+replication refresh between builds. Older binaries lack the resource schema and audience checks.
+To roll back, restore the corresponding pre-upgrade backups with the previous build.
+
+An explicit remigration that reapplies the built-in OAuth2 administration profiles restores their
+resource indicator permissions.
+
 ## Short names
 
 By default Kanidm will use SPN as a display username for users. In some cases you may want to use the user's `name`

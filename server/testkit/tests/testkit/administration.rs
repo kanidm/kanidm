@@ -450,6 +450,74 @@ async fn test_administration_credential_reset(rsclient: &KanidmClient) {
 }
 
 #[kanidmd_testkit::test]
+async fn test_administration_of_oauth2_resource_indicators(rsclient: &KanidmClient) {
+    let mut user = Administrator::new(rsclient, &["idm_oauth2_admins"]).await;
+    user.unlock().await;
+    let create = "/scim/v1/OAuth2Service/_basic";
+    let (status, client) = user.post(create, wiki()).await;
+    assert_eq!(status, StatusCode::OK, "{client}");
+
+    let attribute = "oauth2_rs_resource_indicators";
+    let api = "/v1/oauth2/wiki";
+    let resources = format!("{api}/_attr/{attribute}");
+    let jmap = "https://mail.example.test/JMAP";
+    let imap = "imaps://mail.example.test:993";
+    let discovery = [
+        "/oauth2/openid/wiki/.well-known/oauth-authorization-server",
+        "/oauth2/openid/wiki/.well-known/openid-configuration",
+    ];
+    for path in discovery {
+        let (status, metadata) = user.get(path).await;
+        assert_eq!(status, StatusCode::OK, "{metadata}");
+        assert!(metadata.get("protected_resources").is_none());
+    }
+
+    for invalid in ["mail.example.test", "https://mail.example.test/#fragment"] {
+        let (status, body) = user.post(&resources, json!([jmap, invalid])).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(user.get(api).await.1["attrs"].get(attribute).is_none());
+    }
+
+    let (status, body) = user.post(&resources, json!([jmap, imap])).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        user.get(api).await.1["attrs"][attribute],
+        json!([jmap, imap])
+    );
+    for path in discovery {
+        let (status, metadata) = user.get(path).await;
+        assert_eq!(status, StatusCode::OK, "{metadata}");
+        assert_eq!(metadata["protected_resources"], json!([jmap]));
+    }
+
+    let locked = user
+        .browser
+        .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
+        .await;
+    let unlocked = std::mem::replace(&mut user.bearer, locked);
+    let (status, _) = user
+        .send(Method::DELETE, &resources, Some(json!([jmap])))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        user.get(api).await.1["attrs"][attribute],
+        json!([jmap, imap])
+    );
+    user.bearer = unlocked;
+
+    let (status, body) = user
+        .send(Method::DELETE, &resources, Some(json!([jmap])))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(user.get(api).await.1["attrs"][attribute], json!([imap]));
+    for path in discovery {
+        let (status, metadata) = user.get(path).await;
+        assert_eq!(status, StatusCode::OK, "{metadata}");
+        assert!(metadata.get("protected_resources").is_none());
+    }
+}
+
+#[kanidmd_testkit::test]
 async fn test_administration_of_oauth2_clients(rsclient: &KanidmClient) {
     let mut user = Administrator::new(rsclient, &["idm_oauth2_admins"]).await;
     // There are none yet.

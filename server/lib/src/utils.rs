@@ -9,6 +9,9 @@ use rand::{
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
+mod resource_indicator;
+pub(crate) use resource_indicator::valid_resource_indicator;
+
 #[derive(Debug)]
 pub struct DistinctAlpha;
 

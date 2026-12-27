@@ -1,11 +1,13 @@
 # Availability of dynamically registered clients
 
-**Component boundary.** The downstream 1.14 release candidate loads the compiled DCR and authenticated introspection
-schema at domain functional level 18. Each resource server remains off until an authorised administrator enables a
-policy. The [deployment procedure](oauth2_dynamic_registration.md#deployment-and-opt-in) requires a homogeneous fleet,
-including for upgrades from pre-activation builds that already report level 18. The browser and typed HTTP API support
-policy administration and grant review. Independent-host, load-balancer, process and restore rehearsals, native client
-interoperability, resource-indicator and audience policy, and maximum-observed last-use telemetry remain open.
+**Component boundary.** The downstream 1.14 pilot loads the compiled DCR and authenticated introspection schema at
+domain functional level 18, including development builds that target that level. DCR remains off for each resource
+server until an authorised administrator enables a policy. The
+[deployment procedure](oauth2_dynamic_registration.md#deployment-and-opt-in) requires a homogeneous fleet, including
+for upgrades from pre-activation builds that already report level 18. The typed HTTP API supports policy administration
+and grant review. Before cutover, UI-enabled roles serve the browser authorisation pages, and the full web client runs
+in development and CI. Independent-host, load-balancer, process and restore rehearsals, native client interoperability,
+and maximum-observed last-use telemetry remain open.
 
 **Requirement.** Keep Kanidm multi-master. Taking a replica out for maintenance must leave other replicas able to
 register clients, start new authorisations and serve established grants for which they have the required state. Keep the
@@ -334,15 +336,16 @@ mail client pilot (separate mail/provisioning program) has no verified Apple Mai
 [Mail draft 08](https://datatracker.ietf.org/doc/html/draft-ietf-mailmaint-oauth-public-08#section-6.4) still needs
 refresh for this profile. Its
 [non-HTTP rules](https://datatracker.ietf.org/doc/html/draft-ietf-mailmaint-oauth-public-08#section-7.4) allow bearer
-access with key-bound refresh. Keep the draft 06 test baseline until a separate revision review. In
-`proto/src/oauth2.rs`, decoding the `DPoP` token type does not implement proof verification. Code and refresh grant
-requests now retain repeated `resource` identifiers exactly. Experimental dynamic exchange rejects explicit resources
-with `invalid_target` before consuming the code or refresh credential, pending resource and audience policy. Existing
-manual clients retain their previous handling of this extension. Parsing alone does not establish resource-restricted
-issuance. Test the policy and actual mail server separately before advertising support.
+access with key-bound refresh. Keep the draft 06 test baseline until a separate revision review. The 1.14 pilot at patch
+level 4 supports [RFC 8707 resource indicators](../../integrations/oauth2.md#resource-indicators) for dynamically
+registered and manually configured clients. When a client requests a configured absolute URI, the authorisation code
+and refresh token carry it forward as the access token audience. Requests without an explicit resource keep the default
+audience. A manually configured client that previously sent a `resource` value without effect now needs a matching
+allowlist entry. Validate native clients and the receiving mail server separately before advertising interoperability.
 
 - A client without DPoP support may still use an explicitly advertised interactive profile when it can operate without
-  refresh. Do not advertise background access that it cannot obtain. Keep existing manual OAuth integrations unchanged.
+  refresh. Do not advertise background access that it cannot obtain. Use an existing manual OAuth integration as a
+  control when rehearsing the opt-in.
 - If bearer-only public clients require uninterrupted refresh through a host failure, revisit the majority-backed option
   for **consumption only**. Doing so adds an operational dependency. A source of ordered grant decisions does not make
   all directory changes immediately visible. A two-host pair cannot retain a majority after either host fails.
@@ -364,6 +367,6 @@ simultaneous submissions, clock skew, key changes, revocation before grant arriv
 and old database copies. Record actual client responses before reconnect as well as both databases after convergence.
 Keep historical unbound consumption tied to its existing writer. Record the migration and no-policy baseline, then
 verify the per-resource-server opt-in and denial cases on the deployment topology. Keep production opt-in behind
-maintainer review of the deployment, revocation and recovery evidence. Verify each native client before claiming
-interoperability. Treat resource-indicator support, mailbox integration and maximum-observed last-use telemetry as open
-work.
+maintainer review of the deployment, revocation and recovery evidence. Verify each native client and the receiving
+service's audience checks before claiming interoperability. Mailbox integration and maximum-observed last-use telemetry
+remain open.

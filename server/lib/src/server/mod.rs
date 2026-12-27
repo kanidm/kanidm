@@ -2574,7 +2574,14 @@ impl<'a> QueryServerWriteTransaction<'a> {
             return Err(OperationError::MG0002RaiseDomainLevelExceedsMaximum);
         }
 
-        let modl = ModifyList::new_purge_and_set(Attribute::Version, Value::Uint32(level));
+        let mut modl = ModifyList::new_purge_and_set(Attribute::Version, Value::Uint32(level));
+        if level >= DOMAIN_LEVEL_1_14 && self.get_domain_patch_level() < PATCH_LEVEL_4 {
+            modl.push_mod(Modify::Purged(Attribute::PatchLevel));
+            modl.push_mod(Modify::Present(
+                Attribute::PatchLevel,
+                Value::Uint32(PATCH_LEVEL_4),
+            ));
+        }
         let udi = PVUUID_DOMAIN_INFO.clone();
         let filt = filter_all!(f_eq(Attribute::Uuid, udi));
         self.internal_modify(&filt, &modl)
@@ -3064,6 +3071,14 @@ impl<'a> QueryServerWriteTransaction<'a> {
         if previous_version <= DOMAIN_LEVEL_1_13 && domain_info_version >= DOMAIN_LEVEL_1_14 {
             // 1.13 -> 1.14
             self.migrate_domain_1_13_to_1_14()?;
+        }
+
+        // Reapplying the 1.13 built-in profiles replaces their attribute lists.
+        if domain_info_version >= DOMAIN_LEVEL_1_14
+            && domain_info_patch_level >= PATCH_LEVEL_4
+            && (previous_patch_level < PATCH_LEVEL_4 || previous_version <= DOMAIN_LEVEL_1_12)
+        {
+            self.migrate_domain_patch_level_4()?;
         }
 
         // This is here to catch when we increase domain levels but didn't create the migration

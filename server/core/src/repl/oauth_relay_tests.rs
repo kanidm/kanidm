@@ -321,6 +321,10 @@ struct Pair {
     request: AccessTokenRequest,
 }
 async fn pair() -> Pair {
+    pair_with_resource(None).await
+}
+
+async fn pair_with_resource(resource: Option<&str>) -> Pair {
     let a = fixture_server().await;
     let fixture = Fixture::initialise(&a, duration_from_epoch_now()).await;
     let b = fixture_server().await;
@@ -328,9 +332,15 @@ async fn pair() -> Pair {
     let client = fixture
         .enable_and_register(&a, duration_from_epoch_now())
         .await;
-    let request = fixture
-        .bound_request(&a, &client, duration_from_epoch_now())
-        .await;
+    let now = duration_from_epoch_now();
+    let request = match resource {
+        Some(resource) => {
+            fixture
+                .bound_request_for_resource(&a, &client, resource, now)
+                .await
+        }
+        None => fixture.bound_request(&a, &client, now).await,
+    };
     replicate(&a, &b).await;
     let mut a = Node::new(a).await;
     let mut b = Node::new(b).await;
@@ -406,6 +416,53 @@ async fn public_http_challenges_and_consumes_once_over_real_pinned_tls() {
     );
     assert_eq!(b.post(&request, &fresh).await.status(), 400);
     assert_eq!(b.attempts(), before);
+}
+
+#[tokio::test]
+async fn resource_audience_survives_relayed_code_and_refresh() {
+    const RESOURCE: &str = "imaps://mail.example.com";
+    let Pair { a, b, request } = pair_with_resource(Some(RESOURCE)).await;
+    let key = TestKey::new();
+    let (initial, nonce) = settle(&b, &request, &key).await;
+    assert_eq!((a.executions(), b.attempts()), (2, 2));
+    replicate(&a.idms, &b.idms).await;
+
+    let mut refresh = refresh(&request, &initial);
+    let GrantTypeReq::RefreshToken { resource, .. } = &mut refresh.grant_type else {
+        unreachable!("expected refresh token grant");
+    };
+    resource.push(RESOURCE.to_owned());
+    let response = b
+        .post(
+            &refresh,
+            &key.proof(
+                &endpoint(),
+                duration_from_epoch_now(),
+                "refresh",
+                Some(&nonce),
+            ),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let renewed: kanidm_proto::oauth2::AccessTokenResponse = response.json().await.unwrap();
+    assert_eq!(initial.refresh_token, renewed.refresh_token);
+    assert_eq!((a.executions(), b.attempts()), (3, 3));
+
+    let mut read = b.idms.proxy_read().await.unwrap();
+    for token in [initial.access_token, renewed.access_token] {
+        let result = read
+            .check_oauth2_token_introspect(
+                &kanidm_proto::oauth2::AccessTokenIntrospectRequest {
+                    token,
+                    token_type_hint: None,
+                    client_post_auth: Default::default(),
+                },
+                duration_from_epoch_now(),
+            )
+            .unwrap();
+        assert!(result.active);
+        assert_eq!(result.aud.as_deref(), Some(RESOURCE));
+    }
 }
 
 #[tokio::test]

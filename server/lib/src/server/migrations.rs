@@ -205,19 +205,24 @@ impl QueryServer {
 
         // If we are new enough to support patches, and we are lower than the target patch level
         // then a reload will be applied after we raise the patch level.
-        if domain_patch_level < DOMAIN_TGT_PATCH_LEVEL {
+        let target_patch_level = if domain_target_level >= DOMAIN_LEVEL_1_14 {
+            DOMAIN_TGT_PATCH_LEVEL
+        } else {
+            PATCH_LEVEL_3
+        };
+        if domain_patch_level < target_patch_level {
             write_txn
                 .internal_modify_uuid(
                     UUID_DOMAIN_INFO,
                     &ModifyList::new_purge_and_set(
                         Attribute::PatchLevel,
-                        Value::new_uint32(DOMAIN_TGT_PATCH_LEVEL),
+                        Value::new_uint32(target_patch_level),
                     ),
                 )
                 .map(|()| {
                     warn!(
                         "Domain patch level has been raised to {}",
-                        DOMAIN_TGT_PATCH_LEVEL
+                        target_patch_level
                     );
                 })?;
 
@@ -1086,9 +1091,53 @@ impl QueryServerWriteTransaction<'_> {
         let mut classes = dl_1_13::phase_2_schema_classes();
         attrs.extend(scim_outbound::attributes());
         attrs.extend(oauth2_dcr::attributes());
+        attrs.push(SchemaAttribute {
+            name: Attribute::OAuth2RsResourceIndicators,
+            uuid: uuid!("8310ad5e-e666-480f-89df-82809065a608"),
+            description: "Explicit resource indicator URIs allowed for OAuth2 grants".into(),
+            multivalue: true,
+            syntax: SyntaxType::Utf8String,
+            ..Default::default()
+        });
         classes.extend(scim_outbound::classes());
         oauth2_dcr::extend_classes(&mut classes)?;
+        let resource_server = classes
+            .iter_mut()
+            .find(|class| class.name == EntryClass::OAuth2ResourceServer.as_str())
+            .ok_or_else(|| {
+                OperationError::InvalidSchemaState(
+                    "compiled schema is missing the OAuth2 resource server class".into(),
+                )
+            })?;
+        resource_server
+            .systemmay
+            .push(Attribute::OAuth2RsResourceIndicators);
         self.schema.extend_in_memory(attrs, classes)
+    }
+
+    pub(crate) fn migrate_domain_patch_level_4(&mut self) -> Result<(), OperationError> {
+        let profile = match self.internal_search_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1) {
+            Ok(profile) => profile,
+            Err(OperationError::NoMatchingEntries) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let resource_attr = ATTR_OAUTH2_RS_RESOURCE_INDICATORS;
+        let partial = PartialValue::new_iutf8(resource_attr);
+        let mut changes = ModifyList::new();
+        for attr in [
+            Attribute::AcpSearchAttr,
+            Attribute::AcpCreateAttr,
+            Attribute::AcpModifyPresentAttr,
+            Attribute::AcpModifyRemovedAttr,
+        ] {
+            if !profile.attribute_equality(&attr, &partial) {
+                changes.push_mod(Modify::Present(attr, Value::new_iutf8n(resource_attr)));
+            }
+        }
+        if !changes.is_empty() {
+            self.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &changes)?;
+        }
+        Ok(())
     }
 
     /// Migration domain level 1.13 to 1.14 (provisional).
@@ -1255,7 +1304,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_oauth2_dcr_schema_startup() {
+    async fn test_oauth2_schema_startup() {
         let open = |database: &Path| {
             let schema = Schema::new().unwrap();
             let indexes = schema.write().reload_idxmeta();
@@ -1263,6 +1312,21 @@ mod tests {
             let backend = Backend::new(config, indexes, false).unwrap();
             QueryServer::new(backend, schema, "example.com".into(), Duration::ZERO).unwrap()
         };
+        let resource_attribute = Attribute::OAuth2RsResourceIndicators;
+        let has_resource_access = async |server: &QueryServer| {
+            let mut tx = server.read().await.unwrap();
+            let profile = tx
+                .internal_search_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1)
+                .unwrap();
+            profile.attribute_equality(
+                Attribute::AcpModifyPresentAttr,
+                &PartialValue::new_iutf8(ATTR_OAUTH2_RS_RESOURCE_INDICATORS),
+            )
+        };
+        let remove_resource_access = ModifyList::new_remove(
+            Attribute::AcpModifyPresentAttr,
+            PartialValue::new_iutf8(ATTR_OAUTH2_RS_RESOURCE_INDICATORS),
+        );
 
         for initial_level in [DOMAIN_LEVEL_1_13, DOMAIN_LEVEL_1_14] {
             let dir = tempfile::tempdir().unwrap();
@@ -1282,6 +1346,31 @@ mod tests {
                         .contains_key(&Attribute::from(ELIGIBILITY_STATE)),
                     expect_dcr,
                 );
+                assert_eq!(
+                    tx.get_schema()
+                        .get_attributes()
+                        .contains_key(&resource_attribute),
+                    expect_dcr,
+                );
+            }
+            assert_eq!(
+                has_resource_access(&server).await,
+                initial_level == DOMAIN_LEVEL_1_14
+            );
+            if initial_level == DOMAIN_LEVEL_1_14 {
+                // Simulate a 1.14 database from before the resource indicator patch.
+                let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+                tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_resource_access)
+                    .unwrap();
+                tx.internal_modify_uuid(
+                    UUID_DOMAIN_INFO,
+                    &ModifyList::new_purge_and_set(
+                        Attribute::PatchLevel,
+                        Value::Uint32(PATCH_LEVEL_3),
+                    ),
+                )
+                .unwrap();
+                tx.commit().unwrap();
             }
             drop(server);
 
@@ -1291,9 +1380,33 @@ mod tests {
                 .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
                 .await
                 .unwrap();
-            let tx = server.read().await.unwrap();
-            assert_eq!(tx.get_domain_version(), DOMAIN_LEVEL_1_14);
-            assert!(installed(&tx));
+            {
+                let tx = server.read().await.unwrap();
+                assert_eq!(tx.get_domain_version(), DOMAIN_LEVEL_1_14);
+                assert_eq!(tx.get_domain_patch_level(), PATCH_LEVEL_4);
+                assert!(installed(&tx));
+            }
+            assert!(has_resource_access(&server).await);
+
+            // Subsequent starts preserve an operator's narrower permissions.
+            let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+            tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_resource_access)
+                .unwrap();
+            tx.commit().unwrap();
+            drop(server);
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
+                .await
+                .unwrap();
+            assert!(!has_resource_access(&server).await);
+
+            // An explicit remigration that reapplies the built-in profiles
+            // also restores the resource indicator permissions.
+            let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+            tx.domain_remigrate(DOMAIN_LEVEL_1_12).unwrap();
+            tx.commit().unwrap();
+            assert!(has_resource_access(&server).await);
         }
     }
 
