@@ -119,6 +119,10 @@ test("consent, with the keyboard only", async ({ page, api, visits }) => {
   ]);
 });
 
+const UNCHECKED = "The app chose this name itself, and nobody has checked it.";
+const RENEWED = "It can renew this access in the background without asking you.";
+const SHORT = "It gets access for a short time. Then it has to ask you again.";
+
 test("the unverified app name is only text and approval is explicit", async ({ page, api }) => {
   const label = "<img src=x> $t(app.name) {{user}}";
   api.authorise.next = api.authorise.dynamicConsent({ unverified_label: label });
@@ -127,12 +131,14 @@ test("the unverified app name is only text and approval is explicit", async ({ p
   await expect(page).toHaveTitle("Allow an unverified app to access Projects? – Example");
   const main = page.getByRole("main");
   await expect(main).toContainText("You're signed in as alice@example.com");
-  await expect(main).toContainText("App name (unverified)");
+  await expect(main).toContainText("No administrator added this app.");
   await expect(main.getByText(label, { exact: true })).toBeVisible();
-  await expect(main).toContainText("32323232-0000-4000-8000-000000000123");
-  await expect(main).toContainText("email, openid, projects.read");
-  await expect(main).toContainText("email, email_verified");
-  await expect(main).toContainText("The app can keep using this access in the background.");
+  await expect(main).toContainText(UNCHECKED);
+  await expect(main).toContainText("App ID32323232-0000-4000-8000-000000000123");
+  await expect(main).toContainText("The app will be able to see:");
+  await expect(seen(page)).toHaveText(["Your name and username", "Your email address"]);
+  await expect(main).toContainText("It also asked for: projects.read");
+  await expect(main).toContainText(RENEWED);
   await expect(main).not.toContainText("If it asks for anything else later");
   expect(await exposed(page)).not.toContain("synthetic-token");
   expect(actions(api.authorise)).toEqual(["_next"]);
@@ -149,6 +155,23 @@ test("the unverified app name is only text and approval is explicit", async ({ p
   });
 });
 
+test("an unverified app that asks for everything", async ({ page, api }) => {
+  api.authorise.next = api.authorise.dynamicConsent({
+    scopes: ["email", "groups", "offline_access", "openid", "profile", "ssh_publickeys"],
+    pii_scopes: ["email", "email_verified", "ssh_publickeys"],
+  });
+  await page.goto(PAGE);
+  await expect(seen(page)).toHaveText([
+    "Your name and username",
+    "Your email address",
+    "The groups you're in",
+    "Your SSH public keys",
+  ]);
+  const main = page.getByRole("main");
+  await expect(main).toContainText("It also asked for: offline_access");
+  await expect(main).toContainText(RENEWED);
+});
+
 test("stale dynamic consent requires a fresh decision, which can be denial", async ({
   page,
   api,
@@ -157,7 +180,8 @@ test("stale dynamic consent requires a fresh decision, which can be denial", asy
   api.authorise.next = api.authorise.dynamicConsent({ unverified_label: null });
   await page.goto(PAGE);
   await expect(heading(page)).toHaveText("Allow an unverified app to access Projects?");
-  await expect(page.getByText("App name (unverified)")).toHaveCount(0);
+  await expect(page.getByText("This app didn't give a name.")).toBeVisible();
+  await expect(page.getByText(UNCHECKED)).toHaveCount(0);
   api.authorise.expireConsent();
   api.authorise.next = api.authorise.dynamicConsent({
     scopes: ["projects.write"],
@@ -168,8 +192,8 @@ test("stale dynamic consent requires a fresh decision, which can be denial", asy
   await expect(alert(page)).toHaveText(CHANGED);
   await expect(heading(page)).toBeFocused();
   await expect(page.getByText("projects.write")).toBeVisible();
-  await expect(page.getByText("Personal information shared")).toHaveCount(0);
-  await expect(page.getByText("This request does not include background access.")).toBeVisible();
+  await expect(seen(page)).toHaveText(["Your name and username"]);
+  await expect(page.getByText(SHORT)).toBeVisible();
   expect(visits).toEqual([]);
   expect(actions(api.authorise)).toEqual(["_next", "_permit", "_next"]);
   await button(page, "Deny access").click();
@@ -189,10 +213,11 @@ test("interactive dynamic consent describes access without background permission
   await page.goto(PAGE);
   const main = page.getByRole("main");
   await expect(main).toContainText("You're signed in as alice@example.com");
-  await expect(main).toContainText("email, openid, projects.read");
   await expect(main).toContainText("32323232-0000-4000-8000-000000000123");
-  await expect(main).toContainText("This request does not include background access.");
-  await expect(main).not.toContainText("The app can keep using this access in the background.");
+  await expect(seen(page)).toHaveText(["Your name and username", "Your email address"]);
+  await expect(main).toContainText("It also asked for: projects.read");
+  await expect(main).toContainText(SHORT);
+  await expect(main).not.toContainText(RENEWED);
   await checkAccessibility(page);
   for (const name of ["Not you?", "Allow access", "Deny access"]) {
     await page.keyboard.press("Tab");

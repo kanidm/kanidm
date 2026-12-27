@@ -652,6 +652,9 @@ test.describe("external provider that failed", () => {
   test("without a session", async ({ page }) => {
     await page.goto(address);
     await expect(heading(page)).toHaveText("Signing in didn't finish");
+    await expect(page.getByRole("main")).toContainText(
+      "If you came from an application, go back to it and sign in again.",
+    );
     await expect(page.getByText(OPERATION_ID)).toBeVisible();
     await page.getByRole("link", { name: "Try again" }).click();
     await expect(username(page)).toBeFocused();

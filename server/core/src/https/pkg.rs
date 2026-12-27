@@ -70,7 +70,7 @@ mod tests {
     }
 
     async fn get(router: &mut Router, path: &str) -> (StatusCode, Option<String>, Bytes) {
-        let request = Request::get(path)
+        let request = Request::get(path) // skip_route_check
             .body(Body::empty())
             .expect("Invalid request");
         let response = router.call(request).await.expect("Failed to respond");
