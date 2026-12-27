@@ -5684,7 +5684,7 @@ async fn sync_token_modify(server: &QueryServer, target: Uuid, modify: Modify, c
 
 /// A server that restarts after a merge must still supply the result. Here nothing else changes
 /// with the merge, as a synchronisation account is not in groups.
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_sync_token_merge_supplied_after_restart(
     _server_a: &QueryServer,
     server_b: &QueryServer,
@@ -5702,7 +5702,7 @@ async fn test_repl_sync_token_merge_supplied_after_restart(
     };
     let server_a = start();
     server_a
-        .initialise_helper(ct, DOMAIN_LEVEL_1_13)
+        .initialise_helper(ct, DOMAIN_TGT_LEVEL)
         .await
         .unwrap();
 
@@ -5747,7 +5747,7 @@ async fn test_repl_sync_token_merge_supplied_after_restart(
     drop(server_a);
     let server_a = start();
     server_a
-        .initialise_helper(ct, DOMAIN_LEVEL_1_13)
+        .initialise_helper(ct, DOMAIN_TGT_LEVEL)
         .await
         .unwrap();
 
