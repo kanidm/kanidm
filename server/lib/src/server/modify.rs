@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::ChangeFlag;
-use crate::{plugins::Plugins, prelude::*};
+use crate::{entry::EntryChanges, plugins::Plugins, prelude::*};
 
 pub(crate) struct ModifyPartial<'a> {
     pub norm_cand: Vec<Entry<EntrySealed, EntryCommitted>>,
@@ -357,15 +357,22 @@ impl QueryServerWriteTransaction<'_> {
     /// such as memberof, but at the expense that YOU must guarantee you
     /// uphold all other plugin and state rules that are important. You
     /// probably want modify instead.
-    #[allow(clippy::needless_pass_by_value)]
-    #[instrument(level = "debug", skip_all)]
     pub(crate) fn internal_apply_writable(
         &mut self,
-        candidate_tuples: Vec<(Arc<EntrySealedCommitted>, EntryInvalidCommitted)>,
+        candidate_tuples: Vec<EntryTuple>,
     ) -> Result<(), OperationError> {
+        self.internal_apply_writable_with_changes(candidate_tuples)
+            .map(drop)
+    }
+
+    /// Return the pre-images and validated post-images of the entries written.
+    #[instrument(level = "debug", name = "internal_apply_writable", skip_all)]
+    pub(crate) fn internal_apply_writable_with_changes(
+        &mut self,
+        candidate_tuples: Vec<EntryTuple>,
+    ) -> Result<EntryChanges, OperationError> {
         if candidate_tuples.is_empty() {
-            // No action needed.
-            return Ok(());
+            return Ok(EntryChanges::default());
         }
 
         let (pre_candidates, candidates): (
@@ -505,7 +512,7 @@ impl QueryServerWriteTransaction<'_> {
         );
 
         trace!("Modify operation success");
-        Ok(())
+        Ok((pre_candidates, norm_cand))
     }
 
     #[instrument(level = "debug", skip_all)]

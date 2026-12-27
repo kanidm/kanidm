@@ -80,6 +80,7 @@ pub type EntrySealedCommitted = Entry<EntrySealed, EntryCommitted>;
 pub type EntryInvalidCommitted = Entry<EntryInvalid, EntryCommitted>;
 pub type EntryReducedCommitted = Entry<EntryReduced, EntryCommitted>;
 pub type EntryTuple = (Arc<EntrySealedCommitted>, EntryInvalidCommitted);
+pub(crate) type EntryChanges = (Vec<Arc<EntrySealedCommitted>>, Vec<EntrySealedCommitted>);
 
 pub type EntryIncrementalNew = Entry<EntryIncremental, EntryNew>;
 pub type EntryIncrementalCommitted = Entry<EntryIncremental, EntryCommitted>;
@@ -1402,6 +1403,11 @@ impl Entry<EntrySealed, EntryCommitted> {
             state: EntryCommitted { id },
             attrs: Default::default(),
         }
+    }
+
+    /// Incremental replication uses an attribute-free pre-image for an absent entry.
+    pub(crate) fn is_repl_stub(&self) -> bool {
+        self.attrs.is_empty()
     }
 
     /// Insert a claim to this entry. This claim can NOT be persisted to disk, this is only

@@ -31,6 +31,8 @@ mod session;
 mod spn;
 mod valuedeny;
 
+type MembershipChange<'a> = (&'a EntrySealedCommitted, &'a EntrySealedCommitted);
+
 trait Plugin {
     fn id() -> &'static str;
 
@@ -462,10 +464,20 @@ impl Plugins {
         // Nothing to do yet.
         // domain::Domain::post_repl_incremental(qs, pre_cand, cand, conflict_uuids)?;
         spn::Spn::post_repl_incremental(qs, pre_cand, cand, conflict_uuids)?;
-        // refint MUST proceed memberof.
-        refint::ReferentialIntegrity::post_repl_incremental(qs, pre_cand, cand, conflict_uuids)?;
-        // Memberof MUST BE LAST.
-        memberof::MemberOf::post_repl_incremental(qs, pre_cand, cand, conflict_uuids)
+        // RefInt must precede MemberOf, which evaluates the entries after cleanup.
+        let refint_changes = refint::ReferentialIntegrity::post_repl_incremental(
+            qs,
+            pre_cand,
+            cand,
+            conflict_uuids,
+        )?;
+        memberof::MemberOf::post_repl_incremental(
+            qs,
+            pre_cand,
+            cand,
+            conflict_uuids,
+            &refint_changes,
+        )
     }
 
     #[instrument(level = "debug", name = "plugins::run_verify", skip_all)]

@@ -10,6 +10,7 @@
 // data, so we should be careful not to step on each other.
 
 use crate::{
+    entry::EntryChanges,
     event::{CreateEvent, DeleteEvent, ModifyEvent},
     plugins::Plugin,
     prelude::*,
@@ -90,7 +91,7 @@ impl ReferentialIntegrity {
     fn remove_references(
         qs: &mut QueryServerWriteTransaction,
         uuids: Vec<Uuid>,
-    ) -> Result<(), OperationError> {
+    ) -> Result<EntryChanges, OperationError> {
         trace!(?uuids);
 
         // Find all reference types in the schema
@@ -121,7 +122,7 @@ impl ReferentialIntegrity {
             }
         }
 
-        qs.internal_apply_writable(work_set)
+        qs.internal_apply_writable_with_changes(work_set)
     }
 
     #[instrument(level = "debug", skip_all)]
@@ -193,6 +194,95 @@ impl ReferentialIntegrity {
         }
 
         Ok(looping)
+    }
+
+    #[instrument(level = "debug", name = "refint_post_repl_incremental", skip_all)]
+    pub(super) fn post_repl_incremental(
+        qs: &mut QueryServerWriteTransaction,
+        pre_cand: &[Arc<EntrySealedCommitted>],
+        cand: &[EntrySealedCommitted],
+        conflict_uuids: &BTreeSet<Uuid>,
+    ) -> Result<EntryChanges, OperationError> {
+        // I think we need to check that all values in the ref type values here
+        // exist, and if not, we *need to remove them*. We should probably rewrite
+        // how we do modify/create inner to actually return missing uuids, so that
+        // this fn can delete, and the other parts can report what's missing.
+        //
+        // This also becomes a path to a "ref int fixup" too?
+
+        let uuids = Self::cand_references_to_uuid_filter(qs, Some(pre_cand), cand)?;
+
+        trace!(?uuids);
+
+        let all_exist_fast = Self::check_uuids_exist_fast(qs, uuids.as_slice())?;
+
+        let mut missing_uuids = if !all_exist_fast {
+            debug!("Not all uuids referenced by these candidates exist. Slow path to remove them.");
+            Self::check_uuids_exist_slow(qs, uuids.as_slice())?
+        } else {
+            debug!("All references are valid!");
+            Vec::with_capacity(0)
+        };
+
+        // If the entry has moved from a live to a deleted state we need to clean it's reference's
+        // that *may* have been added on this server - the same that other references would be
+        // deleted.
+        let inactive_entries: Vec<_> = std::iter::zip(pre_cand, cand)
+            .filter_map(|(pre, post)| {
+                let pre_live = pre.mask_recycled_ts().is_some();
+                let post_live = post.mask_recycled_ts().is_some();
+
+                if !post_live && (pre_live != post_live) {
+                    // We have moved from live to recycled/tombstoned. We need to
+                    // ensure that these references are masked.
+                    Some(post.get_uuid())
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        if event_enabled!(tracing::Level::DEBUG) {
+            debug!("Removing the following reference uuids for entries that have become recycled or tombstoned");
+            for missing in &inactive_entries {
+                debug!(?missing);
+            }
+        }
+
+        // We can now combine this with the conflict uuids from the incoming set.
+
+        // In a conflict case, we need to also add these uuids to the delete logic
+        // since on the originator node the original uuid will still persist
+        // meaning the member won't be removed.
+        // However, on a non-primary conflict handler it will remove the member
+        // as well. This is annoyingly a worst case, since then *every* node will
+        // attempt to update the cid of this group. But I think the potential cost
+        // in the short term will be worth consistent references.
+
+        if !conflict_uuids.is_empty() {
+            warn!("conflict uuids have been found, and must be cleaned from existing references. This is to prevent group memberships leaking to un-intended recipients.");
+        }
+
+        // Now, we need to find for each of the missing uuids, which values had them.
+        // We could use a clever query to internal_search_writeable?
+        missing_uuids.extend(conflict_uuids.iter().copied());
+        missing_uuids.extend_from_slice(&inactive_entries);
+
+        if missing_uuids.is_empty() {
+            trace!("Nothing to do, shortcut");
+            return Ok(EntryChanges::default());
+        }
+
+        if event_enabled!(tracing::Level::DEBUG) {
+            debug!("Removing the following missing reference uuids");
+            for missing in &missing_uuids {
+                debug!(?missing);
+            }
+        }
+
+        // Now we have to look them up and clean it up. Turns out this is the
+        // same code path as "post delete" so we can share that!
+        Self::remove_references(qs, missing_uuids)
     }
 }
 
@@ -306,97 +396,6 @@ impl Plugin for ReferentialIntegrity {
         Ok(())
     }
 
-    #[instrument(level = "debug", name = "refint_post_repl_incremental", skip_all)]
-    fn post_repl_incremental(
-        qs: &mut QueryServerWriteTransaction,
-        pre_cand: &[Arc<EntrySealedCommitted>],
-        cand: &[EntrySealedCommitted],
-        conflict_uuids: &BTreeSet<Uuid>,
-    ) -> Result<(), OperationError> {
-        // I think we need to check that all values in the ref type values here
-        // exist, and if not, we *need to remove them*. We should probably rewrite
-        // how we do modify/create inner to actually return missing uuids, so that
-        // this fn can delete, and the other parts can report what's missing.
-        //
-        // This also becomes a path to a "ref int fixup" too?
-
-        let uuids = Self::cand_references_to_uuid_filter(qs, Some(pre_cand), cand)?;
-
-        trace!(?uuids);
-
-        let all_exist_fast = Self::check_uuids_exist_fast(qs, uuids.as_slice())?;
-
-        let mut missing_uuids = if !all_exist_fast {
-            debug!("Not all uuids referenced by these candidates exist. Slow path to remove them.");
-            Self::check_uuids_exist_slow(qs, uuids.as_slice())?
-        } else {
-            debug!("All references are valid!");
-            Vec::with_capacity(0)
-        };
-
-        // If the entry has moved from a live to a deleted state we need to clean it's reference's
-        // that *may* have been added on this server - the same that other references would be
-        // deleted.
-        let inactive_entries: Vec<_> = std::iter::zip(pre_cand, cand)
-            .filter_map(|(pre, post)| {
-                let pre_live = pre.mask_recycled_ts().is_some();
-                let post_live = post.mask_recycled_ts().is_some();
-
-                if !post_live && (pre_live != post_live) {
-                    // We have moved from live to recycled/tombstoned. We need to
-                    // ensure that these references are masked.
-                    Some(post.get_uuid())
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        if event_enabled!(tracing::Level::DEBUG) {
-            debug!("Removing the following reference uuids for entries that have become recycled or tombstoned");
-            for missing in &inactive_entries {
-                debug!(?missing);
-            }
-        }
-
-        // We can now combine this with the conflict uuids from the incoming set.
-
-        // In a conflict case, we need to also add these uuids to the delete logic
-        // since on the originator node the original uuid will still persist
-        // meaning the member won't be removed.
-        // However, on a non-primary conflict handler it will remove the member
-        // as well. This is annoyingly a worst case, since then *every* node will
-        // attempt to update the cid of this group. But I think the potential cost
-        // in the short term will be worth consistent references.
-
-        if !conflict_uuids.is_empty() {
-            warn!("conflict uuids have been found, and must be cleaned from existing references. This is to prevent group memberships leaking to un-intended recipients.");
-        }
-
-        // Now, we need to find for each of the missing uuids, which values had them.
-        // We could use a clever query to internal_search_writeable?
-        missing_uuids.extend(conflict_uuids.iter().copied());
-        missing_uuids.extend_from_slice(&inactive_entries);
-
-        if missing_uuids.is_empty() {
-            trace!("Nothing to do, shortcut");
-            return Ok(());
-        }
-
-        if event_enabled!(tracing::Level::DEBUG) {
-            debug!("Removing the following missing reference uuids");
-            for missing in &missing_uuids {
-                debug!(?missing);
-            }
-        }
-
-        // Now we have to look them up and clean it up. Turns out this is the
-        // same code path as "post delete" so we can share that!
-        Self::remove_references(qs, missing_uuids)
-
-        // Complete!
-    }
-
     #[instrument(level = "debug", name = "refint_post_delete", skip_all)]
     fn post_delete(
         qs: &mut QueryServerWriteTransaction,
@@ -410,7 +409,7 @@ impl Plugin for ReferentialIntegrity {
         // Get the UUID of all entries we are deleting
         let uuids: Vec<Uuid> = cand.iter().map(|e| e.get_uuid()).collect();
 
-        Self::remove_references(qs, uuids)
+        Self::remove_references(qs, uuids).map(drop)
     }
 
     #[instrument(level = "debug", name = "refint::verify", skip_all)]

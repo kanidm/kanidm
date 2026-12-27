@@ -1,10 +1,8 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use kanidm_proto::internal::Filter as ProtoFilter;
 
+use super::MembershipChange;
 use crate::{filter::FilterInvalid, prelude::*, server::ServerPhase};
 
 #[derive(Clone, Default)]
@@ -22,9 +20,8 @@ impl DynGroup {
         // The uuids that are affected by the dyngroup change. This is both addition
         // and removal of the uuids as members.
         affected_uuids: &mut BTreeSet<Uuid>,
-        // If we should error when a dyngroup we thought should be cached is in fact,
-        // not cached.
-        expect: bool,
+        // Whether each dyngroup must already be in the cache.
+        expect_cached: impl Fn(Uuid) -> bool,
         // The identity in use.
         ident_internal: &Identity,
         // The dyn group cache
@@ -118,7 +115,7 @@ impl DynGroup {
 
             // Insert it to the dyngroup cache with the parsed filter for
             // fast matching in other paths.
-            if dyn_groups.insts.insert(uuid, scope_i).is_none() == expect {
+            if dyn_groups.insts.insert(uuid, scope_i).is_some() != expect_cached(uuid) {
                 error!("{} cache uuid conflict {}", Attribute::DynGroup, uuid);
                 return Err(OperationError::InvalidState);
             }
@@ -281,7 +278,7 @@ impl DynGroup {
             Self::apply_dyngroup_change(
                 qs,
                 &mut affected_uuids,
-                false,
+                |_| false,
                 &ident_internal,
                 dyn_groups,
                 n_dyn_groups.as_slice(),
@@ -292,10 +289,10 @@ impl DynGroup {
     }
 
     #[instrument(level = "debug", name = "dyngroup::post_modify", skip_all)]
-    pub fn post_modify(
+    pub(super) fn post_modify<'a>(
         qs: &mut QueryServerWriteTransaction,
-        pre_cand: &[Arc<Entry<EntrySealed, EntryCommitted>>],
-        cand: &[Entry<EntrySealed, EntryCommitted>],
+        incoming: impl ExactSizeIterator<Item = MembershipChange<'a>>,
+        refint_only: impl ExactSizeIterator<Item = MembershipChange<'a>>,
         _ident: &Identity,
         force_cand_updates: bool,
     ) -> Result<BTreeSet<Uuid>, OperationError> {
@@ -308,16 +305,29 @@ impl DynGroup {
 
         let ident_internal = Identity::from_internal();
 
-        // Probably should be filter here instead.
-        let (_, pre_entries): (Vec<&Arc<Entry<_, _>>>, Vec<_>) =
-            pre_cand.iter().partition(|entry| {
-                entry.attribute_equality(Attribute::Class, &EntryClass::DynGroup.into())
-            });
+        let dyn_group_class = EntryClass::DynGroup.into();
+        let mut n_dyn_groups = Vec::new();
+        let mut new_dyn_groups = BTreeSet::new();
+        let mut member_pairs = Vec::new();
 
-        let (n_dyn_groups, post_entries): (Vec<&Entry<_, _>>, Vec<_>) =
-            cand.iter().partition(|entry| {
-                entry.attribute_equality(Attribute::Class, &EntryClass::DynGroup.into())
-            });
+        let candidate_count = incoming.len() + refint_only.len();
+        for (pre, post) in incoming {
+            if post.attribute_equality(Attribute::Class, &dyn_group_class) {
+                n_dyn_groups.push(post);
+                // Incremental replication supplies a stub pre-image for a new definition.
+                if pre.is_repl_stub() {
+                    new_dyn_groups.insert(post.get_uuid());
+                }
+            } else if !pre.attribute_equality(Attribute::Class, &dyn_group_class) {
+                member_pairs.push((pre, post));
+            }
+        }
+
+        // RefInt can change a dynamic group's members without changing its definition.
+        member_pairs.extend(
+            refint_only
+                .filter(|(_, post)| !post.attribute_equality(Attribute::Class, &dyn_group_class)),
+        );
 
         // DANGER: Why do we have to do this? During the use of qs for internal search
         // and other operations we need qs to be mut. But when we borrow dyn groups here we
@@ -327,7 +337,7 @@ impl DynGroup {
         // lifetime here is safe since we are the sole accessor.
         let dyn_groups: &mut DynGroupCache = unsafe { &mut *(qs.get_dyngroup_cache() as *mut _) };
 
-        let mut candidate_tuples = Vec::with_capacity(dyn_groups.insts.len() + cand.len());
+        let mut candidate_tuples = Vec::with_capacity(dyn_groups.insts.len() + candidate_count);
 
         // If we modified a dyngroups member or filter, re-trigger it here.
         //    if the event is not internal, reject (for now)
@@ -338,7 +348,7 @@ impl DynGroup {
             Self::apply_dyngroup_change(
                 qs,
                 &mut affected_uuids,
-                true,
+                |uuid| !new_dyn_groups.contains(&uuid),
                 &ident_internal,
                 dyn_groups,
                 n_dyn_groups.as_slice(),
@@ -350,14 +360,18 @@ impl DynGroup {
         trace!(?force_cand_updates, ?dyn_groups.insts);
 
         for (dg_uuid, dg_filter) in dyn_groups.insts.iter() {
+            // New definitions were already evaluated against the database.
+            if new_dyn_groups.contains(dg_uuid) {
+                continue;
+            }
+
             let dg_filter_valid = dg_filter
                 .validate(qs.get_schema())
                 .map_err(OperationError::SchemaViolation)
                 .and_then(|f| f.resolve(&ident_internal, None, qs.get_resolve_filter_cache()))?;
 
-            let matches: Vec<_> = pre_entries
+            let matches: Vec<_> = member_pairs
                 .iter()
-                .zip(post_entries.iter())
                 .filter_map(|(pre, post)| {
                     let pre_t = pre.mask_recycled_ts().is_some()
                         && pre.entry_match_no_index(&dg_filter_valid);

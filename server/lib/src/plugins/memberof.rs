@@ -15,8 +15,9 @@ use std::{
     sync::Arc,
 };
 
+use super::MembershipChange;
 use crate::{
-    entry::{Entry, EntryCommitted, EntrySealed},
+    entry::{Entry, EntryChanges, EntryCommitted, EntrySealed},
     event::{CreateEvent, DeleteEvent, ModifyEvent},
     plugins::Plugin,
     prelude::*,
@@ -456,33 +457,6 @@ impl Plugin for MemberOf {
         Self::post_create_inner(qs, cand, &ident)
     }
 
-    #[instrument(level = "debug", name = "memberof_post_repl_incremental", skip_all)]
-    fn post_repl_incremental(
-        qs: &mut QueryServerWriteTransaction,
-        pre_cand: &[Arc<EntrySealedCommitted>],
-        cand: &[EntrySealedCommitted],
-        conflict_uuids: &BTreeSet<Uuid>,
-    ) -> Result<(), OperationError> {
-        // If a uuid was in a conflict state, it will be present in the cand/pre_cand set,
-        // but it *may not* trigger dyn groups as the conflict before and after may satisfy
-        // the filter as it exists.
-        //
-        // In these cases we need to force dynmembers to be reloaded if any conflict occurs
-        // to ensure that all our memberships are accurate.
-        let force_dyngroup_cand_update = !conflict_uuids.is_empty();
-
-        // IMPORTANT - we need this for now so that dyngroup doesn't error on us, since
-        // repl is internal and dyngroup has a safety check to prevent external triggers.
-        let ident_internal = Identity::from_internal();
-        Self::post_modify_inner(
-            qs,
-            pre_cand,
-            cand,
-            &ident_internal,
-            force_dyngroup_cand_update,
-        )
-    }
-
     #[instrument(level = "debug", name = "memberof_post_modify", skip_all)]
     fn post_modify(
         qs: &mut QueryServerWriteTransaction,
@@ -490,7 +464,13 @@ impl Plugin for MemberOf {
         cand: &[Entry<EntrySealed, EntryCommitted>],
         me: &ModifyEvent,
     ) -> Result<(), OperationError> {
-        Self::post_modify_inner(qs, pre_cand, cand, &me.ident, false)
+        Self::post_modify_inner(
+            qs,
+            pre_cand.iter().map(Arc::as_ref).zip(cand),
+            std::iter::empty(),
+            &me.ident,
+            false,
+        )
     }
 
     #[instrument(level = "debug", name = "memberof_post_batch_modify", skip_all)]
@@ -500,7 +480,13 @@ impl Plugin for MemberOf {
         cand: &[Entry<EntrySealed, EntryCommitted>],
         me: &BatchModifyEvent,
     ) -> Result<(), OperationError> {
-        Self::post_modify_inner(qs, pre_cand, cand, &me.ident, false)
+        Self::post_modify_inner(
+            qs,
+            pre_cand.iter().map(Arc::as_ref).zip(cand),
+            std::iter::empty(),
+            &me.ident,
+            false,
+        )
     }
 
     #[instrument(level = "debug", name = "memberof_pre_delete", skip_all)]
@@ -681,6 +667,62 @@ impl Plugin for MemberOf {
 }
 
 impl MemberOf {
+    #[instrument(level = "debug", name = "memberof_post_repl_incremental", skip_all)]
+    pub(super) fn post_repl_incremental(
+        qs: &mut QueryServerWriteTransaction,
+        pre_cand: &[Arc<EntrySealedCommitted>],
+        cand: &[EntrySealedCommitted],
+        conflict_uuids: &BTreeSet<Uuid>,
+        (refint_pre, refint_post): &EntryChanges,
+    ) -> Result<(), OperationError> {
+        // If a uuid was in a conflict state, it will be present in the cand/pre_cand set,
+        // but it *may not* trigger dyn groups as the conflict before and after may satisfy
+        // the filter as it exists.
+        //
+        // In these cases we need to force dynmembers to be reloaded if any conflict occurs
+        // to ensure that all our memberships are accurate.
+        let force_dyngroup_cand_update = !conflict_uuids.is_empty();
+
+        // IMPORTANT - we need this for now so that dyngroup doesn't error on us, since
+        // repl is internal and dyngroup has a safety check to prevent external triggers.
+        let ident_internal = Identity::from_internal();
+        let incoming = pre_cand.iter().map(Arc::as_ref).zip(cand);
+        if refint_post.is_empty() {
+            return Self::post_modify_inner(
+                qs,
+                incoming,
+                std::iter::empty(),
+                &ident_internal,
+                force_dyngroup_cand_update,
+            );
+        }
+
+        let mut refint_by_uuid: BTreeMap<_, _> = refint_pre
+            .iter()
+            .map(Arc::as_ref)
+            .zip(refint_post)
+            .map(|(pre, post)| (post.get_uuid(), (pre, post)))
+            .collect();
+
+        let incoming: Vec<_> = incoming
+            .map(|(pre, post)| {
+                // Keep the pre-image from before replication applied the incoming entry.
+                let post = refint_by_uuid
+                    .remove(&post.get_uuid())
+                    .map_or(post, |(_, corrected_post)| corrected_post);
+                (pre, post)
+            })
+            .collect();
+
+        Self::post_modify_inner(
+            qs,
+            incoming.iter().copied(),
+            refint_by_uuid.values().copied(),
+            &ident_internal,
+            force_dyngroup_cand_update,
+        )
+    }
+
     fn post_create_inner(
         qs: &mut QueryServerWriteTransaction,
         cand: &[Entry<EntrySealed, EntryCommitted>],
@@ -710,28 +752,29 @@ impl MemberOf {
         apply_memberof(qs, affected_uuids)
     }
 
-    fn post_modify_inner(
+    fn post_modify_inner<'a>(
         qs: &mut QueryServerWriteTransaction,
-        pre_cand: &[Arc<EntrySealedCommitted>],
-        cand: &[EntrySealedCommitted],
+        incoming: impl ExactSizeIterator<Item = MembershipChange<'a>> + Clone,
+        refint_only: impl ExactSizeIterator<Item = MembershipChange<'a>> + Clone,
         ident: &Identity,
         force_dyngroup_cand_update: bool,
     ) -> Result<(), OperationError> {
         let dyngroup_change = super::dyngroup::DynGroup::post_modify(
             qs,
-            pre_cand,
-            cand,
+            incoming.clone(),
+            refint_only.clone(),
             ident,
             force_dyngroup_cand_update,
         )?;
 
-        let mut affected_uuids: BTreeSet<_> = cand
-            .iter()
-            .map(|post| post.get_uuid())
+        let changes = incoming.chain(refint_only);
+        let mut affected_uuids: BTreeSet<_> = changes
+            .clone()
+            .map(|(_, post)| post.get_uuid())
             .chain(dyngroup_change)
             .collect();
 
-        for (pre, post) in pre_cand.iter().zip(cand.iter()).filter(|(pre, post)| {
+        for (pre, post) in changes.filter(|(pre, post)| {
             post.attribute_equality(Attribute::Class, &EntryClass::Group.into())
                 || pre.attribute_equality(Attribute::Class, &EntryClass::Group.into())
         }) {
