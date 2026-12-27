@@ -1,5 +1,5 @@
-//! Provisional, privileged directory storage. No release schema registers these
-//! classes. These operations take the caller's transaction and never commit it.
+//! Privileged directory storage installed at domain level 1.14.
+//! These operations take the caller's transaction and never commit it.
 //! K3 must authorise the caller, sources, attributes and scope changes before
 //! using them. C3 must re-evaluate the committed inputs and check local writer
 //! activation separately. Neither activation nor dispatch belongs in a backup.

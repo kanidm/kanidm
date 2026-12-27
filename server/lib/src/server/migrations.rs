@@ -1076,7 +1076,7 @@ impl QueryServerWriteTransaction<'_> {
     }
 
     pub(crate) fn migrate_schema_1_14(&mut self) -> Result<(), OperationError> {
-        use migration_data::{dl_1_13, scim_outbound};
+        use migration_data::{dl_1_13, oauth2_dcr, scim_outbound};
 
         if !scim_outbound::LEVEL_SUPPORTED {
             return Err(OperationError::MG0004DomainLevelInDevelopment);
@@ -1085,7 +1085,9 @@ impl QueryServerWriteTransaction<'_> {
         let mut attrs = dl_1_13::phase_1_schema_attrs();
         let mut classes = dl_1_13::phase_2_schema_classes();
         attrs.extend(scim_outbound::attributes());
+        attrs.extend(oauth2_dcr::attributes());
         classes.extend(scim_outbound::classes());
+        oauth2_dcr::extend_classes(&mut classes)?;
         self.schema.extend_in_memory(attrs, classes)
     }
 
@@ -1214,7 +1216,17 @@ impl QueryServerReadTransaction<'_> {
 #[cfg(test)]
 mod tests {
     // use super::{ProtoDomainUpgradeCheckItem, ProtoDomainUpgradeCheckStatus};
-    use crate::{prelude::*, value::CredentialType, valueset::ValueSetCredentialType};
+    use crate::{
+        be::{Backend, BackendConfig},
+        idm::oauth2::dynamic::installed,
+        migration_data::oauth2_dcr::ELIGIBILITY_STATE,
+        prelude::*,
+        schema::{Schema, SchemaTransaction},
+        value::CredentialType,
+        valueset::ValueSetCredentialType,
+    };
+    use kanidm_proto::internal::FsType;
+    use std::path::Path;
 
     #[qs_test]
     async fn test_init_idempotent_schema_core(server: &QueryServer) {
@@ -1242,11 +1254,77 @@ mod tests {
         }
     }
 
-    /// This test is for ongoing/longterm checks over the previous to current version.
-    /// This is in contrast to the specific version checks below that are often to
-    /// test a version to version migration.
-    #[qs_test(domain_level=DOMAIN_PREVIOUS_TGT_LEVEL)]
+    #[tokio::test]
+    async fn test_oauth2_dcr_schema_startup() {
+        let open = |database: &Path| {
+            let schema = Schema::new().unwrap();
+            let indexes = schema.write().reload_idxmeta();
+            let config = BackendConfig::new(Some(database), 1, FsType::Generic, Some(2048));
+            let backend = Backend::new(config, indexes, false).unwrap();
+            QueryServer::new(backend, schema, "example.com".into(), Duration::ZERO).unwrap()
+        };
+
+        for initial_level in [DOMAIN_LEVEL_1_13, DOMAIN_LEVEL_1_14] {
+            let dir = tempfile::tempdir().unwrap();
+            let database = dir.path().join("kanidm.db");
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), initial_level)
+                .await
+                .unwrap();
+            {
+                let tx = server.read().await.unwrap();
+                let expect_dcr = initial_level == DOMAIN_LEVEL_1_14;
+                assert_eq!(installed(&tx), expect_dcr);
+                assert_eq!(
+                    tx.get_schema()
+                        .get_attributes()
+                        .contains_key(&Attribute::from(ELIGIBILITY_STATE)),
+                    expect_dcr,
+                );
+            }
+            drop(server);
+
+            // The new process must build the in-memory schema from either on-disk level.
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
+                .await
+                .unwrap();
+            let tx = server.read().await.unwrap();
+            assert_eq!(tx.get_domain_version(), DOMAIN_LEVEL_1_14);
+            assert!(installed(&tx));
+        }
+    }
+
+    #[qs_test(domain_level = DOMAIN_LEVEL_1_12)]
+    async fn test_migrations_dl_1_12_to_1_13_restores_builtin_admin(server: &QueryServer) {
+        assert_migration_preserves_customisations(
+            server,
+            DOMAIN_LEVEL_1_12,
+            DOMAIN_LEVEL_1_13,
+            true,
+        )
+        .await;
+    }
+
+    #[qs_test(domain_level = DOMAIN_LEVEL_1_13)]
     async fn test_migrations_dl_previous_to_dl_target(server: &QueryServer) {
+        assert_migration_preserves_customisations(
+            server,
+            DOMAIN_LEVEL_1_13,
+            DOMAIN_LEVEL_1_14,
+            false,
+        )
+        .await;
+    }
+
+    async fn assert_migration_preserves_customisations(
+        server: &QueryServer,
+        previous_level: DomainVersion,
+        target_level: DomainVersion,
+        restores_builtin_admin: bool,
+    ) {
         let mut write_txn = server.write(duration_from_epoch_now()).await.unwrap();
 
         let db_domain_version = write_txn
@@ -1255,12 +1333,11 @@ mod tests {
             .get_ava_single_uint32(Attribute::Version)
             .expect("Attribute Version not present");
 
-        assert_eq!(db_domain_version, DOMAIN_PREVIOUS_TGT_LEVEL);
+        assert_eq!(db_domain_version, previous_level);
 
         // == SETUP ==
 
-        // Add a member to a group - it should not be removed.
-        // Remove a default member from a group - it should be returned.
+        // Replace the default administrator with an added member.
         let modlist = ModifyList::new_set(
             Attribute::Member,
             // This achieves both because this removes IDM_ADMIN from the group
@@ -1269,7 +1346,7 @@ mod tests {
         );
         write_txn
             .internal_modify_uuid(UUID_IDM_ADMINS, &modlist)
-            .expect("Unable to modify CredentialTypeMinimum");
+            .expect("Unable to change idm_admins membership");
 
         // Remove a group from an object that is "create once".  It should not
         // be re-added.
@@ -1293,14 +1370,13 @@ mod tests {
 
         // == Increase the version ==
         write_txn
-            .internal_apply_domain_migration(DOMAIN_TGT_LEVEL)
+            .internal_apply_domain_migration(target_level)
             .expect("Unable to set domain level");
 
         // post migration verification.
-        // Check that our group is as we left it
         let idm_admins_entry = write_txn
             .internal_search_uuid(UUID_IDM_ADMINS)
-            .expect("Unable to retrieve all persons");
+            .expect("Unable to retrieve idm_admins");
 
         debug!(?idm_admins_entry);
 
@@ -1308,10 +1384,9 @@ mod tests {
             .get_ava_refer(Attribute::Member)
             .expect("No members present");
 
-        // Still present
         assert!(members.contains(&UUID_ANONYMOUS));
-        // Was reverted
-        assert!(members.contains(&UUID_IDM_ADMIN));
+        // 1.13 refreshed the built-in group. The 1.14 upgrade leaves it alone.
+        assert_eq!(members.contains(&UUID_IDM_ADMIN), restores_builtin_admin);
 
         // Check that self-write still doesn't have all persons.
         let idm_people_self_name_write_entry = write_txn

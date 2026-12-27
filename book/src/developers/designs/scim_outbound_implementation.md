@@ -1,13 +1,23 @@
 # Outbound SCIM implementation plan
 
-> This SCIM-only extraction is dormant in 1.13. It retains the agreed 1.14 target; activation requires a separate schema and security review. DCR and private-profile runtime changes remain separate work. Evidence recorded below describes the source integration tree and its historical disposable rehearsals; current extraction validation is recorded in its PR. See [extraction provenance](scim_outbound_provenance.md).
+> The 1.14 candidate installs outbound SCIM and OAuth2 dynamic registration at domain level 18.
+> Each requires its own administrator opt-in. The proposed person-profile workflow remains separate.
+> Earlier rehearsals describe the [original extraction](scim_outbound_provenance.md).
 
 **Baseline.** The design review used downstream `andrewreid/kanidm` at `616dea99a12603355dcc9ee0ce6c3233a463d723`.
 Implementation started at local `e9f11bb778e0bc12ae70f168f8efdbdad056f5d2` and integrates downstream `master` at
 `88e50153753e97b9867694170b1d84ebde3660ac` (1.13.0-dev), including the person schema manifest, browser sign-in,
 unlocking editing, OAuth2 consent, self-service and public accounts. The merge at `3a47769d` preserves downstream
 history. This plan implements the [outbound SCIM design](scim_outbound.md) and its
-[OAuth2 integration](https://github.com/andrewreid/kanidm/blob/60a8f5af773c21c74870a78dae4627ce6ebd3f3f/book/src/developers/designs/oauth2_dynamic_registration.md). The tests below describe required evidence.
+[OAuth2 integration](oauth2_dynamic_registration.md). The tests below describe required evidence.
+
+## Candidate verification
+
+Verify an ordinary level-18 installation with DCR disabled, then enable it on one resource server. Independently
+configure a disabled SCIM destination, designate a writer and test the provider over verified HTTPS. For a private
+CA, configure `scim_outbound_ca` for the destination UUID on each prospective writer before enabling export.
+Check the linked SCIM ID through retries, suspension and a rename. A provider allowing reuse of a former address
+limits address-based sign-in only. Keep those opt-in provider checks separate from exporter tests.
 
 ## Delivery order
 

@@ -90,7 +90,7 @@ pub const DOMAIN_LEVEL_1_14: DomainVersion = 18;
 // the NEXT level that users will upgrade too. In other words if we are
 // developing 1.6.0-dev, then we need to set TGT_LEVEL to 10 which is
 // the corresponding level.
-pub const DOMAIN_TGT_LEVEL: DomainVersion = DOMAIN_LEVEL_1_13;
+pub const DOMAIN_TGT_LEVEL: DomainVersion = DOMAIN_LEVEL_1_14;
 // The current patch level if any out of band fixes are required.
 pub const DOMAIN_TGT_PATCH_LEVEL: u32 = PATCH_LEVEL_3;
 

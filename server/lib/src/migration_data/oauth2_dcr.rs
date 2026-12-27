@@ -1,7 +1,5 @@
-//! Provisional only. No domain level loads these definitions, so neither dynamic client
-//! registration nor authenticated introspection can be enabled on any server. Before registering
-//! them, reserve the identifiers, gate on a new homogeneous replication level and review the ACPs
-//! and raw write protections together. Never install the draft via the custom schema manifest.
+//! Compiled schema for dynamic client registration and authenticated introspection at domain
+//! level 1.14. Deploy binaries supporting this schema on every replica before enabling policies.
 //!
 //! Both policies are separate entries that refer to their resource server. A replication merge of
 //! concurrent changes can therefore never make the resource server itself invalid, which would
@@ -74,6 +72,7 @@ pub(crate) fn attributes() -> [SchemaAttribute; 7] {
             name: KEY_ACTION_RETAIN.into(),
             uuid: uuid!("d95b7f24-0c83-4a61-b7e9-5f1a3d8c2e40"),
             description: "Limit replaced dynamic registration keys to verification".into(),
+            phantom: true,
             syntax: SyntaxType::Boolean,
             ..Default::default()
         },
@@ -114,21 +113,15 @@ pub(crate) fn classes() -> [SchemaClass; 2] {
     ]
 }
 
-/// The isolated fixture extends Person directly, so observation writes never touch Class.
-/// No production domain-level migration invokes this installer.
-#[cfg(any(test, feature = "test"))]
-pub(crate) fn classes_with_person(
-    mut existing: Vec<SchemaClass>,
-) -> impl Iterator<Item = SchemaClass> {
-    for class in &mut existing {
-        if class.name == EntryClass::Person.as_str()
-            && !class
-                .systemmay
-                .contains(&Attribute::from(ELIGIBILITY_STATE))
-        {
-            class.systemmay.push(ELIGIBILITY_STATE.into());
-        }
-    }
-    existing.extend(classes());
-    existing.into_iter()
+/// Extend Person directly so internal eligibility writes do not have to change its classes.
+pub(crate) fn extend_classes(compiled: &mut Vec<SchemaClass>) -> Result<(), OperationError> {
+    let person = compiled
+        .iter_mut()
+        .find(|class| class.name == EntryClass::Person.as_str())
+        .ok_or_else(|| {
+            OperationError::InvalidSchemaState("compiled schema is missing the person class".into())
+        })?;
+    person.systemmay.push(ELIGIBILITY_STATE.into());
+    compiled.extend(classes());
+    Ok(())
 }

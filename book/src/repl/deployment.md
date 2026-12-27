@@ -144,9 +144,10 @@ bi-directionally from that point.
 
 The narrow public OAuth relay has a separate, explicit peer directory. It reuses
 an existing replication transport, including its listener, origin and local
-certificate. It adds no port, service or entry replication link. Configuration
-alone does not enable dynamic client registration: normal server constructors
-keep the DCR capability closed.
+certificate. It adds no port, service or entry replication link. At domain level 18,
+[dynamic registration](../developers/designs/oauth2_dynamic_registration.md)
+requires explicit opt-in on each OAuth2 resource server. Configuring relay
+peers alone leaves registration disabled.
 
 ```toml
 [replication]

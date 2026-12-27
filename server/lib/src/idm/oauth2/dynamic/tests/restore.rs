@@ -12,7 +12,6 @@ async fn hold(server: &IdmServer, ct: Duration) {
         .supplier_provide_refresh()
         .unwrap();
     let mut tx = server.proxy_write(ct).await.unwrap();
-    tx.qs_write.test_oauth2_dcr_schema = true;
     tx.qs_write.consumer_apply_refresh(refresh).unwrap();
     assert!(matches!(
         tx.qs_write.dcr_restore_status().unwrap(),
@@ -582,7 +581,7 @@ async fn authenticated_introspection_preserves_hold_and_caller_errors(
 }
 
 #[idm_test]
-async fn held_normal_constructor_keeps_registration_unsupported(
+async fn held_disabled_parent_keeps_registration_unsupported(
     idms: &IdmServer,
     _delayed: &mut IdmServerDelayed,
 ) {

@@ -868,7 +868,6 @@ async fn run_step(dir: PathBuf, ca: PathBuf, step: Step) {
         }
         Step::ApplyRefresh(from) => {
             let mut tx = write(&server).await;
-            tx.test_replication_1_14 = true;
             tx.consumer_apply_refresh(load::<ReplRefreshContext>(&from))
                 .unwrap();
             tx.commit().unwrap();
@@ -894,7 +893,6 @@ async fn run_step(dir: PathBuf, ca: PathBuf, step: Step) {
                 ReplIncrementalContext::V1(_) | ReplIncrementalContext::WithSchema { .. }
             ));
             let mut tx = write(&server).await;
-            tx.test_replication_1_14 = true;
             tx.consumer_apply_changes(changes).unwrap();
             tx.commit().unwrap();
             save(&result, &());

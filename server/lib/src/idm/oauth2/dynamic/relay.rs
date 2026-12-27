@@ -1,4 +1,4 @@
-//! Read-only routing evidence and local-only execution for the dormant DCR relay.
+//! Read-only routing evidence and local-only execution for the DCR relay.
 //! Core owns configured endpoints, authenticated metadata and network I/O. No
 //! directory transaction, identity or validated grant may cross that boundary.
 use super::*;

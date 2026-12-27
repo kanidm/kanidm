@@ -189,7 +189,7 @@ fn create_reindex_marker(txn: &mut QueryServerWriteTransaction<'_>) -> String {
     format!("idx_{}_{}", index_type.as_idx_str(), marker.as_str())
 }
 
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_increment_person_edit_keeps_indexes(
     server_a: &QueryServer,
     server_b: &QueryServer,
@@ -277,11 +277,7 @@ async fn test_repl_domain_schema_manifest_scim_batch_publication_authority(
     }
 }
 
-async fn restore_manifest_test_backup(
-    source: &mut QueryServerReadTransaction<'_>,
-    domain_level: DomainVersion,
-    publisher: bool,
-) -> QueryServer {
+fn restore_test_backup(source: &mut QueryServerReadTransaction<'_>) -> QueryServer {
     let mut backup = Vec::new();
     source
         .get_be_txn()
@@ -295,22 +291,40 @@ async fn restore_manifest_test_backup(
         .restore(backup.as_slice(), BackupCompression::Gzip)
         .unwrap();
     transaction.commit().unwrap();
-    let restored = QueryServer::new(
+
+    // Match offline restore: build the core indexes before opening the directory.
+    let mut transaction = backend.write().unwrap();
+    transaction.reindex(true).unwrap();
+    transaction.commit().unwrap();
+    QueryServer::new(
         backend,
         core_schema,
         "example.com".to_string(),
         Duration::ZERO,
     )
-    .unwrap();
-    let restored = schema_manifest_server(&restored, publisher);
-    restored
-        .initialise_helper(duration_from_epoch_now(), domain_level)
-        .await
-        .unwrap();
+    .unwrap()
+}
+
+async fn initialise_restored_test_backup(server: &QueryServer, domain_level: DomainVersion) {
+    let ct = duration_from_epoch_now();
+    server.initialise_helper(ct, domain_level).await.unwrap();
+
+    // Startup loads the restored domain's schema, including published fields.
+    let mut transaction = server.write(ct).await.unwrap();
+    transaction.reindex(true).unwrap();
+    transaction.commit().unwrap();
+}
+
+async fn restore_manifest_test_backup(
+    source: &mut QueryServerReadTransaction<'_>,
+    publisher: bool,
+) -> QueryServer {
+    let restored = schema_manifest_server(&restore_test_backup(source), publisher);
+    initialise_restored_test_backup(&restored, source.get_domain_version()).await;
     restored
 }
 
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_domain_schema_manifest_before_person_updates(
     server_a: &QueryServer,
     server_b: &QueryServer,
@@ -493,7 +507,7 @@ async fn test_repl_domain_schema_manifest_before_person_updates(
 
     // A backup carries the same domain metadata, without requiring a copy of the
     // original manifest file at startup.
-    let restored = restore_manifest_test_backup(&mut source, DOMAIN_LEVEL_1_13, false).await;
+    let restored = restore_manifest_test_backup(&mut source, false).await;
     let mut restored_txn = restored.write(ct).await.unwrap();
     assert_eq!(
         restored_txn.domain_schema_manifest().unwrap(),
@@ -537,7 +551,7 @@ async fn test_repl_domain_schema_manifest_before_person_updates(
     assert_eq!(found[0].get_uuid(), person);
 }
 
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_domain_schema_manifest_catch_up_through_restarted_relay(
     server_a: &QueryServer,
     server_b: &QueryServer,
@@ -550,10 +564,7 @@ async fn test_repl_domain_schema_manifest_catch_up_through_restarted_relay(
     let backend = Backend::new(BackendConfig::new_test("schema_relay"), idxmeta, false).unwrap();
     let relay = QueryServer::new(backend.clone(), schema, "example.com".to_string(), ct).unwrap();
     let relay = schema_manifest_server(&relay, false);
-    relay
-        .initialise_helper(ct, DOMAIN_LEVEL_1_13)
-        .await
-        .unwrap();
+    relay.initialise_helper(ct, DOMAIN_TGT_LEVEL).await.unwrap();
     let mut writer = publisher.write(ct).await.unwrap();
     let person = create_manifest_test_person(&mut writer);
     writer.commit().unwrap();
@@ -581,10 +592,7 @@ async fn test_repl_domain_schema_manifest_catch_up_through_restarted_relay(
     )
     .unwrap();
     let relay = schema_manifest_server(&relay, false);
-    relay
-        .initialise_helper(ct, DOMAIN_LEVEL_1_13)
-        .await
-        .unwrap();
+    relay.initialise_helper(ct, DOMAIN_TGT_LEVEL).await.unwrap();
     let eye_colour = Attribute::from("ext_eyecolour");
     let mut writer = publisher.write(ct).await.unwrap();
     writer
@@ -620,7 +628,7 @@ async fn test_repl_domain_schema_manifest_catch_up_through_restarted_relay(
     replica.commit().unwrap();
 }
 
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_domain_schema_manifest_restored_publisher_pauses_until_verified(
     server_a: &QueryServer,
     server_b: &QueryServer,
@@ -632,12 +640,7 @@ async fn test_repl_domain_schema_manifest_restored_publisher_pauses_until_verifi
     let person = create_manifest_test_person(&mut writer);
     apply_person_schema_manifest(&mut writer, &person_schema_manifest(1, &["ext_eyeColour"]));
     writer.commit().unwrap();
-    let restored = restore_manifest_test_backup(
-        &mut publisher.read().await.unwrap(),
-        DOMAIN_LEVEL_1_13,
-        true,
-    )
-    .await;
+    let restored = restore_manifest_test_backup(&mut publisher.read().await.unwrap(), true).await;
 
     let mut writer = publisher.write(ct).await.unwrap();
     apply_person_schema_manifest(
@@ -751,7 +754,7 @@ async fn test_repl_domain_schema_manifest_restored_publisher_pauses_until_verifi
 }
 
 /// The label of a field reaches the replicas, and can change without changing the field.
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_domain_schema_manifest_labels(server_a: &QueryServer, server_b: &QueryServer) {
     let ct = duration_from_epoch_now();
     let publisher = schema_manifest_server(server_a, true);
@@ -858,7 +861,7 @@ async fn test_repl_domain_schema_manifest_labels(server_a: &QueryServer, server_
     );
 }
 
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_domain_schema_manifest_rejects_same_revision_drift(
     server_a: &QueryServer,
     server_b: &QueryServer,
@@ -969,7 +972,7 @@ async fn test_repl_domain_schema_manifest_rejects_same_revision_drift(
     assert_eq!(consumer.consumer_get_state().unwrap(), cursor);
 }
 
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_domain_schema_manifest_lag_retry_and_refresh(
     server_a: &QueryServer,
     server_b: &QueryServer,
@@ -1104,7 +1107,7 @@ async fn test_repl_domain_schema_manifest_lag_retry_and_refresh(
     peer.commit().unwrap();
 }
 
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_domain_schema_manifest_backup_recovery(
     server_a: &QueryServer,
     server_b: &QueryServer,
@@ -1222,7 +1225,6 @@ async fn assert_incompatible_supplier(supplier: &QueryServer, consumer: &QuerySe
         }));
     let mut supplier = supplier.read().await.unwrap();
     let mut tx = consumer.write(duration_from_epoch_now()).await.unwrap();
-    tx.test_replication_1_14 = true;
     let cursor = tx.consumer_get_state().unwrap();
     let replica = tx.scim_outbound_replica();
     let incremental = supplier
@@ -1239,7 +1241,6 @@ async fn assert_incompatible_supplier(supplier: &QueryServer, consumer: &QuerySe
     // Explicit manifest rollback is no exception to the domain-level check.
     for backup in [false, true] {
         let mut tx = consumer.write(duration_from_epoch_now()).await.unwrap();
-        tx.test_replication_1_14 = true;
         let refresh = supplier.supplier_provide_refresh().unwrap();
         let result = if backup {
             tx.consumer_apply_backup_refresh(refresh)
@@ -1255,17 +1256,19 @@ async fn assert_incompatible_supplier(supplier: &QueryServer, consumer: &QuerySe
     }
 }
 
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
-async fn test_repl_scim_outbound_rejects_mixed_levels(
-    server_a: &QueryServer,
-    server_b: &QueryServer,
-) {
+#[qs_test(domain_level = DOMAIN_LEVEL_1_13)]
+async fn test_repl_scim_outbound_rejects_mixed_levels(server_a: &QueryServer) {
     use crate::idm::scim_outbound::storage::{check_schema, AddressPolicy, Config};
     use kanidm_proto::scim_outbound::{EmailMode, UsernameFormat};
     let ct = duration_from_epoch_now();
-    let mut consumer = server_b.write(ct).await.unwrap();
-    repl_initialise(&mut server_a.read().await.unwrap(), &mut consumer).unwrap();
-    consumer.commit().unwrap();
+    // A backup provides the pre-upgrade domain and replication history. The
+    // current binary cannot join a topology from a level-17 supplier.
+    let server_b = restore_test_backup(&mut server_a.read().await.unwrap());
+    // Give the peer its own identity before startup can commit directory changes.
+    let mut replica = server_b.write(ct).await.unwrap();
+    replica.reset_server_uuid().unwrap();
+    replica.commit().unwrap();
+    initialise_restored_test_backup(&server_b, DOMAIN_LEVEL_1_13).await;
 
     let mut supplier = server_a.write(ct).await.unwrap();
     supplier
@@ -1289,19 +1292,15 @@ async fn test_repl_scim_outbound_rejects_mixed_levels(
     assert_eq!(before.policy, policy);
     supplier.commit().unwrap();
 
-    assert_incompatible_supplier(server_a, server_b).await;
-    let mut consumer = server_b.write(ct).await.unwrap();
-    assert_eq!(consumer.get_domain_version(), DOMAIN_LEVEL_1_13);
-    assert!(check_schema(&consumer).is_err());
-    assert!(!consumer.internal_exists_uuid(destination).unwrap());
-    drop(consumer);
-
-    // Reverse direction. An older peer with actual writes must not replace
-    // the upgraded schema or advance the destination's replication cursor.
+    // An older supplier with actual writes must leave the upgraded consumer's
+    // schema, configuration and replication cursor untouched.
     let mut old = server_b.write(ct).await.unwrap();
+    assert_eq!(old.get_domain_version(), DOMAIN_LEVEL_1_13);
+    assert!(check_schema(&old).is_err());
+    assert!(!old.internal_exists_uuid(destination).unwrap());
     let pending = create_manifest_test_person(&mut old);
     old.commit().unwrap();
-    assert_incompatible_supplier(server_b, server_a).await;
+    assert_incompatible_supplier(&server_b, server_a).await;
     let mut upgraded = server_a.write(ct).await.unwrap();
     assert_eq!(upgraded.get_domain_version(), DOMAIN_LEVEL_1_14);
     assert_eq!(Config::read(&mut upgraded, destination).unwrap(), before);
@@ -1314,13 +1313,12 @@ async fn test_repl_scim_outbound_rejects_mixed_levels(
     peer.internal_apply_domain_migration(DOMAIN_LEVEL_1_14)
         .unwrap();
     peer.commit().unwrap();
-    for (from, to) in [(server_a, server_b), (server_b, server_a)] {
+    for (from, to) in [(server_a, &server_b), (&server_b, server_a)] {
         let mut tx = to.write(duration_from_epoch_now()).await.unwrap();
-        tx.test_replication_1_14 = true;
         repl_incremental(&mut from.read().await.unwrap(), &mut tx);
         tx.commit().unwrap();
     }
-    for server in [server_a, server_b] {
+    for server in [server_a, &server_b] {
         let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
         check_schema(&tx).unwrap();
         assert!(tx.internal_exists_uuid(pending).unwrap());
@@ -1354,7 +1352,6 @@ async fn test_repl_scim_destination_recycle_and_revive_are_not_progress(
     supplier.commit().unwrap();
 
     let mut consumer = server_b.write(duration_from_epoch_now()).await.unwrap();
-    consumer.test_replication_1_14 = true;
     repl_initialise(&mut server_a.read().await.unwrap(), &mut consumer).unwrap();
     consumer.commit().unwrap();
 
@@ -1373,7 +1370,6 @@ async fn test_repl_scim_destination_recycle_and_revive_are_not_progress(
         supplier.commit().unwrap();
 
         let mut consumer = server_b.write(duration_from_epoch_now()).await.unwrap();
-        consumer.test_replication_1_14 = true;
         repl_incremental(&mut server_a.read().await.unwrap(), &mut consumer);
         assert!(consumer.changed_uuid.contains(&destination));
         let entry = consumer.internal_search_all_uuid(destination).unwrap();
@@ -1395,12 +1391,7 @@ async fn test_repl_domain_schema_manifest_requires_upgraded_replicas(server_a: &
     let ct = duration_from_epoch_now();
     // Simulate an already-joined older replica. The current fork cannot bootstrap
     // a new replication topology at the previous domain level.
-    let server_b = restore_manifest_test_backup(
-        &mut server_a.read().await.unwrap(),
-        DOMAIN_LEVEL_1_12,
-        false,
-    )
-    .await;
+    let server_b = restore_manifest_test_backup(&mut server_a.read().await.unwrap(), false).await;
     let mut consumer = server_b.write(ct).await.unwrap();
     consumer.reset_server_uuid().unwrap();
     consumer.commit().unwrap();
@@ -1419,6 +1410,9 @@ async fn test_repl_domain_schema_manifest_requires_upgraded_replicas(server_a: &
     supplier.commit().unwrap();
 
     let mut supplier = server_a.write(ct).await.unwrap();
+    supplier
+        .internal_apply_domain_migration(DOMAIN_TGT_LEVEL)
+        .unwrap();
     apply_person_schema_manifest(&mut supplier, PERSON_SCHEMA_MANIFEST);
     supplier.commit().unwrap();
 
@@ -1443,8 +1437,9 @@ async fn test_repl_domain_schema_manifest_requires_upgraded_replicas(server_a: &
     ));
     assert_eq!(consumer.consumer_get_state().unwrap(), original_cursor);
     assert!(consumer.domain_schema_manifest().unwrap().is_none());
+    assert_eq!(consumer.get_domain_version(), DOMAIN_LEVEL_1_12);
     consumer
-        .internal_apply_domain_migration(DOMAIN_LEVEL_1_13)
+        .internal_apply_domain_migration(DOMAIN_TGT_LEVEL)
         .unwrap();
     consumer.commit().unwrap();
 
@@ -3962,7 +3957,7 @@ fn assert_dynamic_group_membership(
     }
 }
 
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_increment_dyngroup_create(supplier: &QueryServer, consumer: &QueryServer) {
     let existing_group = Uuid::new_v4();
     let new_group = Uuid::new_v4();
@@ -4113,7 +4108,7 @@ async fn initialise_dyngroup_refint(
     (person, static_group)
 }
 
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_increment_dyngroup_create_after_refint(
     supplier: &QueryServer,
     consumer: &QueryServer,
@@ -4189,7 +4184,7 @@ fn repl_incremental_test_entries(
     assert!(matches!(state, ConsumerState::Ok));
 }
 
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_increment_dyngroup_cached_after_refint(
     supplier: &QueryServer,
     consumer: &QueryServer,
@@ -4238,7 +4233,7 @@ async fn test_repl_increment_dyngroup_cached_after_refint(
     assert_dynamic_group_membership(&mut replica_reader, cached_group, static_group, false);
 }
 
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_increment_dyngroup_cached_after_refint_side_effect(
     supplier: &QueryServer,
     consumer: &QueryServer,
@@ -4289,7 +4284,7 @@ async fn test_repl_increment_dyngroup_cached_after_refint_side_effect(
     assert_dynamic_group_membership(&mut replica_reader, empty_group, static_group, true);
 }
 
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_increment_dyngroup_filter_update(
     supplier: &QueryServer,
     consumer: &QueryServer,
@@ -5689,7 +5684,7 @@ async fn sync_token_modify(server: &QueryServer, target: Uuid, modify: Modify, c
 
 /// A server that restarts after a merge must still supply the result. Here nothing else changes
 /// with the merge, as a synchronisation account is not in groups.
-#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+#[qs_pair_test]
 async fn test_repl_sync_token_merge_supplied_after_restart(
     _server_a: &QueryServer,
     server_b: &QueryServer,
@@ -5707,7 +5702,7 @@ async fn test_repl_sync_token_merge_supplied_after_restart(
     };
     let server_a = start();
     server_a
-        .initialise_helper(ct, DOMAIN_LEVEL_1_13)
+        .initialise_helper(ct, DOMAIN_TGT_LEVEL)
         .await
         .unwrap();
 
@@ -5752,7 +5747,7 @@ async fn test_repl_sync_token_merge_supplied_after_restart(
     drop(server_a);
     let server_a = start();
     server_a
-        .initialise_helper(ct, DOMAIN_LEVEL_1_13)
+        .initialise_helper(ct, DOMAIN_TGT_LEVEL)
         .await
         .unwrap();
 

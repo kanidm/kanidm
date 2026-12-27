@@ -1,19 +1,24 @@
 # Availability of dynamically registered clients
 
-**Component boundary.** This is a dormant backend/HTTP implementation and isolated fixture evidence. Production
-installation, schema/migration review, real-client compatibility, independent-host/LB/OS rehearsals, administration UI
-and maximum-observed last-use telemetry remain release work. No production domain level enables DCR.
+**Component boundary.** The downstream 1.14 release candidate loads the compiled DCR and authenticated introspection
+schema at domain functional level 18. Each resource server remains off until an authorised administrator enables a
+policy. The [deployment procedure](oauth2_dynamic_registration.md#deployment-and-opt-in) requires a homogeneous fleet,
+including for upgrades from pre-activation builds that already report level 18. The browser and typed HTTP API support
+policy administration and grant review. Independent-host, load-balancer, process and restore rehearsals, native client
+interoperability, resource-indicator and audience policy, and maximum-observed last-use telemetry remain open.
 
 **Requirement.** Keep Kanidm multi-master. Taking a replica out for maintenance must leave other replicas able to
 register clients, start new authorisations and serve established grants for which they have the required state. Keep the
 public issuer stable. Existing manual clients, ordinary directory writes and outbound SCIM must remain independent of
-DCR. The [current experiment](oauth2_dynamic_registration.md#rotation-and-replication) does not meet this requirement.
-No production domain level enables DCR.
+DCR. A ready replica with the settled key-bound grant can refresh it after the approving replica goes away. Losing
+the process that owns a pending approval requires a fresh authorisation if the code has yet to be used. A lagging
+replica may retain a stale view of policy or revocations.
+[Replication boundaries](oauth2_dynamic_registration.md#rotation-and-replication).
 
-**Recommendation for review.** Keep the existing directory replication model. Limit single-writer handling to the
-short-lived approval and code exchange. For background access, first prove that an established session can refresh on
-either replica using a client-held key. Do not require a permanent grant owner, an extra service or confirmation from
-every writer on each refresh. Long-lived access for clients that cannot use a key needs a separate decision.
+**Design decision.** Keep the existing directory replication model. Limit the approving process's role in the current
+profiles to the short-lived approval and code exchange. A settled background grant can refresh on a ready peer using
+the same client-held key. This needs no permanent grant owner, additional service or confirmation from every directory
+writer. Long-lived access for clients that cannot use a key needs a separate decision.
 
 ## What the control test established
 
@@ -51,6 +56,10 @@ Two disconnected replicas that both hold the same pending code cannot tell which
 Choosing one record when the servers reconnect cannot satisfy that requirement retroactively.
 
 ## Proposed behaviour
+
+These are the availability design requirements. The implementation checkpoints below record what was exercised. Bounded
+replication catch-up, client retry guidance for lag and maximum-observed last-use telemetry still need validation or
+implementation.
 
 1. **Registration and policy.** Keep stateless signed IDs, stable registration and grant UUIDs, exact client binding,
    explicit consent, current eligibility, effective scope checks and the existing reviewed-set revocation model.
@@ -97,7 +106,7 @@ tokens or close existing connections by themselves.
 
 ### Binding the refresh token
 
-**Proposed RFC 9449 profile for public clients.** The user approves background access to a service. The client proves
+**Key-bound refresh profile for public clients.** The user approves background access to a service. The client proves
 possession of its key at the token endpoint. Keep the proof requirement in the approved transaction and code even when
 the client sends no key thumbprint up front.
 
@@ -169,6 +178,10 @@ replacement. Neither mechanism detects a copied running process or makes a physi
 
 ### Dormant HTTP and pinned relay checkpoint
 
+This section records the historical 1.13 fixture checkpoint. The public OAuth HTTP route and authenticated relay
+described here carry forward into level 18, where dynamic traffic additionally requires an enabled resource-server
+policy and a ready peer with the required local state.
+
 The existing token route preserves every raw DPoP header through its actor to the owning validator. Manual clients and
 unbound grants retain their prior extension handling. Bound grants require a valid proof; malformed, duplicate and
 non-UTF-8 values cannot obtain a weaker token. A valid proof with a missing or stale nonce produces the standard
@@ -235,15 +248,14 @@ metadata peers with a healthy code owner, changed service lifetime and server id
 versions, absent relay ALPN, withdrawn generations, response limits and manual-client controls. Supervisor fixtures
 exercise explicit relay over a one-way entry replication ring, disabled relay despite ordinary replication roles,
 separate relay/data/dual-role leaf permissions, and SIGHUP retaining the file snapshot while restart applies removal.
-These are loopback fixtures with service objects; reconstructing a service is not an operating-system restart or a
-physical-client test.
+These loopback fixtures reconstruct service objects. Operating-system restarts and physical-client behaviour still
+require independent rehearsal.
 
-Normal query-server constructors always leave DCR disabled, including test-feature builds using the same backend and
-exact draft schema. Synthetic fixtures opt in explicitly through an immutable, nonpersistent constructor capability.
-Fixture imports use an explicit synthetic hold-reset helper; that helper is not production recovery authority. No
-production schema, migration, configuration or HTTP activation route enables DCR, and discovery does not advertise the
-proof profile. Mixed-version storage, last-use accounting, real client interoperability and a reviewed deployment and
-recovery procedure remain release gates. These tests do not establish production readiness or global replay exclusion.
+At the 1.13 checkpoint, ordinary constructors left DCR unavailable. Synthetic fixtures explicitly opted in through an
+immutable, nonpersistent constructor capability and used a test-only hold reset after import. Level 18 now loads the
+compiled schema through ordinary server startup and reload. The [typed administration API](oauth2_dynamic_registration.md#administration-api)
+allows an authorised administrator to enable a policy for one parent. The fixture hold reset remains separate from
+operator recovery. The loopback results leave independent-host readiness and global replay exclusion unverified.
 
 ### Local restore serving hold
 
@@ -257,18 +269,18 @@ Held, invalid or unreadable status makes supported dynamic registration, authori
 introspection and UserInfo temporarily unavailable. HTTP error mappers return 503; unsupported registration retains its
 404. Tests verify denial before pending-code consumption, unbound reuse revocation or bound-proof reservation. Local
 containment, grant inventory and revocation, durable eligibility-loss observation, manual clients and stable issuer
-discovery remain available. The serving veto is independent of replicated policy and the synthetic installation gate.
+discovery remain available. The serving veto is independent of level-18 schema support and replicated policy.
 
 The [offline recovery procedure](oauth2_dynamic_registration.md#local-restore-recovery) provides status, copy marking
 and exact-held-UUID release under the daemon lock. Release records operator attestations in a bounded local receipt; it
 cannot certify remote reconciliation or invalidation. Invalid metadata has no inline override. Test-only reset helpers
 remain separate from that authority. An intact VM or physical database rollback can also roll back the local metadata.
-Keep copied or damaged replicas externally isolated until reconciliation; local receipts do not detect full copies or
-authorise production activation.
+Keep copied or damaged replicas externally isolated until reconciliation. Local receipts establish the local operator
+action only and cannot detect a physical copy or certify the state of a peer.
 
 ### Durable eligibility loss rehearsal
 
-The internal draft permits `oauth2_dcr_eligibility_state` directly on `Person`. Recording an observation never changes
+The compiled schema permits `oauth2_dcr_eligibility_state` directly on `Person`. Recording an observation never changes
 the person's classes. Its dedicated valueset holds one observation per policy generation and replica: that replica's
 latest effective eligibility, known terminal lifecycle status, observation CID and latest loss CID. Only the replica's
 own committed eligible-to-ineligible transition records an ordinary last-path loss. A first incomplete eligibility view
@@ -296,22 +308,22 @@ do not create per-person observations for generations the person never observed,
 value submission, SCIM submission and attribute purge cannot fabricate or erase it; it has no protocol or SCIM
 projection. Session tombstone trimming does not trim this separate valueset. There is no automatic pruning of retired
 policy generations or replicas: safe permanent retirement needs a separately reviewed procedure. A full refresh must use
-a reconciled supplier; this experiment cannot recover evidence that every surviving copy has lost. Restored or damaged
-replicas still require fencing and reconciliation before service.
+a reconciled supplier. Evidence lost from every surviving copy needs external reconciliation or invalidation. Restored
+or damaged replicas still require fencing and reconciliation before service.
 
-These are provisional identifiers for maintainer review: attribute UUID `134fe515-a7d0-4ac4-a8b0-7a975e63a9d1`, syntax
-ID `53` (`OAUTH2_DCR_STATE`), database valueset tag `OD`, and dynamic grant snapshot field `v`. No production migration
-installs the schema. The isolated full-refresh test explicitly sets the nonpersistent, default-false, `cfg(test)`
-transaction flag `test_oauth2_dcr_schema` to reinstall its fixture while normal domain-level schema reload runs. This
-proves storage and refresh behavior with the draft definitions; it does not establish a production or mixed-version
-activation path. Homogeneous replication, migration and retirement review remain release gates.
+Level 18 uses attribute UUID `134fe515-a7d0-4ac4-a8b0-7a975e63a9d1`, syntax ID `53` (`OAUTH2_DCR_STATE`), database
+valueset tag `OD` and dynamic grant snapshot field `v`. In the historical 1.13 full-refresh rehearsal a test-only
+transaction flag reinstalled the in-memory definitions after schema reload. Ordinary level-18 reload now supplies the
+compiled definitions. Earlier fixtures describe storage and refresh behaviour with their synthetic schema. The fleet
+must be homogeneous before activation, and operators still need evidence from a representative migration, replication
+and retirement rehearsal.
 
 ## Client compatibility decision
 
 [OAuth security guidance for public clients](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14.2) requires sender
 constraint or rotation for refresh tokens. A signed registration ID or PKCE alone does not bind a refresh to one
-installation. For the proposed experiment use [DPoP](https://www.rfc-editor.org/rfc/rfc9449.html#section-5). Check real
-client support first. Registration itself needs no DPoP requirement.
+installation. The `background_dpop` profile uses [DPoP](https://www.rfc-editor.org/rfc/rfc9449.html#section-5) for the
+code exchange and key-bound refresh. Check real client support first. Registration itself requires no proof.
 
 **Mail access.** [RFC 9449 section 5](https://www.rfc-editor.org/rfc/rfc9449.html#section-5) explicitly allows a
 key-bound refresh token alongside a `Bearer` access token. The client proves possession to Kanidm over HTTPS. IMAP and
@@ -350,5 +362,8 @@ issuer. Stop the approving host before permit, during code exchange, after respo
 after convergence. An established replicated grant must refresh without the original host or any third writer. Verify
 simultaneous submissions, clock skew, key changes, revocation before grant arrival, removal and return of eligibility,
 and old database copies. Record actual client responses before reconnect as well as both databases after convergence.
-Keep unbound consumption tied to its existing writer. The dormant bound path and relay do not authorise release until
-the remaining deployment, recovery and client checks have passed and received maintainer review.
+Keep historical unbound consumption tied to its existing writer. Record the migration and no-policy baseline, then
+verify the per-resource-server opt-in and denial cases on the deployment topology. Keep production opt-in behind
+maintainer review of the deployment, revocation and recovery evidence. Verify each native client before claiming
+interoperability. Treat resource-indicator support, mailbox integration and maximum-observed last-use telemetry as open
+work.

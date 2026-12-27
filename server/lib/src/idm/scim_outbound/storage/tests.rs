@@ -791,8 +791,17 @@ async fn retry_requires_fresh_absence_eligibility_and_deadline(server: &QuerySer
     tx.commit().unwrap();
 }
 
-#[qs_test]
+#[qs_test(domain_level = DOMAIN_LEVEL_1_14)]
 async fn restore_keeps_the_designation_credential_and_uncertainty(server: &QueryServer) {
+    assert_restored_storage(server).await;
+}
+
+#[qs_test(domain_level = DOMAIN_LEVEL_1_13)]
+async fn restore_draft_storage_keeps_the_schema_inert(server: &QueryServer) {
+    assert_restored_storage(server).await;
+}
+
+async fn assert_restored_storage(server: &QueryServer) {
     use crate::{
         be::{Backend, BackendConfig, BackendTransaction},
         schema::Schema,
@@ -810,6 +819,7 @@ async fn restore_keeps_the_designation_credential_and_uncertainty(server: &Query
     tx.commit().unwrap();
 
     let mut read = server.read().await.unwrap();
+    let domain_level = read.get_domain_version();
     let mut backup = Vec::new();
     read.get_be_txn()
         .backup(&mut backup, BackupCompression::Gzip)
@@ -826,19 +836,25 @@ async fn restore_keeps_the_designation_credential_and_uncertainty(server: &Query
     restore.commit().unwrap();
     let restored = QueryServer::new(backend, schema, "example.com".into(), Duration::ZERO).unwrap();
     restored
-        .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_13)
+        .initialise_helper(duration_from_epoch_now(), domain_level)
         .await
         .unwrap();
     let mut tx = restored.write(duration_from_epoch_now()).await.unwrap();
-    // The production schema stays inert, even when a backup includes a draft.
-    assert!(Config::read(&mut tx, DEST).is_err());
-    install(&mut tx);
-    let recovered = Config::read(&mut tx, DEST).unwrap();
+    assert_eq!(tx.get_domain_version(), domain_level);
+    if domain_level == DOMAIN_LEVEL_1_13 {
+        // Restoring a draft backup leaves the outbound schema unavailable at level 17.
+        assert!(Config::read(&mut tx, DEST).is_err());
+        install(&mut tx);
+    }
+    check_schema(&tx).unwrap();
+    let (recovered, credential) = Config::read_with_credential(&mut tx, DEST).unwrap();
     assert_eq!(recovered, config);
+    assert!(credential.is_some_and(|token| token.expose() == TOKEN));
     assert!(!recovered.enabled);
-    assert_eq!(load(&mut tx), pending);
+    let restored_attempt = load(&mut tx);
+    assert_eq!(restored_attempt, pending);
     assert_eq!(
-        pending.recovery(&evidence(None, 15), true, 15),
+        restored_attempt.recovery(&evidence(None, 15), true, 15),
         Recovery::Hold
     );
     let recovered = recovered.change(&mut tx, Change::Credential(None)).unwrap();

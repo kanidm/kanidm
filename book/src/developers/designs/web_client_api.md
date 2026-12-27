@@ -994,7 +994,8 @@ A date with a time zone other than UTC is now stored in UTC, as dates from other
 
 The OAuth2 client page has a **Connected apps** tab when the authenticated `GET /v1/self/_administration`
 response has `dynamic_registration_available: true`. This reports whether the installation exposes the
-administration API. A missing field is false. Ordinary constructors leave the capability dormant.
+administration API. A missing field is false. At level 18 the compiled schema makes this API available.
+Each resource server still needs explicit enablement.
 
 The tab uses the resource UUID and the typed [dynamic registration API](oauth2_dynamic_registration.md). It says
 "apps" for registrations, "approved" for grants and "who can connect apps" for eligibility, and only names the

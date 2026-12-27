@@ -1,5 +1,5 @@
 //! Exercise the exact service method called by the HTTP actor. Profile
-//! selection remains a trusted test fixture; no production schema is installed.
+//! selection in this test uses the synthetic fixture.
 use super::super::super::bound::BoundTokenError;
 use super::*;
 

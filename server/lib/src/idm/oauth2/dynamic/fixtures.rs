@@ -1,5 +1,5 @@
 //! Synthetic isolated DCR fixtures. Compiled only for explicit test support.
-//! Construction enables an immutable in-memory capability, never a release gate.
+//! Fixtures use the released schema. Synthetic helpers require a separate constructor capability.
 use super::*;
 use crate::{
     credential::Credential,
@@ -29,18 +29,6 @@ pub(super) fn set<T: Ord>(items: impl IntoIterator<Item = T>) -> BTreeSet<T> {
 
 pub(super) fn scopes(names: &str) -> BTreeSet<String> {
     names.split_whitespace().map(str::to_string).collect()
-}
-
-pub(super) fn install(tx: &mut QueryServerWriteTransaction) {
-    let attributes: Vec<_> = tx.get_schema().get_attributes().values().cloned().collect();
-    let classes: Vec<_> = tx.get_schema().get_classes().values().cloned().collect();
-    tx.schema
-        .update_attributes(attributes.into_iter().chain(oauth2_dcr::attributes()))
-        .unwrap();
-    tx.schema
-        .update_classes(oauth2_dcr::classes_with_person(classes))
-        .unwrap();
-    assert!(tx.schema.validate().is_empty());
 }
 
 pub(super) fn person(id: Uuid, name: &str) -> EntryInitNew {
@@ -178,7 +166,8 @@ pub(super) async fn ident(idms: &IdmServer, uat: &UserAuthToken, ct: Duration) -
 
 pub(super) async fn setup(idms: &IdmServer, ct: Duration) -> Logins {
     let mut tx = idms.proxy_write(ct).await.unwrap();
-    install(&mut tx.qs_write);
+    assert!(tx.qs_write.oauth2_dcr_test_fixture());
+    assert!(installed(&tx.qs_write));
     let mut dynamic = group(DYNAMIC, "dynamic");
     dynamic.add_ava(Attribute::Class, EntryClass::DynGroup.to_value());
     dynamic.add_ava(
@@ -472,15 +461,9 @@ impl Fixture {
     }
 }
 
-/// Full refresh deliberately removes draft schema at the release domain level.
-/// Only a fixture-capable instance can subsequently use these definitions.
-pub fn install_schema(tx: &mut QueryServerWriteTransaction<'_>) {
-    install(tx);
-}
-
 /// Explicit synthetic reconciliation after an import. A normal constructor
 /// cannot acquire this immutable capability by importing fixture contents.
-/// Real imports and ordinary fixture schema installation remain held.
+/// Real imports remain held for operator recovery.
 pub fn reset_after_import(tx: &mut QueryServerWriteTransaction<'_>) -> Result<(), OperationError> {
     if !tx.oauth2_dcr_test_fixture() {
         return Err(OperationError::AccessDenied);

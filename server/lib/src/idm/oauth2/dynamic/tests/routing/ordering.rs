@@ -102,9 +102,6 @@ async fn third_writer_can_block_issuance_before_replication(
     let c = replica(&server_c).await;
     copy_all(&a, &c, ct).await;
     recover_synthetic_fixture(&c, ct).await;
-    let mut tx = c.proxy_write(ct).await.unwrap();
-    install(&mut tx.qs_write);
-    tx.commit().unwrap();
 
     enable(&a, &logins, SERVICE, [SAM], ct).await;
     let client = register(&a, ct).await;
