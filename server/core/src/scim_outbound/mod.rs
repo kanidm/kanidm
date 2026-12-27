@@ -458,6 +458,18 @@ pub struct ScimClient {
 
 impl ScimClient {
     pub fn new(credential: Credential, trusted: TrustedCas<'_>) -> Result<Self, ConfigError> {
+        Ok(ScimClient {
+            http: Self::http_client(trusted)?,
+            credential,
+            email_mode: None,
+        })
+    }
+
+    pub(crate) fn validate_ca_bundle(pem: &[u8]) -> Result<(), ConfigError> {
+        Self::http_client(TrustedCas::Only(pem)).map(|_| ())
+    }
+
+    fn http_client(trusted: TrustedCas<'_>) -> Result<reqwest::Client, ConfigError> {
         let mut builder = reqwest::Client::builder()
             .https_only(true)
             .no_proxy()
@@ -476,18 +488,30 @@ impl ScimClient {
             builder = builder.resolve("localhost", (std::net::Ipv4Addr::LOCALHOST, port).into());
         }
         if let TrustedCas::Only(pem) = trusted {
+            const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+            const END: &str = "-----END CERTIFICATE-----";
+
+            // The PEM decoder allows arbitrary surrounding text. Require a certificate-only
+            // bundle so skipped text, other PEM objects, and nested blocks cannot be overlooked.
+            let text = std::str::from_utf8(pem).map_err(|_| ConfigError::InvalidCertificate)?;
+            let mut blocks = text.trim().split_inclusive(END);
+            let count = blocks.clone().count();
+            if !blocks.all(|block| {
+                block
+                    .trim_start()
+                    .strip_prefix(BEGIN)
+                    .and_then(|body| body.strip_suffix(END))
+                    .is_some_and(|body| !body.contains("-----"))
+            }) {
+                return Err(ConfigError::InvalidCertificate);
+            }
             let certificates = Certificate::from_pem_bundle(pem)
                 .ok()
-                .filter(|certificates| !certificates.is_empty())
+                .filter(|certificates| !certificates.is_empty() && certificates.len() == count)
                 .ok_or(ConfigError::InvalidCertificate)?;
             builder = builder.tls_certs_only(certificates);
         }
-        let http = builder.build().map_err(|_| ConfigError::Unavailable)?;
-        Ok(ScimClient {
-            http,
-            credential,
-            email_mode: None,
-        })
+        builder.build().map_err(|_| ConfigError::Unavailable)
     }
 
     fn with_email_mode(mut self, email_mode: EmailMode) -> Self {

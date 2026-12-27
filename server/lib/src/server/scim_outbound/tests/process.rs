@@ -851,9 +851,14 @@ async fn run_step(dir: PathBuf, ca: PathBuf, step: Step) {
         .unwrap();
     let mut tx = write(&server).await;
     grant(&mut tx, READ, WRITE);
+    let configured_destinations = destinations(&mut tx).unwrap();
     tx.commit().unwrap();
     let pem = std::fs::read(ca).unwrap();
-    let writer = Writer::new(server.clone(), activation.clone(), Some(pem));
+    let trusted_cas = configured_destinations
+        .into_iter()
+        .map(|destination| (destination, pem.clone()))
+        .collect();
+    let writer = Writer::new(server.clone(), activation.clone(), trusted_cas);
 
     match step {
         Step::Start => save(&result, &()),

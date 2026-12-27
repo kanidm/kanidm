@@ -6,6 +6,10 @@ be that physical damage or a mistake. Kanidm supports backup and restore of the 
 It is important that you only attempt to restore data with the same version of the server that the backup originated
 from.
 
+Back up `server.toml` and the outbound SCIM CA bundles it references separately from the database. Restore the
+destination UUID entries and bundles while the restored installation is isolated. Verify the
+[trust configuration](server_configuration.md#outbound-scim-with-a-private-ca) before activating any restored writer.
+
 ## Offline database access
 
 Stop all processes using the database before offline work. Run initial setup and maintenance as the service user. The
@@ -32,32 +36,40 @@ versions to keep. An example is located in
 
 ## Method 2 - Manual Backup
 
-This method uses the same process as the automatic process, but is manually invoked. This can be useful for pre-upgrade
-backups
+Manual backups are useful before an upgrade. `database backup` uses gzip by default and writes to the filename you
+supply. Use `.json.gz` for gzip backups. `database restore` selects gzip from the lowercase `.gz` suffix and treats
+other filenames as uncompressed. If an existing backup contains gzip data but ends in `.json`, rename it to `.json.gz`
+before restoring. If you set `compression = "nocompression"` in `[online_backup]`, use `.json` for the uncompressed
+backup.
 
-To take the backup (assuming our docker environment) you first need to stop the instance:
-
-```bash
-docker stop <container name>
-docker run --rm -i -t -v kanidmd:/data -v kanidmd_backups:/backup \
-    kanidm/server:latest /sbin/kanidmd database backup -c /data/server.toml \
-    /backup/kanidm.backup.json
-docker start <container name>
-```
-
-You can then restart your instance. DO NOT modify the backup.json as it may introduce data errors into your instance.
-
-To restore from the backup, first externally isolate the installation from DCR traffic before starting any service.
-Complete the [DCR recovery procedure](#dcr-recovery-after-restore-or-a-physical-copy) before reopening DCR:
+Set `KANIDM_CONTAINER` to the service container name. Set `KANIDM_SERVER_IMAGE` to the running service's image for
+backup, or to the exact image that created the backup for restore.
 
 ```bash
-docker stop <container name>
+docker stop "$KANIDM_CONTAINER"
 docker run --rm -i -t -v kanidmd:/data -v kanidmd_backups:/backup \
-    kanidm/server:latest /sbin/kanidmd database restore -c /data/server.toml \
-    /backup/kanidm.backup.json
-# Complete the isolated DCR recovery procedure below before restoring DCR traffic.
-docker start <container name>
+    "$KANIDM_SERVER_IMAGE" /sbin/kanidmd database backup -c /data/server.toml \
+    /backup/kanidm.backup.json.gz
 ```
+
+Confirm that the command reports `Backup success!` before running `docker start "$KANIDM_CONTAINER"`. Keep the backup
+contents intact.
+
+To restore, externally isolate the installation from DCR traffic and run the following with the instance stopped.
+
+```bash
+docker stop "$KANIDM_CONTAINER"
+docker run --rm -i -t -v kanidmd:/data -v kanidmd_backups:/backup:ro \
+    "$KANIDM_SERVER_IMAGE" /sbin/kanidmd database restore -c /data/server.toml \
+    /backup/kanidm.backup.json.gz
+```
+
+A restore into a fresh database can log `no such table: id2entry` during initialization. Confirm that restore exits
+successfully and reports `Restore Success!`. While the instance is still stopped, run `database verify` with the same
+image and configuration and confirm it reports `Verification passed!`.
+
+Keep the instance isolated from DCR traffic when starting it. Complete the
+[DCR recovery procedure](#dcr-recovery-after-restore-or-a-physical-copy) before reopening DCR traffic.
 
 ## Method 3 - Manual Database Copy
 

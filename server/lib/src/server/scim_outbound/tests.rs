@@ -408,8 +408,20 @@ fn activation(ca: &TestCa) -> ActivationStore {
 }
 
 fn writer(server: &QueryServer, ca: &TestCa) -> Writer {
+    writer_for(server, ca, [DEST])
+}
+
+fn writer_for(
+    server: &QueryServer,
+    ca: &TestCa,
+    destinations: impl IntoIterator<Item = Uuid>,
+) -> Writer {
     let pem = std::fs::read(ca.certificate_path()).unwrap();
-    Writer::new(server.clone(), activation(ca), Some(pem))
+    let trusted_cas = destinations
+        .into_iter()
+        .map(|destination| (destination, pem.clone()))
+        .collect();
+    Writer::new(server.clone(), activation(ca), trusted_cas)
 }
 
 fn active(row: &Option<Assignment>) -> Option<bool> {
@@ -1738,7 +1750,7 @@ async fn unregistered_schema_is_inert(server: &QueryServer) {
     drop(tx);
     let dir = tempfile::tempdir().unwrap();
     let store = ActivationStore::for_database(&dir.path().join("kanidm.db"));
-    let writer = Writer::new(server.clone(), store, None);
+    let writer = Writer::new(server.clone(), store, BTreeMap::new());
     let Report { stopped, .. } = writer.reconcile(DEST).await;
     assert_eq!(
         stopped,

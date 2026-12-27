@@ -564,6 +564,37 @@ async fn enable_after_purge_cannot_borrow_another_rules_removal(server: &QuerySe
 }
 
 #[qs_test]
+async fn private_ca_is_scoped_to_its_destination(server: &QueryServer) {
+    let mut lab = Lab::start(server, Behaviour::default()).await;
+    let actor = lab.operator().await;
+    let revision = lab.revision().await;
+
+    // This exact CA is configured for another UUID. The active destination uses platform trust.
+    lab.writer = writer_for(server, &lab.ca, [Uuid::new_v4()]);
+    assert_eq!(
+        lab.writer.reconcile(DEST).await.stopped,
+        Some(Stopped::Unreachable)
+    );
+    assert!(matches!(
+        lab.administer(&actor, Command::TestCredential { revision })
+            .await,
+        Ok(Reply::WriterBlocked(WriterBlock::Unavailable))
+    ));
+    assert!(lab.proxy.events().is_empty());
+    assert_eq!(lab.count(STAFF_ID), 0);
+
+    // Correct scoping verifies the credential and clears the failure for the same configuration.
+    lab.restart();
+    assert!(matches!(
+        lab.administer(&actor, Command::TestCredential { revision })
+            .await,
+        Ok(Reply::CredentialVerified)
+    ));
+    assert_eq!(lab.pass().await.get(&STAFF_ID), Some(&Status::Settled));
+    assert_eq!(lab.count(STAFF_ID), 1);
+}
+
+#[qs_test]
 async fn probes_and_retries_obey_pause_and_disable(server: &QueryServer) {
     let lab = Lab::start(server, Behaviour::default()).await;
     let actor = lab.operator().await;

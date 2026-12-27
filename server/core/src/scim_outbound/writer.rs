@@ -278,8 +278,8 @@ enum Step {
 pub struct Writer {
     server: QueryServer,
     activation: ActivationStore,
-    /// The only CAs to trust, instead of those of the system.
-    trusted_cas: Option<Vec<u8>>,
+    /// Configured destinations use only their own CA bundle.
+    trusted_cas: BTreeMap<Uuid, Vec<u8>>,
     probes: std::sync::Mutex<BTreeMap<Uuid, (Uuid, CredentialTest)>>,
     /// Two passes for one destination would misread each other's requests as uncertain.
     passes: Mutex<BTreeMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
@@ -347,7 +347,7 @@ impl Writer {
     pub fn new(
         server: QueryServer,
         activation: ActivationStore,
-        trusted_cas: Option<Vec<u8>>,
+        trusted_cas: BTreeMap<Uuid, Vec<u8>>,
     ) -> Self {
         Writer {
             server,
@@ -481,7 +481,7 @@ impl Writer {
         self.authorise(tx.scim_outbound_replica(), &config, &health, purpose)?;
         let token = token.ok_or(Stopped::NoCredential)?;
         drop(tx);
-        let trusted = match &self.trusted_cas {
+        let trusted = match self.trusted_cas.get(&destination) {
             Some(pem) => TrustedCas::Only(pem),
             None => TrustedCas::System,
         };

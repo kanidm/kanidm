@@ -724,7 +724,7 @@ async fn slow_destination_does_not_delay_another(server: &QueryServer) {
     let config = config.change(&mut tx, Change::Designate(replica)).unwrap();
     tx.commit().unwrap();
 
-    let background = Arc::new(writer(server, &lab.ca));
+    let background = Arc::new(writer_for(server, &lab.ca, [DEST, OTHER_DEST]));
     let generation = config.designation.unwrap().generation;
     background.activate(OTHER_DEST, generation).await.unwrap();
     enable_if_disabled(server, &background, OTHER_DEST).await;
@@ -769,7 +769,9 @@ async fn slow_destination_does_not_delay_another(server: &QueryServer) {
     // The outcome was recorded, so this wasn't cut off.
     assert!(attempt.observed_at.is_some());
 
-    let report = writer(server, &lab.ca).reconcile(OTHER_DEST).await;
+    let report = writer_for(server, &lab.ca, [OTHER_DEST])
+        .reconcile(OTHER_DEST)
+        .await;
     assert_eq!(report.stopped, None);
     assert!(report
         .assignments
