@@ -47,7 +47,7 @@ use reqwest::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::error::Error as SerdeJsonError;
 use serde_urlencoded::ser::Error as UrlEncodeError;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, OnceCell, RwLock};
 use url::Url;
 use uuid::Uuid;
 use webauthn_rs_proto::{
@@ -60,12 +60,14 @@ mod feature;
 mod group;
 mod message;
 mod oauth;
+mod oauth_registration;
 mod person;
 mod schema;
 mod scim;
 mod service_account;
 mod sync_account;
 mod system;
+pub use oauth_registration::Oauth2RegistrationRevocation;
 
 const EXPECT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -183,6 +185,7 @@ impl Display for KanidmClientBuilder {
 #[derive(Debug)]
 pub struct KanidmClient {
     pub(crate) client: reqwest::Client,
+    registration_mutation_client: OnceCell<reqwest::Client>,
     client_cookies: Arc<Jar>,
     pub(crate) addr: String,
     pub(crate) origin: Url,
@@ -519,7 +522,39 @@ impl KanidmClientBuilder {
         self.display_warnings(&address);
 
         let client_cookies = Arc::new(Jar::default());
+        let client = self
+            .http_client_builder(&client_cookies)
+            .build()
+            .map_err(ClientError::Transport)?;
 
+        // Now get the origin.
+        #[allow(clippy::expect_used)]
+        let uri = Url::parse(&address).expect("failed to parse address");
+
+        #[allow(clippy::expect_used)]
+        let origin =
+            Url::parse(&uri.origin().ascii_serialization()).expect("failed to parse origin");
+
+        let token_cache_path = match self.token_cache_path.clone() {
+            Some(val) => val.to_string(),
+            None => CLIENT_TOKEN_CACHE.to_string(),
+        };
+
+        Ok(KanidmClient {
+            client,
+            registration_mutation_client: OnceCell::new(),
+            client_cookies,
+            addr: address,
+            builder: self,
+            bearer_token: RwLock::new(None),
+            auth_session_id: RwLock::new(None),
+            origin,
+            check_version: Mutex::new(true),
+            token_cache_path,
+        })
+    }
+
+    fn http_client_builder(&self, client_cookies: &Arc<Jar>) -> reqwest::ClientBuilder {
         let mut client_builder = reqwest::Client::builder()
             .user_agent(KanidmClientBuilder::user_agent())
             // We don't directly use cookies, but it may be required for load balancers that
@@ -553,37 +588,10 @@ impl KanidmClientBuilder {
             None => client_builder,
         };
 
-        let client_builder = match &self.request_timeout {
+        match &self.request_timeout {
             Some(secs) => client_builder.timeout(Duration::from_secs(*secs)),
             None => client_builder,
-        };
-
-        let client = client_builder.build().map_err(ClientError::Transport)?;
-
-        // Now get the origin.
-        #[allow(clippy::expect_used)]
-        let uri = Url::parse(&address).expect("failed to parse address");
-
-        #[allow(clippy::expect_used)]
-        let origin =
-            Url::parse(&uri.origin().ascii_serialization()).expect("failed to parse origin");
-
-        let token_cache_path = match self.token_cache_path.clone() {
-            Some(val) => val.to_string(),
-            None => CLIENT_TOKEN_CACHE.to_string(),
-        };
-
-        Ok(KanidmClient {
-            client,
-            client_cookies,
-            addr: address,
-            builder: self,
-            bearer_token: RwLock::new(None),
-            auth_session_id: RwLock::new(None),
-            origin,
-            check_version: Mutex::new(true),
-            token_cache_path,
-        })
+        }
     }
 }
 
@@ -850,7 +858,24 @@ impl KanidmClient {
         dest: &str,
         request: R,
     ) -> Result<T, ClientError> {
-        let response = self.client.post(self.make_url(dest)).json(&request);
+        let response = self.send_post_request(&self.client, dest, request).await?;
+        self.expect_version(&response).await;
+        let opid = self.get_kopid_from_response(&response);
+
+        self.ok_or_clienterror(&opid, response)
+            .await?
+            .json()
+            .await
+            .map_err(|e| ClientError::JsonDecode(e, opid))
+    }
+
+    async fn send_post_request<R: Serialize>(
+        &self,
+        client: &reqwest::Client,
+        dest: &str,
+        request: R,
+    ) -> Result<Response, ClientError> {
+        let response = client.post(self.make_url(dest)).json(&request);
 
         let response = {
             let tguard = self.bearer_token.read().await;
@@ -861,20 +886,10 @@ impl KanidmClient {
             }
         };
 
-        let response = response
+        response
             .send()
             .await
-            .map_err(|err| self.handle_response_error(err))?;
-
-        self.expect_version(&response).await;
-
-        let opid = self.get_kopid_from_response(&response);
-
-        self.ok_or_clienterror(&opid, response)
-            .await?
-            .json()
-            .await
-            .map_err(|e| ClientError::JsonDecode(e, opid))
+            .map_err(|err| self.handle_response_error(err))
     }
 
     async fn perform_put_request<R: Serialize, T: DeserializeOwned>(

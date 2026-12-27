@@ -310,6 +310,38 @@ can appear after the snapshot. Do not claim immediate disconnection or automatic
 continuing containment, remove the affected user's eligibility or disable DCR on the parent. Check revocation during
 refresh and online validation, including introspection and UserInfo. Allow cleanup after access ends.
 
+### CLI administration
+
+Use `kanidm system oauth2 dcr status "$resource_server"` to inspect the policy, its generation and the eligibility
+visible to your session. Use `enable` with an explicit `--profile` (`interactive` or `background_dpop`) and `--scope`
+for each permitted scope. Repeat `--eligible` for each eligible person or group UUID. With no eligible UUIDs, nobody can
+authorise. `set-scopes`, `update-eligible` and `disable` require the generation returned by `status`. A stock 1.13
+server returns HTTP 404 for these operations because the experimental schema requires a synthetic fixture. Writes use
+the normal CLI reauthentication flow.
+
+If a write's result is unconfirmed, check the current policy with `status` or review the grant inventory with `grants`
+before submitting another change.
+
+List grants with `kanidm system oauth2 dcr grants "$resource_server"`. Use `--registration` or `--person` to filter by
+UUID and `--include-inactive` to include retained blocked, expired and revoked grants. Each page shows the answering
+replica, observation time, whether the result may omit other grants and counts across the visible matching records. Use
+the printed `--after` cursor and the same filters for subsequent calls. The view reflects retained session records. Use
+server audit logs for events beyond that retention window. For scripts, pass `--output json`.
+
+To revoke a registration's current grants, list every page with `--registration "$registration" --include-inactive` and
+omit `--person`. Review on one replica, checking the replica and visibility reported on each page. Pass every pending,
+active and blocked grant UUID from that review as a separate `--reviewed-grant` argument.
+
+```bash
+kanidm system oauth2 dcr revoke-registration "$resource_server" \
+  --registration "$registration" --reviewed-grant "$first_grant" --reviewed-grant "$second_grant"
+```
+
+The server checks the caller's authority and the reviewed set before changing any grant. If the server reports a
+conflict, review the inventory afresh. The command submits the specified set once and reports the committed count,
+observation time and operation ID. A zero count means no open grants remained in that server's transaction. The
+registration can receive new consent. Check the inventory again after replication converges.
+
 ## First release policy
 
 ### Administrator control

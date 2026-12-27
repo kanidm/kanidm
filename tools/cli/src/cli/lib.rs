@@ -25,6 +25,7 @@ use uuid::Uuid;
 include!("../opt/kanidm.rs");
 
 mod common;
+mod dcr;
 mod domain;
 mod graph;
 mod group;
@@ -151,7 +152,12 @@ impl SystemOpt {
             SystemOpt::Application { commands } => commands.exec(opt).await,
             SystemOpt::PwBadlist { commands } => commands.exec(opt).await,
             SystemOpt::DeniedNames { commands } => commands.exec(opt).await,
-            SystemOpt::Oauth2 { commands } => commands.exec(opt).await,
+            SystemOpt::Oauth2 {
+                commands: Oauth2Commands::Dcr(command),
+            } => command.exec(&opt).await,
+            SystemOpt::Oauth2 {
+                commands: Oauth2Commands::Client(command),
+            } => command.exec(opt).await,
             SystemOpt::Domain { commands } => commands.exec(opt).await,
             SystemOpt::Message { commands } => commands.exec(opt).await,
             SystemOpt::Feature { commands } => commands.exec(opt).await,
