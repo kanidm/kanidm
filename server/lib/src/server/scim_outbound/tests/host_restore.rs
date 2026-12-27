@@ -204,7 +204,7 @@ async fn fenced_host_copy_retains_pending_suspension() {
         assert!(matches!(
             lab.administer(&operator, activate(status.revision, previous.generation))
                 .await,
-            Ok(Reply::WriterBlocked(WriterBlock::Unavailable))
+            Ok(Reply::WriterBlocked(WriterBlock::Retired))
         ));
         assert_silent(&lab, Stopped::NotActivated).await;
         lab.administer(

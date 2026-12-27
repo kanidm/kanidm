@@ -131,6 +131,12 @@ routing or disclosure of directory data to that destination.
 | Manage membership or edit a person                                  | Preserve existing group delegation, approval requirements and attribute permissions. These grant no permission to configure provisioning.    |
 | View status, explain or reconcile                                   | Check status and source visibility for explanations. Require separate retry authority for reconciliation.                                    |
 
+At domain level 1.14, `system_admins` and `idm_admins` hold every destination permission, as they do for OAuth2
+clients. The permissions make no person or group visible. A rule still accepts only sources that the caller can see, so
+the default `admin` account can configure a destination but cannot add a person. `idm_admin` can do both. To separate
+these duties, change the receivers of the outbound SCIM access control profiles. As with other built-in profiles, a
+migration that sets them again also restores these defaults, so check them after an upgrade.
+
 ### Destination policy API handoff
 
 #### Navigation and destination catalog
@@ -153,11 +159,27 @@ returns HTTP 404. An example response with one visible destination follows.
       "name": "Mail provisioning",
       "revision": "00000000-0000-4000-8000-000000000002",
       "enabled": false,
-      "paused": false
+      "paused": false,
+      "endpoint": "https://scim.example.org/scim/v2",
+      "designation": null,
+      "local_activation": "not_designated",
+      "health": {
+        "seen_at": null,
+        "completed_at": null,
+        "held": 0,
+        "unresolved": 0,
+        "suspension_due_since": null,
+        "failure": null,
+        "recovery_required": false,
+        "drained": false
+      }
     }
   ]
 }
 ```
+
+These fields have the same values and visibility as in the status, so a list needs no request for each destination.
+`endpoint` is `null` unless the caller can configure the destination or its credential in the current session.
 
 #### Creation, names and status
 
@@ -223,6 +245,14 @@ Read the returned `applied.destination` with `POST /v1/scim_outbound/{destinatio
 }
 ```
 
+The status also reports these values.
+
+| Field | Meaning |
+| ----- | ------- |
+| `last_credential_test` | `null`, or `at` in Unix seconds and `verified`. `verified` is `false` if the provider refused the credential or did not answer. Each server remembers its own last test of the current revision until it restarts. Requires credential authority. |
+| `active_people` | The number of people with an active account, as last confirmed by the provider. A person with two accounts counts once. An account that somebody suspended in the application stops counting once the writer has read it, and counts again after somebody activates it there. |
+| `active_accounts` | The number of active accounts for each rule UUID. `null` unless the caller can see every source and mapping, as for `rules`. |
+
 Both policy objects have the same four required fields. For an authorised create with the schema available, malformed
 JSON or an invalid policy returns HTTP 400 with `"invalidvaluestate"` and leaves the destination uncreated.
 `status.policy` is `null` when hidden by the existing visibility checks.
@@ -245,7 +275,7 @@ proceed when the writer independently verifies the linked User's identity. In `c
 Enable the existing alias editors only when `status.policy?.email_mode === "managed_aliases"` and the active editing
 session, effective rule and routing rights, source permissions and retirement checks permit the operation. The server
 verifies the same decisions on mutation. The browser reads policy through status and preserves `null` when it is
-hidden. Create destinations through the HTTP API with a policy that remains fixed after creation.
+hidden. The browser asks for the policy when it creates a destination, and shows it as fixed afterwards.
 
 The server reads legacy forms in creation requests and stored destination records. `"Generic"` maps to
 `unrestricted`, `[]`, `contacts` and `false`. `{"Stalwart":{"domains":[...]}}` maps to `email`, those
@@ -370,10 +400,12 @@ qualification paths. An ordinary unchanged edit, enable or recovery does not ren
 
 Repair may remove a saved source or retire its rule when an authoritative any-state directory lookup proves the source
 recycled, tombstoned or absent. Destination assignment authority, or rule and group authority, still applies. A live
-hidden source cannot use this exception, and an unknown source cannot be added. A retired rule permits only removal of
-saved selectors, preserving mappings and retirement. Repair visibility alone does not satisfy enable or recovery checks.
-Configuration authority continues to expose Pause independently of rule visibility. The server reports `access.enable`
-separately for the saved-rule visibility and removal evidence needed by Enable and Recovery.
+hidden source cannot use this exception, and an unknown source cannot be added. If several sources are gone, a change
+that only removes sources, alias selectors or aliases may keep the others, so that each can be removed by itself. Any
+other change to a rule that keeps such a source is refused. A retired rule permits only removal of saved selectors,
+preserving mappings and retirement. Repair visibility alone does not satisfy enable or recovery checks. Configuration
+authority continues to expose Pause independently of rule visibility. The server reports `access.enable` separately for
+the saved-rule visibility and removal evidence needed by Enable and Recovery.
 
 **Enforcement.** Preserve the caller's identity, scope, target and attribute checks through the write actor and query
 transaction. Use `effective_permission_check` in `server/lib/src/server/access/mod.rs` to provide effective access
@@ -393,7 +425,8 @@ loss of authority between preview and commit. Verify unchanged state and no outb
 built-in transformations. Use group membership to decide which rules apply. Templates have no conditionals, arbitrary
 expressions or scripts.
 
-Select the Staff group as an assignment source. Under **Login mapping**, choose **Template** and enter the following.
+On the page of a rule under **Provisioning**, add the Staff group to **Who gets an account**. Under **Account**, choose
+**Own pattern** for the username and enter the following.
 
 ```text
 {ext_firstname|remove_whitespace|lowercase}.{ext_lastname|remove_whitespace|lowercase}@example.org
@@ -907,7 +940,11 @@ shows how it reached a decision and can change the target. Separate those action
   confirmed provider observations. Show the observation time, qualifying paths, mapping issues, managed differences,
   outstanding work and predicted actions within the caller's permissions. Distinguish incomplete evidence from a
   confirmed removal. Hide protected inputs and any derived values or reasons that would reveal them. Never contact the
-  destination, allocate a link or enqueue work.
+  destination, allocate a link or enqueue work. The action is what the last confirmed state asks for, such as
+  `PendingReinstatement` for a suspended account whose person qualifies again. Every assigned account also has the
+  issue `UnknownClaims`, because only the writer can check what else exists at the provider. Logins and aliases that
+  earlier requests reserved take part in the decision. If they include those of a live person who is hidden from the
+  caller then there is no explanation at all, whether or not they collide.
 - **Reconcile now** requires separate retry authority over the target. Ask the designated writer to re-evaluate the
   assignment using current data and permissions. Honour quarantine, writer authority and uncertain outcomes. Report
   queued, blocked or completed status. Never replay a preview or previously failed request.

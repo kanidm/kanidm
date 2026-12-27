@@ -89,6 +89,11 @@ impl DestinationAccess {
         permits(&self.0.search, &right.into())
     }
 
+    /// Those who manage a credential must know where it is sent.
+    fn endpoint(&self, config: &Config) -> Option<url::Url> {
+        (self.can(CONFIGURE) || self.can(CREDENTIAL)).then(|| config.endpoint.clone())
+    }
+
     // A search grant for an extension on this destination allows its use
     // here only. It grants neither person visibility nor routing/display.
     fn allows_extensions(&self, value: &Mapping) -> bool {

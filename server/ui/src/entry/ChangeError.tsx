@@ -10,14 +10,20 @@ export function ChangeError({
   error,
   refused,
   invalid,
+  text = null,
 }: {
   error: Error;
   refused: string;
   /** Shown if the server can't accept the change, in place of a general text. */
   invalid?: string | undefined;
+  /** Shown in place of all other texts. */
+  text?: string | null;
 }) {
   const { t } = useTranslation();
   const status = error instanceof ApiError ? error.status : null;
+  if (text !== null) {
+    return <Note>{text}</Note>;
+  }
   if (status === 403) {
     return <Note>{refused}</Note>;
   }

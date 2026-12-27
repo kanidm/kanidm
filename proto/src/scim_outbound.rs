@@ -371,7 +371,7 @@ pub struct EffectiveAccess {
     pub retry: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalActivation {
     Active,
@@ -387,6 +387,9 @@ pub enum WriterBlock {
     Paused,
     Inactive,
     NotDesignated,
+    /// This server was stopped for good or restored since it was designated, so it needs a new
+    /// designation.
+    Retired,
     Unavailable,
     CredentialRejected,
     Held,
@@ -417,7 +420,7 @@ pub struct Failure {
 }
 
 /// The writer's last known progress, from its replicated records. Times are Unix seconds.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Health {
     /// An active writer updates this at least every hour, even without work. If it is much older
     /// then the writer has stopped, or its changes don't reach this server.
@@ -439,6 +442,14 @@ pub struct Health {
     pub drained: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialTest {
+    /// Unix seconds.
+    pub at: u64,
+    /// Whether the provider answered and accepted the credential.
+    pub verified: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Status {
     pub destination: Uuid,
@@ -451,8 +462,8 @@ pub struct Status {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_replica: Option<Uuid>,
     pub local_activation: LocalActivation,
-    /// Last completed credential probe on this process at this revision, in Unix seconds.
-    pub last_credential_test: Option<u64>,
+    /// Last completed credential probe on this process at this revision.
+    pub last_credential_test: Option<CredentialTest>,
     pub configured: bool,
     /// Credential administrators must be able to verify the bound endpoint.
     pub endpoint: Option<Url>,
@@ -461,6 +472,10 @@ pub struct Status {
     pub loss_threshold: u32,
     pub pending_suspensions: usize,
     pub outstanding: usize,
+    /// People with an active account, as far as the provider has confirmed.
+    pub active_people: usize,
+    /// The active accounts of each rule. Omitted unless the caller sees every source and mapping.
+    pub active_accounts: Option<BTreeMap<Uuid, usize>>,
     pub health: Health,
     pub access: EffectiveAccess,
     /// Omitted if any source or mapping is not visible.
@@ -479,6 +494,11 @@ pub struct DestinationSummary {
     pub revision: Uuid,
     pub enabled: bool,
     pub paused: bool,
+    /// Omitted as in [`Status`].
+    pub endpoint: Option<Url>,
+    pub designation: Option<Designation>,
+    pub local_activation: LocalActivation,
+    pub health: Health,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -541,6 +561,8 @@ pub struct Explanation {
     pub assignment: Uuid,
     pub eligibility: Eligibility,
     pub paths: BTreeSet<Source>,
+    /// What the last confirmed state of the account asks for. This isn't read from the provider
+    /// now, so every assigned account has the issue `UnknownClaims`. The writer checks again.
     pub action: Action,
     pub issues: Vec<Issue>,
     pub warnings: Vec<Issue>,
@@ -656,6 +678,10 @@ mod tests {
                 revision,
                 enabled: false,
                 paused: true,
+                endpoint: None,
+                designation: None,
+                local_activation: LocalActivation::NotDesignated,
+                health: Health::default(),
             }],
         };
         let wire = json!({ "destinations": [{
@@ -664,6 +690,19 @@ mod tests {
             "revision": revision,
             "enabled": false,
             "paused": true,
+            "endpoint": null,
+            "designation": null,
+            "local_activation": "not_designated",
+            "health": {
+                "seen_at": null,
+                "completed_at": null,
+                "held": 0,
+                "unresolved": 0,
+                "suspension_due_since": null,
+                "failure": null,
+                "recovery_required": false,
+                "drained": false,
+            },
         }] });
         assert_eq!(serde_json::to_value(&destinations).unwrap(), wire);
         assert_eq!(

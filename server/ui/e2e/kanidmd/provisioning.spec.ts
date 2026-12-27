@@ -1,22 +1,25 @@
 import type { Page } from "@playwright/test";
 import { CLIENT_ORIGIN, LOCK_PORT } from "../../dev/settings.ts";
-import type { AddressPolicy, Status } from "../../src/api/scimOutbound.ts";
+import type { Status, Summary } from "../../src/api/scimOutbound.ts";
 import { expect, logins, test } from "./accounts.ts";
-import { button, field, signIn } from "./pages.ts";
+import { button, field, heading, signIn, unlock } from "./pages.ts";
 
-// Run only with the guarded schema in the disposable daemon. No provider or assignments.
-// SCIM_OUTBOUND_REHEARSAL=1 pnpm test:kanidmd provisioning
-test.skip(process.env["SCIM_OUTBOUND_REHEARSAL"] !== "1", "Requires the 1.14 rehearsal daemon");
+// Run only with a kanidmd that has the schema for outbound SCIM, which is not released. The README
+// says how. No application answers, so nobody gets an account.
+test.skip(process.env["SCIM_OUTBOUND_REHEARSAL"] !== "1", "Requires the rehearsal kanidmd");
 test.use({ trace: "off" });
 
 const api = "/v1/scim_outbound";
-const headers = { Origin: CLIENT_ORIGIN };
-const policy: AddressPolicy = {
+const headers = { Origin: CLIENT_ORIGIN, "Content-Type": "application/json" };
+const POLICY = {
   username_format: "email",
-  allowed_domains: ["example.org"],
+  allowed_domains: ["example.com"],
   email_mode: "managed_aliases",
-  one_per_person_per_domain: false,
+  one_per_person_per_domain: true,
 };
+
+const query = (page: Page, destination: string, body: string) =>
+  page.request.post(`${api}/${destination}/_query`, { headers, data: JSON.stringify(body) });
 
 async function readStatus(page: Page, destination: string): Promise<Status> {
   const response = await query(page, destination, "status");
@@ -24,11 +27,10 @@ async function readStatus(page: Page, destination: string): Promise<Status> {
   return (await response.json()).status;
 }
 
-function query(page: Page, destination: string, command: "status" | "details" | "preview_enable") {
-  return page.request.post(`${api}/${destination}/_query`, {
-    headers: { ...headers, "Content-Type": "application/json" },
-    data: JSON.stringify(command),
-  });
+async function readList(page: Page): Promise<Summary[]> {
+  const response = await page.request.get(api);
+  expect(response.status()).toBe(200);
+  return (await response.json()).destinations;
 }
 
 async function signOut(page: Page) {
@@ -36,121 +38,113 @@ async function signOut(page: Page) {
   await expect(page.getByRole("heading", { name: "You're signed out" })).toBeVisible();
 }
 
-test("the domain administrator can enable the writer but an unlocked person cannot", async ({
+test("somebody with permission can manage a destination, and an unlocked person cannot", async ({
   page,
 }) => {
-  const { domainAdministrator, person } = logins();
-  await signIn(page, domainAdministrator);
-  const menu = page.getByRole("navigation", { name: "Main menu" });
-  const provisioning = menu.getByRole("link", { name: "Outbound SCIM" });
-  await expect(provisioning).toBeVisible();
+  const { administrator, person } = logins();
+  const dialog = page.getByRole("dialog");
+  const inDialog = (name: string) => dialog.getByRole("button", { name, exact: true });
+  const link = page.getByRole("link", { name: "Provisioning", exact: true }).first();
+  const tab = (name: string) => page.getByRole("tab", { name, exact: true });
+  const main = page.getByRole("main");
   // The harness holds this loopback port and closes every incoming connection.
   const endpoint = `https://127.0.0.1:${LOCK_PORT}/scim/v2`;
-  const rejected = await page.request.post(api, {
-    headers,
-    data: { command: { create: { endpoint, policy: { ...policy, allowed_domains: [] } } } },
-  });
-  expect(rejected.status()).toBe(400);
-  const name = "Synthetic provisioning";
-  const created = await page.request.post(api, {
-    headers,
-    data: { command: { create: { name, endpoint, policy } } },
-  });
-  expect(created.status()).toBe(200);
-  const { destination, revision }: { destination: string; revision: string } = (
-    await created.json()
-  ).applied;
-  const readList = () => page.request.get(api);
-  const list = await readList();
-  expect(list.status()).toBe(200);
-  expect((await list.json()).destinations).toContainEqual({
-    destination,
-    name,
-    revision,
-    enabled: false,
-    paused: false,
-  });
-  const path = `/ui/scim-outbound/${destination}`;
-  expect(await readStatus(page, destination)).toMatchObject({ name, policy, revision });
-  const renamed = "Renamed provisioning";
-  const rename = await page.request.post(api, {
-    headers,
-    data: { destination, command: { rename_destination: { revision, name: renamed } } },
-  });
-  expect(rename.status()).toBe(200);
-  const updated = (await rename.json()).applied;
-  expect(updated.destination).toBe(destination);
-  expect(updated.revision).not.toBe(revision);
+
+  await signIn(page, administrator);
+  await link.click();
+  await button(page, "New destination").click();
+  await field(page, "Name").fill("Rehearsal");
+  await field(page, "SCIM address").fill(endpoint);
+  await dialog.getByLabel("Usernames there").selectOption("Email addresses");
+  await field(page, "Allowed domains").fill("example.com");
+  await dialog.getByLabel("Extra addresses").selectOption("Managed here");
+  await dialog.getByLabel("Accounts for one person").selectOption("At most one in each domain");
+  await inDialog("Create").click();
+  await expect(heading(page)).toHaveText("Rehearsal");
+  const path = new URL(page.url()).pathname;
+  const destination = path.split("/").at(-1) ?? "";
+  const turnOn = button(page, "Turn on");
   expect(await readStatus(page, destination)).toMatchObject({
-    name: renamed,
-    policy,
-    revision: updated.revision,
+    name: "Rehearsal",
+    endpoint,
+    policy: POLICY,
   });
-  const renamedList = await readList();
-  expect(renamedList.status()).toBe(200);
-  expect((await renamedList.json()).destinations).toContainEqual({
-    ...updated,
-    name: renamed,
-    enabled: false,
-    paused: false,
-  });
+
+  await button(page, "Add token").click();
+  await dialog.getByLabel("Where the token comes from").selectOption("Generate one here");
+  await expect(dialog.getByText(/^[\w-]{43}$/)).toBeVisible();
+  await inDialog("Save").click();
+  await expect(dialog).toHaveCount(0);
+  await button(page, "Add rule").click();
+  await field(page, "Name").fill("Staff");
+  await inDialog("Create").click();
+  await expect(heading(page)).toHaveText("Staff");
+  const rulePath = new URL(page.url()).pathname;
+  const rule = rulePath.split("/").at(-1) ?? "";
+  await button(page, "Add").click();
+  await field(page, "Name").fill("nobody");
+  await inDialog("Add").click();
+  await expect(dialog).toContainText("No person or group has this name.");
+  await field(page, "Name").fill("");
+  await field(page, "Name").click();
+  await page.getByRole("option", { name: "Alice" }).click();
+  await expect(field(page, "Name")).toHaveValue(person.username);
+  await inDialog("Add").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(main.getByRole("link", { name: "Alice" })).toBeVisible();
+  await button(page, "Add address").click();
+  // People can change their name, and could take somebody else's address with it.
+  await field(page, "Address").fill("help.{name}@example.com");
+  await inDialog("Add").click();
+  await expect(dialog).toContainText("uses a value that people can change themselves");
+  await field(page, "Address").fill("office@example.com");
+  await dialog.getByLabel("Who gets it").selectOption("Only members of one group");
+  await field(page, "Group").fill("idm_all_acc");
+  await page.getByRole("option", { name: "idm_all_accounts" }).click();
+  await inDialog("Add").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(main).toContainText("office@example.comOnly members of idm_all_accounts.");
   await page.goto(path);
-  const enable = button(page, "Enable provisioning");
-  await expect(page.getByText("Disabled", { exact: true })).toBeVisible();
-  await expect(page.getByText("Email usernames · Managed aliases")).toBeVisible();
-  await expect(page.getByText("example.org", { exact: true })).toBeVisible();
-  await expect(page.getByText("Per-person limit in each primary domain")).toHaveCount(1);
-  await expect(enable).toHaveCount(0);
-  await field(page, "New provider credential").fill("synthetic-only");
-  await button(page, "Set credential").press("Enter");
-  await expect(button(page, "Replace credential")).toBeVisible();
-  const replica = (await readStatus(page, destination)).local_replica;
-  if (!replica) throw new Error("Missing responding replica UUID");
-  await expect(page.getByText("Responding replica UUID")).toContainText(replica);
-  await field(page, "Writer replica UUID").fill(replica);
-  await page.getByLabel(/Issue a new writer generation/).check();
-  await button(page, "Designate writer").press("Enter");
-  await page.getByLabel(/I verified that any previous writer is isolated/).check();
-  await expect(enable).toHaveCount(0);
-  await button(page, "Activate local writer").press("Enter");
-  await expect(enable).toBeVisible();
+  await expect(turnOn).toHaveCount(0);
+  await button(page, "Use this server").click();
+  await inDialog("Use this server").click();
+  await expect(turnOn).toBeVisible();
+
+  await tab("Connection").click();
+  await button(page, "Edit").click();
+  await field(page, "Name").fill("Renamed");
+  await button(page, "Save").click();
+  await expect(heading(page)).toHaveText("Renamed");
+  await expect(main).toContainText("Allowed domainsexample.com");
 
   const before = await readStatus(page, destination);
-  expect(before).toMatchObject({
+  expect(before).toMatchObject({ enabled: false, configured: true, local_activation: "active" });
+  expect(await readList(page)).toContainEqual({
+    destination,
+    name: "Renamed",
+    revision: before.revision,
     enabled: false,
-    configured: true,
-    local_activation: "active",
+    paused: false,
     endpoint,
+    designation: before.designation,
+    local_activation: "active",
+    health: before.health,
   });
-  expect(before.rules).toEqual({});
-  const enablePreview = await query(page, destination, "preview_enable");
-  expect(enablePreview.status()).toBe(200);
-  expect(await enablePreview.json()).toEqual({
-    enable_preview: { revision: before.revision, accounts: [] },
-  });
-  const details = await query(page, destination, "details");
-  expect(details.status()).toBe(200);
-  expect(await details.json()).toMatchObject({
-    details: { revision: before.revision, outstanding: [], pending_suspensions: [] },
-  });
+  expect(before).toMatchObject({ active_people: 0, active_accounts: { [rule]: 0 } });
   const command = {
     enable: { revision: before.revision, generation: before.designation!.generation },
   };
   await signOut(page);
   await signIn(page, person);
+  await expect(link).toHaveCount(0);
   await page.goto(path);
-  await expect(page.getByRole("alert")).toContainText("unavailable or hidden");
-  await expect(provisioning).toHaveCount(0);
-  await expect(enable).toHaveCount(0);
-  await expect(page.getByText(replica)).toHaveCount(0);
-  const hiddenList = await readList();
-  expect(hiddenList.status()).toBe(200);
-  expect(await hiddenList.json()).toEqual({ destinations: [] });
-  for (const read of ["details", "preview_enable"] as const) {
-    expect((await query(page, destination, read)).status()).toBe(404);
+  await expect(heading(page)).toHaveText("Destination not found");
+  expect(await readList(page)).toEqual([]);
+  for (const kind of ["status", "details", "preview_enable"]) {
+    expect((await query(page, destination, kind)).status()).toBe(404);
   }
-  // The regular user's page has no enable control. Send the same request from this
-  // browser session to exercise the server's independent checks before and after unlock.
+  // The page offers this person nothing. Send the same request from their browser session, to
+  // exercise the server's independent checks before and after they unlock editing.
   const attempt = () =>
     page.evaluate(
       async ({ url, body }) => {
@@ -165,44 +159,52 @@ test("the domain administrator can enable the writer but an unlocked person cann
     );
   expect(await attempt()).toBe(403);
   await button(page, "Unlock editing").click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Password").fill(person.password);
-  await dialog.getByRole("button", { name: "Unlock", exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole("alert")).toContainText("unavailable or hidden");
-  await expect(provisioning).toHaveCount(0);
-  await expect(enable).toHaveCount(0);
+  await unlock(page, person);
+  await expect(heading(page)).toHaveText("Destination not found");
   expect(await attempt()).toBe(404);
 
   await signOut(page);
-  await signIn(page, domainAdministrator);
+  await signIn(page, administrator);
   expect(await readStatus(page, destination)).toEqual(before);
   await page.goto(path);
-  const confirm = page.getByLabel(/I approve provisioning with the saved rules/);
-  await enable.press("Enter");
-  await expect(confirm).toBeFocused();
-  await confirm.press("Space");
+  await turnOn.click();
+  await expect(dialog).toContainText("1 account is created");
+  await expect(dialog.getByRole("listitem")).toContainText("Alice");
   const submitted = page.waitForRequest(CLIENT_ORIGIN + api);
-  await enable.press("Enter");
+  await inDialog("Turn on").click();
   expect((await submitted).postDataJSON()).toEqual({ destination, command });
-  await expect(button(page, "Pause provisioning")).toBeVisible();
+  await expect(button(page, "Pause")).toBeVisible();
   const after = await readStatus(page, destination);
   expect(after.enabled).toBe(true);
   expect(after.revision).not.toBe(before.revision);
   expect(after.designation).toEqual(before.designation);
-  await expect(page.getByText(/Kanidm saved revision/)).toContainText(after.revision);
-  await page.getByLabel(/Pause provisioning for/).check();
-  await button(page, "Pause provisioning").press("Enter");
-  await expect(button(page, "Resume provisioning")).toBeVisible();
-  const paused = await readStatus(page, destination);
-  expect(paused.paused).toBe(true);
-  const clear = await page.request.post(api, {
-    headers,
-    data: {
-      destination,
-      command: { rename_destination: { revision: paused.revision, name: "" } },
-    },
-  });
-  expect(clear.status()).toBe(200);
-  expect((await readStatus(page, destination)).name).toBeNull();
+
+  // Nothing answers at the address, which the page finds out from the server's report.
+  await expect
+    .poll(async () => (await readStatus(page, destination)).health?.failure?.reason)
+    .toBe("unreachable");
+  await page.reload();
+  await expect(main.getByRole("alert")).toContainText("Can't reach Renamed");
+  await expect(main).toContainText("Waiting to be sentNot known yet");
+  await button(page, "Check a person").click();
+  await field(page, "Person").fill(person.username);
+  await inDialog("Check").click();
+  await expect(dialog.getByRole("listitem")).toContainText("The account is about to be created.");
+  await inDialog("Close").click();
+
+  await button(page, "Pause").click();
+  await inDialog("Pause").click();
+  await expect(button(page, "Resume")).toBeVisible();
+  expect((await readStatus(page, destination)).paused).toBe(true);
+
+  await page.goto(rulePath);
+  await button(page, "Remove Alice").click();
+  await expect(dialog).toContainText("This person no longer gets an account in Renamed.");
+  await expect(dialog.getByRole("listitem")).toContainText("Alice");
+  await inDialog("Remove").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(main).toContainText("Nobody yet.");
+  expect(Object.values((await readStatus(page, destination)).rules ?? {})).toMatchObject([
+    { name: "Staff", sources: [] },
+  ]);
 });

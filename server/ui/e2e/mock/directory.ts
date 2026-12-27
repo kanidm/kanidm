@@ -1,8 +1,8 @@
 import type { Request, Route } from "@playwright/test";
 import * as v from "valibot";
-import type { Administration } from "../../src/api/administration.ts";
 import { CLIENT_ATTRIBUTES, changeClient } from "./clients.ts";
 import { MockCustomFields, type MockField } from "./customFields.ts";
+import { MockProvisioning } from "./provisioning.ts";
 import { createToken, revokeToken } from "./tokens.ts";
 
 type Handler = (route: Route) => Promise<void>;
@@ -175,7 +175,7 @@ const ATTRIBUTES = v.looseObject({});
 
 /** People, groups, OAuth2 clients and service accounts as kanidmd answers them, for the filters that the client uses. */
 export class MockDirectory {
-  administration: Omit<Administration, "custom_field"> = {
+  administration = {
     person: { view: false, create: false },
     group: { view: false, create: false },
     oauth2_client: { view: false, create: false },
@@ -212,6 +212,7 @@ export class MockDirectory {
   /** This answers every request for the secret of an OAuth2 client. */
   secret: Handler | null = null;
   readonly customFields: MockCustomFields;
+  readonly provisioning: MockProvisioning;
   readonly #json: Json;
   #tokens = 0;
 
@@ -223,6 +224,10 @@ export class MockDirectory {
       EYE_COLOUR,
       JOB_TITLE,
     ]);
+    this.provisioning = new MockProvisioning(json, (uuid) => {
+      const { member = [], dynmember = [] } = this.#find(uuid) ?? {};
+      return [...member, ...dynmember];
+    });
   }
 
   /** Let the user see and create every type of entry. */
@@ -238,7 +243,11 @@ export class MockDirectory {
     const method = request.method();
     if (pathname === "/v1/self/_administration") {
       const custom_field = this.customFields.administration;
-      return this.#json({ ...this.administration, custom_field });
+      const scim_outbound = this.provisioning.administration;
+      return this.#json({ ...this.administration, custom_field, scim_outbound });
+    }
+    if (pathname.startsWith("/v1/scim_outbound")) {
+      return this.provisioning.handle(request, isUnlocked);
     }
     const [, type, key] =
       /^\/scim\/v1\/(Person|Group|OAuth2Service|ServiceAccount|Entry)(?:\/([^/]+))?$/.exec(

@@ -27,6 +27,9 @@ interface Props<Result> {
   refused: string;
   /** Shown if the server can't accept the change, in place of a general text. */
   invalid?: string | undefined;
+  /** Says why the change was not made, if a general text is not enough. */
+  explain?: (error: Error) => string | null;
+  isReady?: ComponentProps<typeof ChangeDialog>["isReady"];
   /**
    * Shown from when an answer is lost, if the user has to know that the change can have been made.
    * They then can't leave the page before there is an answer.
@@ -49,6 +52,8 @@ export function ActionDialog<Result>({
   done,
   refused,
   invalid,
+  explain,
+  isReady = true,
   unconfirmed,
   check = () => ({}),
   problemsOf = () => ({}),
@@ -79,6 +84,9 @@ export function ActionDialog<Result>({
     },
   });
   const submit = () => {
+    if (isReady !== true) {
+      return;
+    }
     const found = check();
     change.reset();
     setProblems(found);
@@ -96,11 +104,17 @@ export function ActionDialog<Result>({
     <ChangeDialog
       {...dialog}
       change={change}
+      isReady={isReady}
       note={
         error &&
         !hasProblem(problemsOf(error)) &&
         !(unconfirmed && error instanceof ServerUnreachableError) && (
-          <ChangeError error={error} refused={refused} invalid={invalid} />
+          <ChangeError
+            error={error}
+            refused={refused}
+            invalid={invalid}
+            text={explain?.(error) ?? null}
+          />
         )
       }
       onSubmit={submit}

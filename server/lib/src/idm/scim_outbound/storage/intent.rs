@@ -16,6 +16,13 @@ pub struct User {
     pub etag: Option<String>,
 }
 
+impl User {
+    /// Whether the same User is known to have been suspended, activated or renamed since this.
+    pub fn is_changed(&self, now: &User) -> bool {
+        now.active.is_some() && (now.active != self.active || now.login != self.login)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lookup {
     pub complete: bool,
@@ -171,6 +178,9 @@ pub struct Assignment {
     /// satisfies removal but does not attribute the suspension to this writer.
     #[serde(default)]
     pub inactive_observed_at: Option<u64>,
+    /// When a linked read showed that somebody else suspended, activated or renamed the User.
+    #[serde(default)]
+    pub change_observed_at: Option<u64>,
     /// Only values actually provisioned. A matching observed alias is not proof.
     #[serde(deserialize_with = "managed_aliases")]
     pub managed_aliases: BTreeMap<Uuid, String>,
@@ -220,6 +230,29 @@ impl Assignment {
                 }),
                 _ => None,
             })
+    }
+
+    /// The provider last confirmed that the linked User is active.
+    pub(crate) fn is_active(&self) -> bool {
+        self.link().is_some() && self.confirmed.as_ref().and_then(|user| user.active) == Some(true)
+    }
+
+    /// When the provider last confirmed something about the User.
+    pub(crate) fn last_observed_at(&self) -> Option<u64> {
+        let confirmed = self
+            .attempts
+            .iter()
+            .rev()
+            .find(|attempt| matches!(attempt.outcome, Outcome::Confirmed(_)))
+            .and_then(|attempt| attempt.observed_at);
+        self.inactive_observed_at
+            .max(self.change_observed_at)
+            .max(confirmed)
+    }
+
+    /// The last read showed that the User is suspended, no matter by whom.
+    pub fn is_suspended(&self) -> bool {
+        self.confirmed.as_ref().and_then(|user| user.active) == Some(false)
     }
 
     pub fn pending_suspension(&self) -> bool {
@@ -811,8 +844,17 @@ impl Config {
         tx: &mut impl QueryServerTransaction<'a>,
         destination: Uuid,
     ) -> Result<BTreeMap<Uuid, Assignment>> {
+        Ok(Self::all_assignments(tx)?
+            .remove(&destination)
+            .unwrap_or_default())
+    }
+
+    /// The assignments of every destination that has any, from a single scan.
+    pub fn all_assignments<'a>(
+        tx: &mut impl QueryServerTransaction<'a>,
+    ) -> Result<BTreeMap<Uuid, BTreeMap<Uuid, Assignment>>> {
         check_schema(tx)?;
-        let mut records = BTreeMap::new();
+        let mut records = BTreeMap::<_, BTreeMap<_, _>>::new();
         for entry in tx.internal_search(filter_all!(f_eq(
             Attribute::Class,
             PartialValue::new_iutf8(ASSIGNMENT)
@@ -832,9 +874,10 @@ impl Config {
             if row.external_id() != entry.get_uuid() || row.attempts.is_empty() {
                 return Err(OperationError::InvalidEntryState);
             }
-            if row.destination == destination {
-                records.insert(row.external_id(), row);
-            }
+            records
+                .entry(row.destination)
+                .or_default()
+                .insert(row.external_id(), row);
         }
         Ok(records)
     }
@@ -896,7 +939,8 @@ impl Config {
     /// An earlier writer's confirmed create can establish a link, but it
     /// cannot complete the new configuration. Require a current evaluation
     /// and a fresh read by opaque ID before marking the present intent done.
-    /// Never turn a still-outstanding operation into a success here.
+    /// Never turn a still-outstanding operation into a success here. A settled one
+    /// may be from before an endpoint change, because the read alone is the evidence.
     pub fn observe_present(
         &self,
         tx: &mut QueryServerWriteTransaction,
@@ -925,7 +969,6 @@ impl Config {
             || evaluation.eligibility != Eligibility::Assigned
             || evaluation.action != Action::NoChange
             || !evaluation.issues.is_empty()
-            || last.endpoint != self.endpoint
             || last.outcome.outstanding()
             || evaluation.login.as_ref() != Some(login)
             || evaluation.create_display_name() != *display_name
@@ -947,6 +990,50 @@ impl Config {
         next.completed_revision = Some(row.revision);
         next.first_failure_at = None;
         next.save(tx)
+    }
+
+    /// Somebody else suspended, activated or renamed the User. Record only that, because nothing
+    /// here may activate it or give up its login. The attempts stay as they are, so this also counts if a change is held or if
+    /// the provider got another address since. A suspension that somebody undid is due again.
+    /// Returns the assignment as it was if the read doesn't prove it.
+    pub fn observe_change(
+        &self,
+        tx: &mut QueryServerWriteTransaction,
+        row: &Assignment,
+        evaluation: &Evaluation,
+        read: &LinkedRead,
+        now: u64,
+    ) -> Result<Assignment> {
+        self.check_current(tx)?;
+        row.check_current(tx)?;
+        let mut next = row.clone();
+        let (Some(confirmed), Some(active)) = (&row.confirmed, read.user.active) else {
+            return Ok(next);
+        };
+        if !confirmed.is_changed(&read.user)
+            || row.destination != self.id
+            || evaluation.destination != self.id
+            || evaluation.person != row.person
+            || evaluation.rule != row.rule
+            || row
+                .check_linked_read(read.observed_at, &read.user, active, now)
+                .is_err()
+        {
+            return Ok(next);
+        }
+        next.confirmed = Some(read.user.clone());
+        next.change_observed_at = Some(read.observed_at);
+        if active {
+            next.inactive_observed_at = None;
+            if row.desired == Desired::Suspended
+                && evaluation.eligibility == Eligibility::ConfirmedRemoval
+            {
+                next.completed_revision = None;
+                next.suspension_due_at.get_or_insert(now);
+            }
+        }
+        next.save(tx)?;
+        Ok(next)
     }
 
     /// A fresh read can satisfy current removal without a successful PATCH.
@@ -1186,6 +1273,7 @@ impl Config {
                 attempts: Vec::new(),
                 confirmed: None,
                 inactive_observed_at: None,
+                change_observed_at: None,
                 managed_aliases: BTreeMap::new(),
             },
         };

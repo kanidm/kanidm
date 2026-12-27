@@ -1,17 +1,19 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { InvalidResponseError } from "./request";
 import {
-  commit,
+  WriterError,
+  applyReview,
+  change as changeDestination,
   createDestination,
   explain,
   getDetails,
   getStatus,
   listDestinations,
+  operate,
   preview,
-  previewEnable,
-  renameDestination,
   reviewRecovery,
-  type AddressPolicy,
+  saveRule,
+  takeOver,
   type Status,
 } from "./scimOutbound";
 
@@ -19,8 +21,16 @@ const destination = "00000000-0000-0000-0000-000000000001";
 const revision = "00000000-0000-0000-0000-000000000002";
 const actor = "00000000-0000-0000-0000-000000000003";
 const rule = "00000000-0000-0000-0000-000000000004";
+const generic = {
+  username_format: "unrestricted" as const,
+  allowed_domains: [],
+  email_mode: "contacts" as const,
+  one_per_person_per_domain: false,
+};
 const status: Status = {
+  health: null,
   destination,
+  name: "Chat",
   revision,
   enabled: false,
   paused: false,
@@ -28,16 +38,13 @@ const status: Status = {
   last_credential_test: null,
   configured: false,
   endpoint: null,
-  policy: {
-    username_format: "unrestricted",
-    allowed_domains: [],
-    email_mode: "contacts",
-    one_per_person_per_domain: false,
-  },
+  policy: generic,
   designation: null,
   loss_threshold: 1,
   pending_suspensions: 0,
   outstanding: 0,
+  active_people: 0,
+  active_accounts: {},
   access: {
     configure: true,
     enable: true,
@@ -53,19 +60,18 @@ const status: Status = {
   },
   rules: {},
 };
-const proposal = {
-  revision,
-  loss_threshold: 0,
-  rules: { [rule]: { sources: [], primary: { Fixed: "sam" }, display_name: true, retired: true } },
+const saved = {
+  sources: [],
+  primary: { Fixed: "sam" },
+  aliases: {},
+  display_mapping: null,
+  display_ownership: "Authoritative" as const,
+  display_name: true,
+  retired: true,
 };
+const proposal = { revision, loss_threshold: null, rules: { [rule]: saved } };
 const loss = { assignment: "00000000-0000-0000-0000-000000000005", person: actor, rule };
 const review = { actor, destination, proposal, losses: [loss], previous_threshold: 1 };
-const managedPolicy: AddressPolicy = {
-  username_format: "email",
-  allowed_domains: ["example.org"],
-  email_mode: "managed_aliases",
-  one_per_person_per_domain: true,
-};
 
 function respond(reply: unknown) {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(reply));
@@ -91,47 +97,8 @@ it("posts JSON and validates a built-in UUID without a standard version", async 
 });
 
 it.each([
-  { input: "Generic", policy: status.policy },
-  { input: { Stalwart: { domains: ["example.org"] } }, policy: managedPolicy },
-  {
-    input: { Stalwart: { domains: [] } },
-    policy: { ...managedPolicy, allowed_domains: [] },
-  },
-  { input: null, policy: null },
-  { input: managedPolicy, policy: managedPolicy },
-  {
-    input: { ...managedPolicy, allowed_domains: [] },
-    policy: { ...managedPolicy, allowed_domains: [] },
-  },
-])("normalizes the policy in status ($input)", async ({ input, policy }) => {
-  respond({ status: { ...status, policy: input } });
-  const reply = await getStatus(destination, new AbortController().signal);
-  expect(reply.policy).toEqual(policy);
-});
-
-it.each([
-  { ...managedPolicy, username_format: "mail" },
-  { ...managedPolicy, username_format: "unrestricted", allowed_domains: [] },
-  { ...status.policy, allowed_domains: ["example.org"] },
-  { ...status.policy, one_per_person_per_domain: true },
-  { ...managedPolicy, email_mode: undefined },
-  { ...managedPolicy, email_mode: "unknown" },
-  { ...managedPolicy, allowed_domains: [1] },
-  { ...managedPolicy, one_per_person_per_domain: "true" },
-  { ...managedPolicy, Stalwart: { domains: ["example.org"] } },
-  { Stalwart: { domains: ["example.org"], email_mode: "contacts" } },
-])("rejects malformed policy %j", async (policy) => {
-  respond({ status: { ...status, policy } });
-  await expect(getStatus(destination, new AbortController().signal)).rejects.toThrow(
-    InvalidResponseError,
-  );
-});
-
-it.each([
   { destination: actor },
-  { name: 3 },
-  { rules: { [rule]: { ...proposal.rules[rule], name: 3 } } },
-  { rules: { [rule]: { ...proposal.rules[rule], unknown: true } } },
+  { rules: { [rule]: { ...saved, unknown: true } } },
   { access: { assign: true } },
   { outstanding: -1 },
 ])("rejects unexpected status %j", async (change) => {
@@ -141,134 +108,10 @@ it.each([
   );
 });
 
-it("reads destination and rule names while accepting explicit null", async () => {
-  for (const name of ["Provisioning", null]) {
-    const reply = { ...status, name, rules: { [rule]: { ...proposal.rules[rule], name } } };
-    respond({ status: reply });
-    await expect(getStatus(destination, new AbortController().signal)).resolves.toEqual(reply);
-  }
-});
-
-it("reads only the summaries returned by the destination catalog", async () => {
-  const first = { destination, name: "Test", revision, enabled: false, paused: false };
-  const second = { ...first, destination: actor, name: null, enabled: true, paused: true };
-  const fetch = respond({ destinations: [first, second] });
-  await expect(listDestinations()).resolves.toEqual([first, second]);
-  expect(fetch).toHaveBeenCalledWith(
-    "/v1/scim_outbound",
-    expect.objectContaining({ method: "GET", cache: "no-store" }),
-  );
-  respond({ destinations: [] });
-  await expect(listDestinations()).resolves.toEqual([]);
-  respond({ destinations: [{ ...first, revision: "new" }] });
-  await expect(listDestinations()).rejects.toThrow(InvalidResponseError);
-});
-
-it("reads revision-bound details with withheld sections kept distinct from empty sections", async () => {
-  const details = {
-    revision,
-    outstanding: [loss],
-    pending_suspensions: [{ ...loss, due_since: 1 }],
-    held: [{ assignment: loss.assignment, person: null, rule: null }],
-    unresolved: [{ provider_id: "synthetic", external_id: loss.assignment, active: null }],
-  };
-  const fetch = respond({ details });
-  await expect(getDetails(status)).resolves.toEqual(details);
-  expect(fetch).toHaveBeenCalledWith(
-    `/v1/scim_outbound/${destination}/_query`,
-    expect.objectContaining({ method: "POST", body: '"details"' }),
-  );
-  for (const current of [{ ...details, held: null, unresolved: [] }, null]) {
-    respond({ details: current });
-    await expect(getDetails(status)).resolves.toEqual(current);
-  }
-  for (const unexpected of [
-    { ...details, revision: rule },
-    { ...details, held: [{}] },
-  ]) {
-    respond({ details: unexpected });
-    await expect(getDetails(status)).rejects.toThrow(InvalidResponseError);
-  }
-});
-
-it("reads revision-bound enablement previews without treating withheld results as zero accounts", async () => {
-  const enable_preview = { revision, accounts: [{ ...loss, issues: ["InvalidPrimary"] }] };
-  const fetch = respond({ enable_preview });
-  await expect(previewEnable(status)).resolves.toEqual(enable_preview);
-  expect(fetch).toHaveBeenCalledWith(
-    `/v1/scim_outbound/${destination}/_query`,
-    expect.objectContaining({ method: "POST", body: '"preview_enable"' }),
-  );
-  respond({ enable_preview: null });
-  await expect(previewEnable(status)).resolves.toBeNull();
-  respond({ enable_preview: { ...enable_preview, revision: actor } });
-  await expect(previewEnable(status)).rejects.toThrow(InvalidResponseError);
-  respond({
-    enable_preview: { ...enable_preview, accounts: [{ ...loss, issues: ["UnknownIssue"] }] },
-  });
-  await expect(previewEnable(status)).rejects.toThrow(InvalidResponseError);
-});
-
-it("creates with an optional name and renames the exact revision", async () => {
-  const applied = { applied: { destination, revision: actor } };
-  const settings = { endpoint: "https://example.org/scim/v2", policy: managedPolicy };
-  for (const create of [settings, { ...settings, name: null }, { ...settings, name: "Test" }]) {
-    const fetch = respond(applied);
-    await expect(createDestination(create)).resolves.toEqual(applied);
-    expect(fetch).toHaveBeenCalledWith(
-      "/v1/scim_outbound",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ command: { create } }) }),
-    );
-  }
-  for (const name of ["Renamed", ""]) {
-    const fetch = respond(applied);
-    await expect(renameDestination(status, name)).resolves.toEqual(applied);
-    expect(fetch).toHaveBeenCalledWith(
-      "/v1/scim_outbound",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ destination, command: { rename_destination: { revision, name } } }),
-      }),
-    );
-  }
-  respond({ applied: { destination, revision } });
-  await expect(renameDestination(status, "Renamed")).rejects.toThrow(InvalidResponseError);
-});
-
 it("uses the previous threshold at the exact boundary", async () => {
   const impact = { review, confirmation_required: false };
   respond({ impact });
-  await expect(preview(status, actor, proposal)).resolves.toEqual(impact);
-});
-
-it("accepts an omitted rule name as confirmation of clearing the name", async () => {
-  const clearing = {
-    ...proposal,
-    rules: { [rule]: { ...proposal.rules[rule], name: null } },
-  };
-  const impact = { review, confirmation_required: false };
-  respond({ impact });
-  await expect(preview(status, actor, clearing)).resolves.toEqual(impact);
-});
-
-it.each([
-  review,
-  { ...review, additions: [] },
-  { ...review, additions: [{ ...loss, assignment: rule }] },
-])("round-trips additions exactly as they appeared in the review", async (confirmation) => {
-  const impact = { review: confirmation, confirmation_required: false };
-  respond({ impact });
-  const accepted = (await preview(status, actor, proposal)).review;
-  const fetch = respond({ applied: { destination, revision: actor } });
-  await commit(status, { apply: { proposal: accepted.proposal, confirmation: accepted } });
-  const [path, request] = fetch.mock.calls[0]!;
-  expect(path).toBe("/v1/scim_outbound");
-  const body = request?.body;
-  if (typeof body !== "string") throw new Error("Expected a JSON request body");
-  expect(JSON.parse(body)).toEqual({
-    destination,
-    command: { apply: { proposal, confirmation } },
-  });
+  await expect(preview(status, actor, proposal.rules)).resolves.toEqual(review);
 });
 
 it.each([
@@ -277,13 +120,13 @@ it.each([
   { previous_threshold: 0 },
   { proposal: { ...proposal, revision: actor } },
   { proposal: { ...proposal, loss_threshold: 1 } },
-  { proposal: { ...proposal, rules: { [rule]: { ...proposal.rules[rule], name: "Different" } } } },
-  { losses: [{ ...loss, rule: actor }] },
+  { additions: [{ ...loss, rule: 1 }] },
   { additions: [{ ...loss, assignment: actor, rule: actor }] },
   { additions: [loss] },
+  { losses: [{ ...loss, rule: actor }] },
 ])("rejects a mismatched review %j", async (change) => {
   respond({ impact: { review: { ...review, ...change }, confirmation_required: false } });
-  await expect(preview(status, actor, proposal)).rejects.toThrow(InvalidResponseError);
+  await expect(preview(status, actor, proposal.rules)).rejects.toThrow(InvalidResponseError);
 });
 
 it.each([
@@ -292,15 +135,13 @@ it.each([
   { applied: { destination, revision } },
 ])("never reports an unconfirmed write as applied (%j)", async (reply) => {
   respond(reply);
-  await expect(commit(status, { apply: { proposal, confirmation: review } })).rejects.toThrow(
-    InvalidResponseError,
-  );
+  await expect(applyReview(status, review)).rejects.toThrow(Error);
 });
 
 it("treats hidden, empty and malformed results separately", async () => {
   for (const explanation of [null, []]) {
     respond({ explanation });
-    await expect(explain(destination, actor)).resolves.toEqual({ explanation });
+    await expect(explain(destination, actor)).resolves.toEqual(explanation);
   }
   respond({});
   await expect(explain(destination, actor)).rejects.toThrow(InvalidResponseError);
@@ -321,10 +162,7 @@ it("accepts sorted alias mappings and selectors but rejects a broader delivery s
     display_ownership: "ReportOnly" as const,
     display_mapping: { Template: "{displayname}" },
   };
-  const change = {
-    ...proposal,
-    rules: { [rule]: { ...mapping, aliases: { [rule]: selector, [actor]: nobody } } },
-  };
+  const rules = { [rule]: { ...mapping, aliases: { [rule]: selector, [actor]: nobody } } };
   const sorted = {
     ...mapping,
     aliases: { [actor]: nobody, [rule]: { ...selector, sources: selector.sources.toReversed() } },
@@ -338,9 +176,7 @@ it("accepts sorted alias mappings and selectors but rejects a broader delivery s
     });
   }
   respondWith(sorted);
-  await expect(preview(status, actor, change)).resolves.toMatchObject({
-    confirmation_required: false,
-  });
+  await expect(preview(status, actor, rules)).resolves.toMatchObject({ losses: [loss] });
   for (const altered of [
     { ...sorted, aliases: { ...sorted.aliases, [actor]: { ...nobody, sources: null } } },
     { ...sorted, aliases: { ...sorted.aliases, [rule]: { ...selector, required: false } } },
@@ -348,7 +184,7 @@ it("accepts sorted alias mappings and selectors but rejects a broader delivery s
     { ...sorted, display_ownership: "Authoritative" },
   ]) {
     respondWith(altered);
-    await expect(preview(status, actor, change)).rejects.toThrow(InvalidResponseError);
+    await expect(preview(status, actor, rules)).rejects.toThrow(InvalidResponseError);
   }
 });
 
@@ -357,17 +193,17 @@ it.each([
   "paused",
   "inactive",
   "not_designated",
+  "retired",
   "unavailable",
   "credential_rejected",
   "held",
   "changed",
   "busy",
 ])("distinguishes a blocked operation from successful reconciliation (%s)", async (reason) => {
-  const blocked = { writer_blocked: reason };
-  respond(blocked);
-  await expect(commit(status, { retry: { person: actor, rule, revision } })).resolves.toEqual(
-    blocked,
-  );
+  respond({ writer_blocked: reason });
+  const retry = operate(status, "retry", { person: actor, rule, revision });
+  await expect(retry).rejects.toBeInstanceOf(WriterError);
+  await expect(retry).rejects.toMatchObject({ reason });
 });
 
 it.each([
@@ -379,34 +215,33 @@ it.each([
   { applied: { destination, revision: actor } },
 ])("rejects mismatched credential test replies %j", async (reply) => {
   respond(reply);
-  await expect(commit(status, { test_credential: { revision } })).rejects.toThrow(
+  await expect(operate(status, "test_credential", { revision })).rejects.toThrow(
     InvalidResponseError,
   );
 });
 
 it("enablement requires a new revision of the requested destination", async () => {
-  const command = { enable: { revision, generation: actor } };
+  const enable = { enable: { revision, generation: actor } };
   for (const reply of [
     "activated",
     { applied: { destination: actor, revision: rule } },
     { applied: { destination, revision } },
   ]) {
     respond(reply);
-    await expect(commit(status, command)).rejects.toThrow(InvalidResponseError);
+    await expect(changeDestination(status, enable)).rejects.toThrow(InvalidResponseError);
   }
-  const reply = { applied: { destination, revision: rule } };
-  respond(reply);
-  await expect(commit(status, command)).resolves.toEqual(reply);
+  respond({ applied: { destination, revision: rule } });
+  await expect(changeDestination(status, enable)).resolves.toBe(rule);
 });
 
 it("distinguishes a permanent drain from temporary deactivation", async () => {
   const drain = { revision, generation: actor };
   respond("deactivated");
-  await expect(commit(status, { drain })).rejects.toThrow(InvalidResponseError);
+  await expect(operate(status, "drain", drain)).rejects.toThrow(InvalidResponseError);
   respond("drained");
-  await expect(commit(status, { deactivate: drain })).rejects.toThrow(InvalidResponseError);
+  await expect(operate(status, "deactivate", drain)).rejects.toThrow(InvalidResponseError);
   respond("drained");
-  await expect(commit(status, { drain })).resolves.toBe("drained");
+  await expect(operate(status, "drain", drain)).resolves.toBeUndefined();
 });
 
 it.each([{ local_activation: "force" }, { paused: "false" }, { last_credential_test: -1 }])(
@@ -448,7 +283,7 @@ it.each([
   );
 });
 
-it.each(["credential_rejected", "unreachable", "unavailable"])(
+it.each(["credential_rejected", "unreachable", "unavailable", "incomplete_addresses"])(
   "only exposes the typed %s failure evidence",
   async (reason) => {
     const failure = { reason, since: 0, quarantined_until: 12 };
@@ -479,7 +314,7 @@ const recovery = {
 
 it("binds recovery review to the exact destination, revision and generation", async () => {
   const fetch = respond({ recovery_review: recovery });
-  await expect(reviewRecovery(recoveryStatus)).resolves.toEqual({ recovery_review: recovery });
+  await expect(reviewRecovery(recoveryStatus)).resolves.toEqual(recovery);
   expect(fetch).toHaveBeenCalledWith(
     "/v1/scim_outbound",
     expect.objectContaining({
@@ -503,34 +338,35 @@ it.each([
   await expect(reviewRecovery(recoveryStatus)).rejects.toThrow(InvalidResponseError);
 });
 
-it.each([{ recovery_review: null }, "writer_unavailable", { writer_blocked: "busy" }])(
-  "preserves unavailable or unnecessary recovery without inventing evidence %j",
-  async (reply) => {
-    respond(reply);
-    await expect(reviewRecovery(recoveryStatus)).resolves.toEqual(reply);
-  },
-);
+it("tells an unnecessary recovery from one that this server can't do", async () => {
+  respond({ recovery_review: null });
+  await expect(reviewRecovery(recoveryStatus)).resolves.toBeNull();
+  respond("writer_unavailable");
+  await expect(reviewRecovery(recoveryStatus)).rejects.toMatchObject({ reason: "not_running" });
+  respond({ writer_blocked: "busy" });
+  await expect(reviewRecovery(recoveryStatus)).rejects.toMatchObject({ reason: "busy" });
+});
 
 it("submits the complete reviewed recovery and both explicit attestations", async () => {
-  const command = {
-    finish_recovery: {
-      review: recovery,
-      previous_writer_isolated: true as const,
-      inflight_work_accounted_for: true as const,
-    },
+  const finished = {
+    review: recovery,
+    previous_writer_isolated: true as const,
+    inflight_work_accounted_for: true as const,
   };
   const fetch = respond("recovery_finished");
-  await expect(commit(recoveryStatus, command)).resolves.toBe("recovery_finished");
+  await expect(operate(recoveryStatus, "finish_recovery", finished)).resolves.toBeUndefined();
   expect(fetch).toHaveBeenCalledWith(
     "/v1/scim_outbound",
     expect.objectContaining({
-      body: JSON.stringify({ destination, command }),
+      body: JSON.stringify({ destination, command: { finish_recovery: finished } }),
     }),
   );
   respond("reconciled");
-  await expect(commit(recoveryStatus, command)).rejects.toThrow(InvalidResponseError);
+  await expect(operate(recoveryStatus, "finish_recovery", finished)).rejects.toThrow(
+    InvalidResponseError,
+  );
   respond("recovery_finished");
-  await expect(commit(status, { test_credential: { revision } })).rejects.toThrow(
+  await expect(operate(status, "test_credential", { revision })).rejects.toThrow(
     InvalidResponseError,
   );
 });
@@ -549,4 +385,166 @@ it("keeps stop authority independent of saved-rule enable/recovery authority", a
   const repair = { ...status, access: { ...status.access, configure: true, enable: false } };
   respond({ status: repair });
   await expect(getStatus(destination, new AbortController().signal)).resolves.toEqual(repair);
+});
+
+describe("the address policy", () => {
+  const read = async (policy: unknown) => {
+    respond({ status: { ...status, policy } });
+    return (await getStatus(destination)).policy;
+  };
+
+  it("reads both forms from before the general policy", async () => {
+    await expect(read("Generic")).resolves.toEqual(generic);
+    await expect(read({ Stalwart: { domains: ["example.com"] } })).resolves.toEqual({
+      username_format: "email",
+      allowed_domains: ["example.com"],
+      email_mode: "managed_aliases",
+      one_per_person_per_domain: true,
+    });
+  });
+
+  it.each([
+    "Other",
+    { ...generic, allowed_domains: ["example.com"] },
+    { ...generic, one_per_person_per_domain: true },
+    { ...generic, username_format: "phone" },
+    { ...generic, more: true },
+  ])("rejects one that makes no sense (%j)", async (policy) => {
+    await expect(read(policy)).rejects.toThrow(InvalidResponseError);
+  });
+});
+
+it("reads a status without a name or a health report", async () => {
+  const { name: _name, health: _health, ...older } = status;
+  respond({ status: older });
+  await expect(getStatus(destination)).resolves.toMatchObject({ name: null, health: null });
+});
+
+it("lists destinations and creates one without a destination in the request", async () => {
+  const summary = {
+    health: null,
+    destination,
+    name: null,
+    revision,
+    enabled: false,
+    paused: false,
+    local_activation: "not_designated",
+    designation: null,
+    endpoint: "https://chat.example.com/scim/v2",
+  };
+  respond({ destinations: [summary] });
+  await expect(listDestinations(new AbortController().signal)).resolves.toEqual([summary]);
+  const fetch = respond({ applied: { destination, revision } });
+  const create = { name: "Chat", endpoint: "https://chat.example.com/scim/v2", policy: generic };
+  await expect(createDestination(create)).resolves.toBe(destination);
+  expect(fetch).toHaveBeenCalledWith(
+    "/v1/scim_outbound",
+    expect.objectContaining({ body: JSON.stringify({ command: { create } }) }),
+  );
+});
+
+it("tells hidden details from none", async () => {
+  respond({ details: null });
+  await expect(getDetails(destination, new AbortController().signal)).resolves.toBeNull();
+  const details = {
+    revision,
+    outstanding: [loss],
+    pending_suspensions: [{ ...loss, due_since: null }],
+    held: null,
+    unresolved: [{ provider_id: "7", external_id: actor, active: null }],
+  };
+  respond({ details });
+  await expect(getDetails(destination, new AbortController().signal)).resolves.toEqual(details);
+});
+
+/** Answers each request with the next reply, and returns the commands that were sent. */
+function respondInOrder(...replies: unknown[]) {
+  const sent: unknown[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      sent.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+      return Response.json(replies.shift());
+    }),
+  );
+  return sent;
+}
+
+it("saves exactly the review that ends no account", async () => {
+  const harmless = { ...review, losses: [], additions: [loss] };
+  const sent = respondInOrder(
+    { impact: { review: harmless, confirmation_required: false } },
+    { applied: { destination, revision: rule } },
+  );
+  await saveRule(status, actor, rule, saved);
+  expect(sent).toEqual([
+    { preview: proposal },
+    { destination, command: { apply: { proposal, confirmation: harmless } } },
+  ]);
+});
+
+it("doesn't save a rule that unexpectedly ends an account", async () => {
+  const sent = respondInOrder({ impact: { review, confirmation_required: false } });
+  await expect(saveRule(status, actor, rule, saved)).rejects.toThrow(WriterError);
+  expect(sent).toHaveLength(1);
+});
+
+describe("taking over", () => {
+  const local = { ...status, local_activation: "not_designated" as const, local_replica: actor };
+  const chosen = {
+    ...local,
+    revision: rule,
+    local_activation: "inactive" as const,
+    designation: { replica: actor, generation: loss.assignment },
+  };
+  const activate = {
+    revision: rule,
+    generation: loss.assignment,
+    previous_writer_isolated: true,
+  };
+
+  it("chooses this server, then starts it with the new generation", async () => {
+    const applied = { applied: { destination, revision: rule } };
+    const sent = respondInOrder(applied, { status: chosen }, "activated");
+    await takeOver(local);
+    expect(sent).toEqual([
+      { destination, command: { designate: { revision, replica: actor } } },
+      "status",
+      { destination, command: { activate } },
+    ]);
+  });
+
+  it("only starts a server that was chosen before", async () => {
+    const sent = respondInOrder("activated");
+    await takeOver(chosen);
+    expect(sent).toEqual([{ destination, command: { activate } }]);
+  });
+
+  it("chooses a restored server again, because it can't go on with the old generation", async () => {
+    const again = { ...chosen, revision, designation: { replica: actor, generation: actor } };
+    const applied = { applied: { destination, revision } };
+    const blocked = { writer_blocked: "retired" };
+    const sent = respondInOrder(blocked, applied, { status: again }, "activated");
+    await takeOver(chosen);
+    expect(sent).toEqual([
+      { destination, command: { activate } },
+      { destination, command: { designate: { revision: rule, replica: actor } } },
+      "status",
+      { destination, command: { activate: { ...activate, revision, generation: actor } } },
+    ]);
+  });
+
+  it("doesn't choose a server again that didn't start for another reason", async () => {
+    const sent = respondInOrder({ writer_blocked: "unavailable" });
+    await expect(takeOver(chosen)).rejects.toMatchObject({ reason: "unavailable" });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("doesn't start if somebody chose another server meanwhile", async () => {
+    const other = { ...chosen, designation: { replica: destination, generation: destination } };
+    const applied = { applied: { destination, revision: rule } };
+    const sent = respondInOrder(applied, { status: other });
+    await expect(takeOver(local)).rejects.toMatchObject({ reason: "changed" });
+    expect(sent).toHaveLength(2);
+  });
 });

@@ -7,6 +7,7 @@ import {
   type ErrorComponentProps,
 } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
+import type { ComponentType } from "react";
 import { parseUuid } from "@/api/uuid";
 import type { StoredPageView } from "@/layout/usePageView";
 import { PublicLayout } from "@/layout/PublicLayout";
@@ -121,14 +122,24 @@ const clientRoute = createRoute({
 
 const provisioningRoute = createRoute({
   getParentRoute: () => sessionRoute,
-  path: "/scim-outbound",
+  path: "/provisioning",
   component: lazyRouteComponent(() => import("@/pages/ProvisioningPage"), "ProvisioningPage"),
 });
 
 const destinationRoute = createRoute({
   getParentRoute: () => sessionRoute,
-  path: "/scim-outbound/$destination",
-  component: lazyRouteComponent(() => import("@/pages/ProvisioningPage"), "DestinationPage"),
+  path: "/provisioning/$id",
+  component: lazyRouteComponent(() => import("@/pages/DestinationPage"), "DestinationPage"),
+  staticData: { parent: { to: "/provisioning", title: (t) => t("provisioning.title") } },
+});
+
+const ruleRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/provisioning/$id/rules/$rule",
+  component: lazyRouteComponent(() => import("@/pages/RulePage"), "RulePage"),
+  staticData: {
+    ParentLink: lazyRouteComponent(() => import("@/pages/RulePage"), "RuleParentLink"),
+  },
 });
 
 const accountsRoute = createRoute({
@@ -253,6 +264,7 @@ export function createAppRouter() {
         clientRoute,
         provisioningRoute,
         destinationRoute,
+        ruleRoute,
         accountsRoute,
         accountRoute,
         customFieldsRoute,
@@ -286,8 +298,16 @@ declare module "@tanstack/react-router" {
   interface StaticDataRouteOption {
     /** The list that the page belongs to, for a link in the top bar. */
     parent?: {
-      to: "/people" | "/groups" | "/oauth2-clients" | "/service-accounts" | "/custom-fields";
+      to:
+        | "/people"
+        | "/groups"
+        | "/oauth2-clients"
+        | "/provisioning"
+        | "/service-accounts"
+        | "/custom-fields";
       title: (t: TFunction) => string;
     };
+    /** The same for a page that belongs to one entry, whose name the link has to load. */
+    ParentLink?: ComponentType;
   }
 }

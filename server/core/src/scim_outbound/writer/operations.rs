@@ -1,6 +1,8 @@
 //! Only the writer owning the host-local record performs operator requests.
 use super::*;
-use kanidm_proto::scim_outbound::{LocalActivation, Reply, Status as AdminStatus, WriterBlock};
+use kanidm_proto::scim_outbound::{
+    CredentialTest, DestinationSummary, LocalActivation, Reply, Status as AdminStatus, WriterBlock,
+};
 #[cfg(test)]
 use kanidmd_lib::prelude::Identity;
 use kanidmd_lib::{
@@ -116,6 +118,7 @@ fn blocked(stopped: Stopped) -> Result<Reply, OperationError> {
         Stopped::Changed => WriterBlock::Changed,
         Stopped::Storage(err) => return Err(err),
         Stopped::Drained | Stopped::RecoveryRequired | Stopped::Quarantined(_) => WriterBlock::Held,
+        Stopped::Activation(ActivationError::Retired) => WriterBlock::Retired,
         Stopped::Unavailable
         | Stopped::ShuttingDown
         | Stopped::Activation(_)
@@ -132,21 +135,36 @@ impl Writer {
 
     pub(crate) fn local_status(&self, replica: Uuid, status: &mut AdminStatus) {
         status.local_replica = status.access.designate.then_some(replica);
-        status.local_activation = match status.designation {
-            Some(d) if d.replica == replica => match self.activation.get(status.destination) {
-                Ok(Some(active)) if active == d => LocalActivation::Active,
-                Ok(_) => LocalActivation::Inactive,
-                Err(_) => LocalActivation::Unavailable,
-            },
-            _ => LocalActivation::NotDesignated,
-        };
+        status.local_activation =
+            self.activation_of(replica, status.destination, status.designation);
         if status.access.credential {
             status.last_credential_test = self.probes.lock().ok().and_then(|tests| {
                 tests
                     .get(&status.destination)
                     .filter(|(revision, _)| *revision == status.revision)
-                    .map(|(_, at)| *at)
+                    .map(|(_, test)| *test)
             });
+        }
+    }
+
+    pub(crate) fn local_summary(&self, replica: Uuid, summary: &mut DestinationSummary) {
+        summary.local_activation =
+            self.activation_of(replica, summary.destination, summary.designation);
+    }
+
+    fn activation_of(
+        &self,
+        replica: Uuid,
+        destination: Uuid,
+        designation: Option<Designation>,
+    ) -> LocalActivation {
+        match designation {
+            Some(d) if d.replica == replica => match self.activation.get(destination) {
+                Ok(Some(active)) if active == d => LocalActivation::Active,
+                Ok(_) => LocalActivation::Inactive,
+                Err(_) => LocalActivation::Unavailable,
+            },
+            _ => LocalActivation::NotDesignated,
         }
     }
 
@@ -334,7 +352,11 @@ impl Writer {
                     self.server.scim_outbound_wake().notify_one();
                 }
                 if let Ok(mut probes) = self.probes.lock() {
-                    probes.insert(request.destination, (request.revision, now_seconds()));
+                    let test = CredentialTest {
+                        at: now_seconds(),
+                        verified: result.is_ok(),
+                    };
+                    probes.insert(request.destination, (request.revision, test));
                 }
                 match result {
                     Ok(()) => Ok(Reply::CredentialVerified),

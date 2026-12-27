@@ -75,6 +75,34 @@ export function SelectField({
   );
 }
 
+/** Something that the user has to confirm. */
+export function CheckField({
+  label,
+  error,
+  ...props
+}: Omit<Texts, "hint"> & Omit<ComponentProps<"input">, "type">) {
+  const errorId = `${useId()}-error`;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label className="flex min-h-9 items-start gap-2.5 py-1.5 max-md:min-h-11">
+        <input
+          type="checkbox"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          className="mt-0.5 size-4.5 shrink-0 accent-primary"
+          {...props}
+        />
+        {label}
+      </label>
+      {error && (
+        <p id={errorId} role="alert" className="text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** The label, hint and error of any control. */
 export function FieldTexts({
   label,

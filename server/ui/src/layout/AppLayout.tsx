@@ -1,6 +1,6 @@
 import { Link, useMatches } from "@tanstack/react-router";
 import { MenuIcon, XIcon } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { Suspense, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -17,7 +17,9 @@ type Props = Pick<SidebarProps, "session" | "isSigningOut" | "onSignOut"> & {
 /** For pages that need a session. */
 export function AppLayout({ checkedAt, children, ...sidebar }: Props) {
   const { t } = useTranslation();
-  const parent = useMatches({ select: (matches) => matches.at(-1)?.staticData.parent });
+  const { parent, ParentLink } = useMatches({
+    select: (matches) => matches.at(-1)?.staticData ?? {},
+  });
   const [name, setName] = useState<string | null>(null);
   return (
     <div className="flex min-h-dvh">
@@ -34,11 +36,18 @@ export function AppLayout({ checkedAt, children, ...sidebar }: Props) {
         <header className="flex min-h-15 items-center gap-3 border-b bg-card px-5 py-2">
           <MenuSheet {...sidebar} />
           <p className="min-w-0 flex-1 truncate">
-            {parent && (
+            {(parent || ParentLink) && (
               <>
-                <Link to={parent.to} className="font-medium text-link hover:underline">
-                  {parent.title(t)}
-                </Link>{" "}
+                {parent && (
+                  <Link to={parent.to} className="font-medium text-link hover:underline">
+                    {parent.title(t)}
+                  </Link>
+                )}
+                {ParentLink && (
+                  <Suspense>
+                    <ParentLink />
+                  </Suspense>
+                )}{" "}
                 <span className="text-muted-foreground" aria-hidden>
                   /
                 </span>{" "}

@@ -232,8 +232,10 @@ impl QueryServerWriteTransaction<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::idm::scim_outbound::admin::mutate_without_writer;
-    use kanidm_proto::scim_outbound::{Command, Mutation};
+    use crate::idm::scim_outbound::admin::{mutate_without_writer, MutationResult};
+    use kanidm_proto::scim_outbound::{
+        Command, DisplayOwnership, Mapping, Mutation, Proposal, RuleConfig, Source,
+    };
 
     const UUID_PERSON: Uuid = uuid!("a0a1c1a3-3a0c-4b46-9d2a-8f0f8c1d0001");
     const UUID_OTHER_PERSON: Uuid = uuid!("a0a1c1a3-3a0c-4b46-9d2a-8f0f8c1d0002");
@@ -546,5 +548,58 @@ mod tests {
                 .scim_outbound,
             NOTHING
         );
+        let idm_admin = Identity::from_impersonate_entry_readonly(
+            read.internal_search_uuid(UUID_IDM_ADMIN).unwrap(),
+        );
+        assert_eq!(
+            read.administration_access(&idm_admin)
+                .unwrap()
+                .scim_outbound,
+            EVERYTHING
+        );
+        drop(read);
+
+        // Only those who can see a person can give them an account.
+        let mut write = server.write(duration_from_epoch_now()).await.unwrap();
+        for (uuid, expected) in [
+            (UUID_ADMIN, Err(OperationError::AccessDenied)),
+            (UUID_IDM_ADMIN, Ok(())),
+        ] {
+            let actor = Identity::from_impersonate_entry_readwrite(
+                write.internal_search_uuid(uuid).unwrap(),
+            );
+            let MutationResult::Applied {
+                destination,
+                revision,
+            } = mutate_without_writer(&mut write, &actor, create()).unwrap()
+            else {
+                unreachable!()
+            };
+            let rule = RuleConfig {
+                name: None,
+                sources: [Source::Person(UUID_PERSON)].into(),
+                primary: Mapping::Fixed("person@example.org".into()),
+                aliases: Default::default(),
+                display_name: true,
+                display_mapping: None,
+                display_ownership: DisplayOwnership::ReportOnly,
+                retired: false,
+            };
+            let apply = Mutation {
+                destination: Some(destination),
+                command: Command::Apply {
+                    proposal: Proposal {
+                        revision,
+                        rules: [(Uuid::new_v4(), rule)].into(),
+                        loss_threshold: None,
+                    },
+                    confirmation: None,
+                },
+            };
+            assert_eq!(
+                mutate_without_writer(&mut write, &actor, apply).map(|_| ()),
+                expected
+            );
+        }
     }
 }

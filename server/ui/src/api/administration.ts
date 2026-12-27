@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { Entry, PATHS, type Changes, type EntryType, type Reference } from "./entry";
+import { Entry, getEntry, PATHS, type Changes, type EntryType, type Reference } from "./entry";
 import { ApiError, request } from "./request";
 
 /** Listing, creating and deleting people, groups, OAuth2 clients and service accounts. See "Slice 5" of the web client design. */
@@ -16,6 +16,7 @@ const Administration = v.object({
   oauth2_client: TypeAccess,
   service_account: TypeAccess,
   custom_field: TypeAccess,
+  /** Missing from a server that has no list of destinations. */
   scim_outbound: v.optional(TypeAccess),
 });
 export type Administration = v.InferOutput<typeof Administration>;
@@ -71,6 +72,26 @@ export function listEntries(
 /** A filter for a part of the value of any of these attributes, ignoring case. */
 export const contains = (attributes: string[], text: string): string =>
   `(${attributes.map((attribute) => `${attribute} co ${JSON.stringify(text)}`).join(" or ")})`;
+
+/** The entry with exactly this name, or null if the user can't see one of these types. */
+export async function findEntry(
+  types: ("person" | "group")[],
+  name: string,
+): Promise<Entry | null> {
+  const found = await Promise.all(
+    types.map(async (type) => {
+      try {
+        return await getEntry(type, name);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          return null;
+        }
+        throw error;
+      }
+    }),
+  );
+  return found.find((entry) => entry !== null) ?? null;
+}
 
 /** An OAuth2 client is created as one of these, which can't change later. */
 export type ClientKind = "_basic" | "_public";

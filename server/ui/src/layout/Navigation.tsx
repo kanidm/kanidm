@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
+  ArrowRightLeftIcon,
   BotIcon,
   KeyIcon,
   LayersIcon,
@@ -8,7 +9,6 @@ import {
   ListPlusIcon,
   MonitorIcon,
   UserIcon,
-  WaypointsIcon,
   UsersIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -60,9 +60,9 @@ export function Navigation({ session, onNavigate }: Props) {
       visible: isOffered(data?.custom_field),
     },
     {
-      to: "/scim-outbound",
-      label: t("scim.title"),
-      icon: WaypointsIcon,
+      to: "/provisioning",
+      label: t("provisioning.title"),
+      icon: ArrowRightLeftIcon,
       visible: isOffered(data?.scim_outbound),
     },
   ] as const;

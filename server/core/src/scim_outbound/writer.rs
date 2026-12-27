@@ -15,7 +15,7 @@ use super::{
     evidence, ConfigError, CreateOutcome, Credential, EmailChanges, EntityTag, NewUser, ProviderId,
     Query, ReadError, ScimClient, TrustedCas, UpdateOutcome,
 };
-use kanidm_proto::scim_outbound::UnlinkedAccount;
+use kanidm_proto::scim_outbound::{CredentialTest, UnlinkedAccount};
 use kanidmd_lib::{
     idm::scim_outbound::{
         storage::{
@@ -280,7 +280,7 @@ pub struct Writer {
     activation: ActivationStore,
     /// The only CAs to trust, instead of those of the system.
     trusted_cas: Option<Vec<u8>>,
-    probes: std::sync::Mutex<BTreeMap<Uuid, (Uuid, u64)>>,
+    probes: std::sync::Mutex<BTreeMap<Uuid, (Uuid, CredentialTest)>>,
     /// Two passes for one destination would misread each other's requests as uncertain.
     passes: Mutex<BTreeMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
     shutting_down: AtomicBool,
@@ -717,11 +717,28 @@ impl Writer {
                 .collect::<Vec<_>>()
         });
         found.sort_by_key(|(_, _, action, _)| *action != Action::Suspend);
+        let users: BTreeMap<_, _> = inventory
+            .iter()
+            .flatten()
+            .map(|user| (user.id.as_str(), user))
+            .collect();
         for (id, eligibility, action, issues) in found {
+            let row = snapshot.assignments.get(&id);
+            // Somebody suspended, activated or renamed the User. Read it to record that, even if
+            // it is held.
+            let is_changed = row.is_some_and(|row| {
+                row.link()
+                    .and_then(|link| users.get(link.provider_id))
+                    .zip(row.confirmed.as_ref())
+                    .is_some_and(|(user, confirmed)| confirmed.is_changed(user))
+            });
             if report.assignments.contains_key(&id) {
+                // Its approval ended, so nothing else is done.
+                if is_changed && action == Action::Hold {
+                    local(self.settle(session, id, inventory.as_deref()).await)?;
+                }
                 continue;
             }
-            let row = snapshot.assignments.get(&id);
             // Inventory alone cannot resolve an interrupted PATCH or complete
             // a create recovered after redesignation. Read the linked User.
             let intent_matches = row.is_none_or(|row| {
@@ -731,9 +748,11 @@ impl Writer {
                             == (eligibility == Eligibility::ConfirmedRemoval))
             });
             let status = match action {
-                Action::NoChange if intent_matches => Status::Settled,
-                Action::Hold => Status::Held(Hold::Issues(issues)),
-                Action::PendingReinstatement => Status::Held(Hold::PendingReinstatement),
+                Action::NoChange if intent_matches && !is_changed => Status::Settled,
+                Action::Hold if !is_changed => Status::Held(Hold::Issues(issues)),
+                Action::PendingReinstatement if !is_changed => {
+                    Status::Held(Hold::PendingReinstatement)
+                }
                 _ => local(self.settle(session, id, inventory.as_deref()).await)?,
             };
             report.assignments.insert(id, status);
@@ -1090,6 +1109,20 @@ impl Writer {
                     },
                     Some(row),
                 ) if row.link().is_some() => {
+                    // Whatever keeps other changes from being made, this is known.
+                    let row = &match &user {
+                        Observed::User(user) => snapshot.config.observe_change(
+                            &mut tx,
+                            row,
+                            &found,
+                            &LinkedRead {
+                                observed_at: at,
+                                user: user.clone(),
+                            },
+                            now.as_secs(),
+                        )?,
+                        _ => row.clone(),
+                    };
                     if !aliases_compatible && found.eligibility == Eligibility::Assigned {
                         return Ok(held(Hold::Issues(vec![Issue::IncompleteProvider])));
                     }

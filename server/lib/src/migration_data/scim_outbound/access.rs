@@ -54,6 +54,9 @@ fn search_profile(
             Attribute::AcpReceiverGroup,
             Value::ReferN(UUID_SYSTEM_ADMINS),
         ),
+        // As for OAuth2 clients and applications. They can see the people and groups that a
+        // rule needs, which system administrators can't by default.
+        (Attribute::AcpReceiverGroup, Value::ReferN(UUID_IDM_ADMINS)),
         (Attribute::AcpTargetScope, Value::JsonFilt(scope)),
     ]);
     for right in rights {

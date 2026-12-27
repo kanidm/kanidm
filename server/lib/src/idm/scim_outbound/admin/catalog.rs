@@ -1,4 +1,6 @@
-use super::{can_view_destination, require, storage, Config, Result, STATUS};
+use super::{
+    can_view_destination, require, storage, view, Config, DestinationAccess, Result, STATUS,
+};
 use crate::{
     migration_data::scim_outbound::DESTINATION,
     prelude::*,
@@ -6,8 +8,9 @@ use crate::{
 };
 use kanidm_proto::{
     internal::EntryTypeAccess,
-    scim_outbound::{DestinationSummary, Destinations},
+    scim_outbound::{DestinationSummary, Destinations, LocalActivation},
 };
+use std::collections::BTreeMap;
 
 fn visible_candidates<'a>(
     tx: &impl QueryServerTransaction<'a>,
@@ -47,19 +50,34 @@ pub fn list<'a>(
     let permissions = tx
         .get_accesscontrols()
         .effective_permission_check(ident, None, &entries)?;
-    let mut destinations = Vec::new();
+    let mut visible = Vec::new();
     for (entry, permission) in entries.iter().zip(permissions) {
         require(permission.ident == ident.get_uuid() && permission.target == entry.get_uuid())?;
         if can_view_destination(&permission.search) {
-            let config = Config::from_entry(entry)?;
-            destinations.push(DestinationSummary {
-                destination: config.id,
-                name: config.name,
-                revision: config.revision,
-                enabled: config.enabled,
-                paused: config.paused,
-            });
+            visible.push((Config::from_entry(entry)?, permission));
         }
+    }
+    // Every read of the assignments is a scan of all of them.
+    let mut assignments = if visible.is_empty() {
+        BTreeMap::new()
+    } else {
+        Config::all_assignments(tx)?
+    };
+    let mut destinations = Vec::new();
+    for (config, permission) in visible {
+        let records = assignments.remove(&config.id).unwrap_or_default();
+        let health = storage::Health::read(tx, config.id)?;
+        destinations.push(DestinationSummary {
+            endpoint: DestinationAccess(permission).endpoint(&config),
+            designation: config.designation,
+            local_activation: LocalActivation::Unavailable,
+            health: view::health(&config, &health, &records),
+            destination: config.id,
+            name: config.name,
+            revision: config.revision,
+            enabled: config.enabled,
+            paused: config.paused,
+        });
     }
     destinations.sort_unstable_by_key(|summary| summary.destination);
     Ok(Destinations { destinations })

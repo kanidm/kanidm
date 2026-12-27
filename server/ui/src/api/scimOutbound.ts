@@ -1,9 +1,18 @@
 import * as v from "valibot";
 import { request } from "./request";
+import { parseUuid } from "./uuid";
+
+/**
+ * Accounts that the server creates and updates in other applications, using SCIM.
+ *
+ * "Destination policy API handoff" in the outbound SCIM design describes the requests and replies.
+ */
 
 // Built-in account UUIDs need not have a standard version.
-export const uuidPattern = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
-const Id = v.pipe(v.string(), v.regex(new RegExp(`^${uuidPattern}$`)));
+const Id = v.pipe(
+  v.string(),
+  v.check((id) => parseUuid(id) !== null),
+);
 const Count = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const Timestamp = v.pipe(Count, v.maxValue(8640000000000));
 const UnixSeconds = v.nullable(Timestamp);
@@ -20,52 +29,26 @@ const Alias = v.strictObject({
   sources: v.nullable(v.array(Source)),
 });
 const Rule = v.strictObject({
-  name: v.nullish(v.string()),
+  /** Missing if the rule has none. */
+  name: v.optional(v.string()),
   sources: v.array(Source),
+  /** The username. */
   primary: Mapping,
-  aliases: v.optional(v.record(Id, Alias)),
-  display_mapping: v.optional(v.nullable(Mapping)),
-  display_ownership: v.optional(v.picklist(["Authoritative", "InitialOnly", "ReportOnly"])),
+  aliases: v.optional(v.record(Id, Alias), {}),
+  /** Null for the display name here. */
+  display_mapping: v.optional(v.nullable(Mapping), null),
+  /** What happens if somebody changes the display name in the application. */
+  display_ownership: v.optional(
+    v.picklist(["Authoritative", "InitialOnly", "ReportOnly"]),
+    "Authoritative",
+  ),
+  /** The approval to send display names, which every rule needs. */
   display_name: v.boolean(),
+  /** This can't be undone. The rule stays because of the accounts that it made. */
   retired: v.boolean(),
 });
 const Rules = v.record(Id, Rule);
-const Access = v.object({
-  configure: v.boolean(),
-  enable: v.boolean(),
-  endpoint: v.boolean(),
-  group: v.boolean(),
-  routing: v.boolean(),
-  display: v.boolean(),
-  designate: v.boolean(),
-  credential: v.boolean(),
-  rules: v.boolean(),
-  assign: v.boolean(),
-  retry: v.boolean(),
-});
-const Health = v.object({
-  seen_at: UnixSeconds,
-  completed_at: UnixSeconds,
-  held: Count,
-  unresolved: Count,
-  suspension_due_since: UnixSeconds,
-  failure: v.nullable(
-    v.object({
-      reason: v.picklist([
-        "credential_rejected",
-        "unreachable",
-        "unavailable",
-        "incomplete_addresses",
-      ]),
-      since: Timestamp,
-      quarantined_until: UnixSeconds,
-    }),
-  ),
-  recovery_required: v.boolean(),
-  drained: v.boolean(),
-});
 
-// An older destination can have managed aliases and an empty list that permits no domains.
 const AddressPolicy = v.pipe(
   v.strictObject({
     username_format: v.picklist(["unrestricted", "email"]),
@@ -73,15 +56,24 @@ const AddressPolicy = v.pipe(
     email_mode: v.picklist(["contacts", "managed_aliases"]),
     one_per_person_per_domain: v.boolean(),
   }),
+  // Everything else is only about email addresses.
   v.check(
     ({ username_format, allowed_domains, email_mode, one_per_person_per_domain }) =>
       username_format === "email" ||
       (allowed_domains.length === 0 && email_mode === "contacts" && !one_per_person_per_domain),
   ),
 );
+/** How usernames and addresses work in the application. This never changes. */
 export type AddressPolicy = v.InferOutput<typeof AddressPolicy>;
 
-// Older rehearsal daemons publish the vendor enum. Normalize it at the wire boundary.
+/**
+ * Whether no address is allowed at all. A destination from before the general policy can be like
+ * this. For all others, no domains means that every domain is allowed.
+ */
+export const allowsNoDomain = ({ allowed_domains: domains, email_mode: mode }: AddressPolicy) =>
+  mode === "managed_aliases" && domains.length === 0;
+
+/** A rehearsal server from before the general policy has two fixed ones. */
 const AddressPolicyReply = v.union([
   AddressPolicy,
   v.pipe(
@@ -104,35 +96,84 @@ const AddressPolicyReply = v.union([
   ),
 ]);
 
-const Status = v.object({
-  // A replica may have no health report yet, or predate health reporting.
-  health: v.nullish(Health),
+/** What the user can do. The server says that this is nothing until editing is unlocked. */
+const Access = v.object({
+  configure: v.boolean(),
+  enable: v.boolean(),
+  endpoint: v.boolean(),
+  group: v.boolean(),
+  routing: v.boolean(),
+  display: v.boolean(),
+  designate: v.boolean(),
+  credential: v.boolean(),
+  rules: v.boolean(),
+  assign: v.boolean(),
+  retry: v.boolean(),
+});
+/** What the server that sends the changes last reported. */
+const Health = v.object({
+  /** It reports at least every hour. */
+  seen_at: UnixSeconds,
+  /** When it last compared every account. */
+  completed_at: UnixSeconds,
+  /** The accounts that wait until somebody does something. */
+  held: Count,
+  /** The accounts there that nobody here is linked to. */
+  unresolved: Count,
+  /** Since when somebody has an account that should have been suspended. */
+  suspension_due_since: UnixSeconds,
+  failure: v.nullable(
+    v.object({
+      reason: v.picklist([
+        "credential_rejected",
+        "unreachable",
+        "unavailable",
+        "incomplete_addresses",
+      ]),
+      since: Timestamp,
+      quarantined_until: UnixSeconds,
+    }),
+  ),
+  recovery_required: v.boolean(),
+  drained: v.boolean(),
+});
+
+const Summary = v.object({
+  // There may be no report yet.
+  health: v.nullish(Health, null),
   destination: Id,
-  name: v.nullish(v.string()),
+  name: v.nullish(v.string(), null),
   revision: Id,
   enabled: v.boolean(),
   paused: v.boolean(),
-  local_replica: v.optional(Id),
+  /** Whether the server that answered sends the changes. */
   local_activation: v.picklist(["active", "inactive", "not_designated", "unavailable"]),
-  last_credential_test: UnixSeconds,
-  configured: v.boolean(),
-  endpoint: v.nullable(v.pipe(v.string(), v.url(), v.startsWith("https://"))),
-  policy: v.nullable(AddressPolicyReply),
+  /** The server that was chosen to send the changes. */
   designation: v.nullable(v.object({ replica: Id, generation: Id })),
+  endpoint: v.nullable(v.pipe(v.string(), v.url(), v.startsWith("https://"))),
+});
+export type Summary = v.InferOutput<typeof Summary>;
+
+const Status = v.object({
+  ...Summary.entries,
+  /** The server that answered, for somebody who can choose it. */
+  local_replica: v.optional(Id),
+  /** When this server last tested the token, and whether it worked. */
+  last_credential_test: v.nullable(v.object({ at: v.number(), verified: v.boolean() })),
+  /** Whether there is a token. */
+  configured: v.boolean(),
+  policy: v.nullable(AddressPolicyReply),
   loss_threshold: Threshold,
   outstanding: Count,
+  /** How many people have an account that isn't suspended. */
+  active_people: Count,
+  /** How many of those accounts each rule gave, or null if the user can't see everybody. */
+  active_accounts: v.nullable(v.record(v.string(), Count)),
   pending_suspensions: Count,
   access: Access,
+  /** Null if the user can't see everybody and everything that they use. */
   rules: v.nullable(Rules),
 });
-const DestinationSummary = v.object({
-  destination: Id,
-  name: v.nullable(v.string()),
-  revision: Id,
-  enabled: v.boolean(),
-  paused: v.boolean(),
-});
-const AssignmentRef = v.strictObject({ assignment: Id, person: Id, rule: Id });
 const Issue = v.picklist([
   "UnknownPerson",
   "UnknownScope",
@@ -160,23 +201,8 @@ const Issue = v.picklist([
   "UnmanagedAlias",
   "DisplayNameDifference",
 ]);
-const Details = v.object({
-  revision: Id,
-  outstanding: v.array(AssignmentRef),
-  pending_suspensions: v.array(v.object({ ...AssignmentRef.entries, due_since: UnixSeconds })),
-  held: v.nullable(
-    v.array(v.object({ assignment: Id, person: v.nullable(Id), rule: v.nullable(Id) })),
-  ),
-  unresolved: v.nullable(
-    v.array(
-      v.object({ provider_id: v.string(), external_id: Id, active: v.nullable(v.boolean()) }),
-    ),
-  ),
-});
-const EnablePreview = v.object({
-  revision: Id,
-  accounts: v.array(v.object({ ...AssignmentRef.entries, issues: v.array(Issue) })),
-});
+export type Issue = v.InferOutput<typeof Issue>;
+/** What the directory says about one person and one rule. */
 const Explanation = v.object({
   rule: Id,
   assignment: Id,
@@ -192,8 +218,8 @@ const Explanation = v.object({
     "Hold",
   ]),
   issues: v.array(Issue),
-  warnings: v.optional(v.array(Issue)),
-  desired_aliases: v.optional(v.array(v.string())),
+  warnings: v.optional(v.array(Issue), []),
+  desired_aliases: v.optional(v.array(v.string()), []),
   primary_difference: v.nullable(v.string()),
   observed_at: UnixSeconds,
   outstanding: v.boolean(),
@@ -203,12 +229,16 @@ const Proposal = v.strictObject({
   rules: Rules,
   loss_threshold: v.nullable(Threshold),
 });
+const Assignment = v.strictObject({ assignment: Id, person: Id, rule: Id });
+/** The account that a rule gives a person. */
+export type Assignment = v.InferOutput<typeof Assignment>;
 const Review = v.strictObject({
   actor: Id,
   destination: Id,
   proposal: Proposal,
-  losses: v.array(AssignmentRef),
-  additions: v.optional(v.array(AssignmentRef)),
+  losses: v.array(Assignment),
+  // This goes back as it came, so it has to stay missing.
+  additions: v.optional(v.array(Assignment)),
   previous_threshold: Threshold,
 });
 export type Alias = v.InferOutput<typeof Alias>;
@@ -216,76 +246,92 @@ export type Mapping = v.InferOutput<typeof Mapping>;
 export type Rule = v.InferOutput<typeof Rule>;
 export type Source = v.InferOutput<typeof Source>;
 export type Status = v.InferOutput<typeof Status>;
-export type DestinationSummary = v.InferOutput<typeof DestinationSummary>;
-export type Details = v.InferOutput<typeof Details>;
-export type EnablePreview = v.InferOutput<typeof EnablePreview>;
 export type Explanation = v.InferOutput<typeof Explanation>;
 export type Proposal = v.InferOutput<typeof Proposal>;
 export type Review = v.InferOutput<typeof Review>;
 
-export function listDestinations(signal?: AbortSignal) {
-  return request(
-    "GET",
-    "/v1/scim_outbound",
-    v.pipe(
-      v.object({ destinations: v.array(DestinationSummary) }),
-      v.transform(({ destinations }) => destinations),
-    ),
-    signal && { signal },
-  );
+/** Every destination that the user can see. */
+export async function listDestinations(signal: AbortSignal): Promise<Summary[]> {
+  const Destinations = v.object({ destinations: v.array(Summary) });
+  return (await request("GET", PATH, Destinations, { signal })).destinations;
 }
 
-export function getStatus(destination: string, signal: AbortSignal) {
+const PATH = "/v1/scim_outbound";
+const queryPath = (destination: string) => `${PATH}/${destination}/_query` as const;
+
+export function getStatus(destination: string, signal?: AbortSignal): Promise<Status> {
   return request(
     "POST",
-    `/v1/scim_outbound/${destination}/_query`,
+    queryPath(destination),
     v.pipe(
       v.object({ status: Status }),
       v.check((r) => r.status.destination === destination),
       v.transform((r) => r.status),
     ),
-    { signal, body: "status" },
+    { ...(signal && { signal }), body: "status" },
   );
 }
 
-type DestinationRevision = Pick<Status, "destination" | "revision">;
-
-export function getDetails({ destination, revision }: DestinationRevision, signal?: AbortSignal) {
-  return request(
-    "POST",
-    `/v1/scim_outbound/${destination}/_query`,
-    v.pipe(
-      v.object({ details: v.nullable(Details) }),
-      v.transform(({ details }) => details),
-      v.check((details) => details === null || details.revision === revision),
+const Details = v.object({
+  revision: Id,
+  outstanding: v.array(Assignment),
+  pending_suspensions: v.array(v.object({ ...Assignment.entries, due_since: UnixSeconds })),
+  /**
+   * Both are null if the user can't see all of them, if there are too many, or until the server that
+   * sends the changes has reported about this revision.
+   */
+  held: v.nullable(
+    v.array(v.object({ assignment: Id, person: v.nullable(Id), rule: v.nullable(Id) })),
+  ),
+  unresolved: v.nullable(
+    v.array(
+      v.object({ provider_id: v.string(), external_id: Id, active: v.nullable(v.boolean()) }),
     ),
-    { body: "details", ...(signal && { signal }) },
-  );
+  ),
+});
+export type Details = v.InferOutput<typeof Details>;
+
+/** Who the numbers in the status are about. Null if the user can't see everybody. */
+export async function getDetails(
+  destination: string,
+  signal: AbortSignal,
+): Promise<Details | null> {
+  const Reply = v.object({ details: v.nullable(Details) });
+  return (await request("POST", queryPath(destination), Reply, { signal, body: "details" }))
+    .details;
 }
 
-export function previewEnable(
-  { destination, revision }: DestinationRevision,
-  signal?: AbortSignal,
-) {
-  return request(
-    "POST",
-    `/v1/scim_outbound/${destination}/_query`,
-    v.pipe(
-      v.object({ enable_preview: v.nullable(EnablePreview) }),
-      v.transform(({ enable_preview }) => enable_preview),
-      v.check((result) => result === null || result.revision === revision),
-    ),
-    { body: "preview_enable", ...(signal && { signal }) },
-  );
+const EnablePreview = v.object({
+  revision: Id,
+  accounts: v.array(v.object({ ...Assignment.entries, issues: v.array(Issue) })),
+});
+export type EnablePreview = v.InferOutput<typeof EnablePreview>;
+
+/**
+ * Who gets a new account once the destination is turned on, with the rules of this status. Null if
+ * the user can't see everybody, or if editing is locked.
+ */
+export async function previewEnable(
+  { destination, revision }: Status,
+  signal: AbortSignal,
+): Promise<EnablePreview | null> {
+  const Reply = v.object({ enable_preview: v.nullable(EnablePreview) });
+  const body = "preview_enable";
+  const { enable_preview: found } = await request("POST", queryPath(destination), Reply, {
+    signal,
+    body,
+  });
+  if (found && found.revision !== revision) {
+    throw new WriterError("changed");
+  }
+  return found;
 }
 
-export function explain(destination: string, person: string) {
-  return request(
-    "POST",
-    `/v1/scim_outbound/${destination}/_query`,
-    v.object({ explanation: v.nullable(v.array(Explanation)) }),
-    { body: { explain: { person } } },
-  );
+/** Null if the user can't see everything that decides about this person. */
+export async function explain(destination: string, person: string): Promise<Explanation[] | null> {
+  const Reply = v.object({ explanation: v.nullable(v.array(Explanation)) });
+  const body = { explain: { person } };
+  return (await request("POST", queryPath(destination), Reply, { body })).explanation;
 }
 
 // Rust sends sorted maps and sets. Keep null (all) distinct from [] (nobody).
@@ -293,27 +339,24 @@ function sourceSet(sources: Source[]) {
   return sources.map((source) => JSON.stringify(source)).toSorted();
 }
 
-export function canonicalRule(rule: Rule) {
-  const aliases = rule.aliases ?? {};
+/** The same for two rules that are the same to the server. */
+export function canonicalRule(rule: Rule): string {
   return JSON.stringify([
     rule.name ?? null,
     rule.primary,
     rule.display_name,
     rule.retired,
     sourceSet(rule.sources),
-    Object.keys(aliases)
-      .toSorted()
-      .map((id) => {
-        const alias = aliases[id]!;
-        return [
-          id,
-          alias.value,
-          alias.required,
-          alias.sources === null ? null : sourceSet(alias.sources),
-        ];
-      }),
-    rule.display_mapping ?? null,
-    rule.display_ownership ?? "Authoritative",
+    Object.entries(rule.aliases)
+      .toSorted(([a], [b]) => (a < b ? -1 : 1))
+      .map(([id, { value, required, sources }]) => [
+        id,
+        value,
+        required,
+        sources && sourceSet(sources),
+      ]),
+    rule.display_mapping,
+    rule.display_ownership,
   ]);
 }
 
@@ -328,36 +371,41 @@ function canonical(proposal: Proposal) {
   ]);
 }
 
-export function preview(status: Status, actor: string, proposal: Proposal) {
-  const { destination } = status;
+/** Whether each account is there once, and is from one of these rules. */
+const isAboutEach = (accounts: Assignment[], rules: Record<string, Rule>) =>
+  accounts.every(({ rule }) => Object.hasOwn(rules, rule)) &&
+  new Set(accounts.map(({ assignment }) => assignment)).size === accounts.length;
+
+/** Who would lose their account if these rules were saved, which needs editing to be unlocked. */
+export function preview(status: Status, actor: string, rules: Record<string, Rule>) {
+  const { destination, revision } = status;
+  const proposal: Proposal = { revision, rules, loss_threshold: null };
   return request(
     "POST",
-    `/v1/scim_outbound/${destination}/_query`,
+    queryPath(destination),
     v.pipe(
       v.object({ impact: v.object({ review: Review, confirmation_required: v.boolean() }) }),
-      v.transform((r) => r.impact),
-      v.check(({ review, confirmation_required }) => {
-        const assignments = [...review.losses, ...(review.additions ?? [])];
-        return (
+      v.check(
+        ({ impact: { review, confirmation_required } }) =>
           review.actor === actor &&
           review.destination === destination &&
           review.previous_threshold === status.loss_threshold &&
-          review.proposal.revision === status.revision &&
           canonical(review.proposal) === canonical(proposal) &&
           confirmation_required === review.losses.length > review.previous_threshold &&
-          assignments.every(({ rule }) => Object.hasOwn(proposal.rules, rule)) &&
-          new Set(assignments.map(({ assignment }) => assignment)).size === assignments.length
-        );
-      }),
+          isAboutEach([...review.losses, ...(review.additions ?? [])], rules),
+      ),
+      v.transform(({ impact }): Review => impact.review),
     ),
     { body: { preview: proposal } },
   );
 }
 
+/** All that this server found in the application. */
 const RecoveryReview = v.strictObject({
   destination: Id,
   revision: Id,
   generation: Id,
+  /** Only the server can read this. */
   evidence: v.pipe(v.string(), v.nonEmpty()),
   unresolved: Count,
 });
@@ -368,137 +416,189 @@ const WriterBlock = v.picklist([
   "paused",
   "inactive",
   "not_designated",
+  "retired",
   "unavailable",
   "credential_rejected",
   "held",
   "changed",
   "busy",
 ]);
-const WriterReply = v.union([
-  v.picklist([
-    "activated",
-    "deactivated",
-    "drained",
-    "credential_verified",
-    "reconciled",
-    "recovery_finished",
-    "writer_unavailable",
-  ]),
-  v.strictObject({ writer_blocked: WriterBlock }),
-]);
-export type WriterReply = v.InferOutput<typeof WriterReply>;
+export type WriterBlock = v.InferOutput<typeof WriterBlock> | "not_running";
 
-export function reviewRecovery(status: Status) {
-  const generation = status.designation?.generation;
-  if (!generation) throw new Error("No writer designation");
-  return request(
-    "POST",
-    "/v1/scim_outbound",
-    v.union([
-      v.pipe(
-        v.strictObject({ recovery_review: v.nullable(RecoveryReview) }),
-        v.check(
-          ({ recovery_review: review }) =>
-            review === null ||
-            (review.destination === status.destination &&
-              review.revision === status.revision &&
-              review.generation === generation),
-        ),
-      ),
-      v.literal("writer_unavailable"),
-      v.strictObject({ writer_blocked: WriterBlock }),
-    ]),
-    {
-      body: {
-        destination: status.destination,
-        command: { review_recovery: { revision: status.revision, generation } },
-      },
-    },
-  );
+/** The server that sends the changes did not do something. */
+export class WriterError extends Error {
+  override name = "WriterError";
+  readonly reason: WriterBlock;
+
+  constructor(reason: WriterBlock) {
+    super(`The writer answered with ${reason}`);
+    this.reason = reason;
+  }
 }
 
-type Command =
-  | {
-      finish_recovery: {
-        review: RecoveryReview;
-        previous_writer_isolated: true;
-        inflight_work_accounted_for: true;
-      };
-    }
-  | { activate: { revision: string; generation: string; previous_writer_isolated: true } }
-  | { deactivate: { revision: string; generation: string } }
-  | { drain: { revision: string; generation: string } }
-  | { test_credential: { revision: string } }
-  | { retry: { revision: string; person: string; rule: string } }
-  | { enable: { revision: string; generation: string } }
-  | { pause: { revision: string } }
-  | { resume: { revision: string } }
-  | { apply: { proposal: Proposal; confirmation: Review } }
+/** What an operation answers instead of its own reply. */
+const Blocked = v.union([
+  v.literal("writer_unavailable"),
+  v.strictObject({ writer_blocked: WriterBlock }),
+]);
+
+function orThrow<Reply>(reply: Reply | v.InferOutput<typeof Blocked>): Reply {
+  if (v.is(Blocked, reply)) {
+    throw new WriterError(reply === "writer_unavailable" ? "not_running" : reply.writer_blocked);
+  }
+  return reply;
+}
+
+/** Read every account in the application. Null if there is nothing to recover any more. */
+export async function reviewRecovery(status: Status): Promise<RecoveryReview | null> {
+  const { destination, revision, designation } = status;
+  if (!designation) {
+    throw new WriterError("not_designated");
+  }
+  const { generation } = designation;
+  const Reply = v.pipe(
+    v.strictObject({ recovery_review: v.nullable(RecoveryReview) }),
+    v.check(
+      ({ recovery_review: review }) =>
+        review === null ||
+        (review.destination === destination &&
+          review.revision === revision &&
+          review.generation === generation),
+    ),
+  );
+  const command = { review_recovery: { revision, generation } };
+  const reply = await request("POST", PATH, v.union([Reply, Blocked]), {
+    body: { destination, command },
+  });
+  return orThrow(reply).recovery_review;
+}
+
+const Applied = v.pipe(
+  v.object({ applied: v.object({ destination: Id, revision: Id }) }),
+  v.transform(({ applied }) => applied),
+);
+
+export interface NewDestination {
+  name: string;
+  endpoint: string;
+  policy: AddressPolicy;
+}
+
+/** Create a destination that is turned off, and return its UUID. */
+export async function createDestination(create: NewDestination): Promise<string> {
+  return (await request("POST", PATH, Applied, { body: { command: { create } } })).destination;
+}
+
+/** Changes to a destination, which have a new revision. */
+type Change =
   | { rename_destination: { revision: string; name: string } }
-  | { reapprove: { revision: string; rule: string } }
   | { endpoint: { revision: string; endpoint: string } }
   | { designate: { revision: string; replica: string } }
   | { set_credential: { revision: string; token: string } }
-  | { clear_credential: { revision: string } };
+  | { clear_credential: { revision: string } }
+  | { enable: { revision: string; generation: string } }
+  | { pause: { revision: string } }
+  | { resume: { revision: string } }
+  | { reapprove: { revision: string; rule: string } }
+  | { apply: { proposal: Proposal; confirmation: Review } };
 
-const Applied = v.object({ applied: v.object({ destination: Id, revision: Id }) });
-
-export function createDestination(settings: {
-  name?: string | null;
-  endpoint: string;
-  policy: AddressPolicy;
-}) {
-  return request("POST", "/v1/scim_outbound", Applied, {
-    body: { command: { create: settings } },
-  });
-}
-
-export function renameDestination(status: DestinationRevision, name: string) {
-  return applyDestinationChange(status, {
-    rename_destination: { revision: status.revision, name },
-  });
-}
-
-function writerSuccess(command: Command) {
-  if ("activate" in command) return "activated";
-  if ("deactivate" in command) return "deactivated";
-  if ("drain" in command) return "drained";
-  if ("test_credential" in command) return "credential_verified";
-  if ("retry" in command) return "reconciled";
-  if ("finish_recovery" in command) return "recovery_finished";
-  return null;
-}
-
-export async function commit(status: Status, command: Command) {
-  const { destination } = status;
-  const expected = writerSuccess(command);
-  if (expected) {
-    return request(
-      "POST",
-      "/v1/scim_outbound",
-      v.pipe(
-        WriterReply,
-        v.check(
-          (reply) =>
-            typeof reply !== "string" || reply === "writer_unavailable" || reply === expected,
-        ),
-      ),
-      { body: { destination, command } },
-    );
-  }
-  return applyDestinationChange(status, command);
-}
-
-function applyDestinationChange({ destination, revision }: DestinationRevision, command: Command) {
-  return request(
-    "POST",
-    "/v1/scim_outbound",
-    v.pipe(
-      Applied,
-      v.check(
-        ({ applied }) => applied.destination === destination && applied.revision !== revision,
-      ),
-    ),
-    { body: { destination, command } },
+/** Make a change, and return the revision that results. */
+export async function change(status: Status, command: Change): Promise<string> {
+  const { destination, revision } = status;
+  const Reply = v.pipe(
+    Applied,
+    v.check((applied) => applied.destination === destination && applied.revision !== revision),
   );
+  return (await request("POST", PATH, Reply, { body: { destination, command } })).revision;
 }
+
+/** Save the rules of a review, exactly as the user has seen it. */
+export const applyReview = (status: Status, review: Review): Promise<string> =>
+  change(status, { apply: { proposal: review.proposal, confirmation: review } });
+
+/** Save a rule in a way that ends no account. Another change needs `preview` and the user's consent. */
+export async function saveRule(
+  status: Status,
+  actor: string,
+  uuid: string,
+  rule: Rule,
+): Promise<void> {
+  const review = await preview(status, actor, { [uuid]: rule });
+  if (review.losses.length > 0) {
+    throw new WriterError("changed");
+  }
+  await applyReview(status, review);
+}
+
+/** What only the server that sends the changes can do, with its answer to each. */
+const DONE = {
+  activate: "activated",
+  deactivate: "deactivated",
+  drain: "drained",
+  test_credential: "credential_verified",
+  retry: "reconciled",
+  finish_recovery: "recovery_finished",
+} as const;
+
+interface Operations {
+  activate: { revision: string; generation: string; previous_writer_isolated: true };
+  deactivate: { revision: string; generation: string };
+  /** Stop for good, so that another server can take over. */
+  drain: { revision: string; generation: string };
+  test_credential: { revision: string };
+  retry: { revision: string; person: string; rule: string };
+  finish_recovery: {
+    review: RecoveryReview;
+    previous_writer_isolated: true;
+    inflight_work_accounted_for: true;
+  };
+}
+
+export async function operate<Name extends keyof Operations>(
+  { destination }: Status,
+  name: Name,
+  operation: Operations[Name],
+): Promise<void> {
+  const reply = await request("POST", PATH, v.union([v.literal(DONE[name]), Blocked]), {
+    body: { destination, command: { [name]: operation } },
+  });
+  orThrow(reply);
+}
+
+/** Let the server that answers send the changes from now on. No other server may do so any more. */
+export async function takeOver(status: Status): Promise<void> {
+  if (isChosen(status)) {
+    try {
+      await activate(status);
+      return;
+    } catch (error) {
+      // After a restore, a server can't go on from where it was. It has to be chosen again.
+      if (!(error instanceof WriterError && error.reason === "retired")) {
+        throw error;
+      }
+    }
+  }
+  const { local_replica: replica, destination } = status;
+  if (!replica) {
+    throw new WriterError("not_designated");
+  }
+  const revision = await change(status, { designate: { revision: status.revision, replica } });
+  const current = await getStatus(destination);
+  if (current.revision !== revision || current.designation?.replica !== replica) {
+    throw new WriterError("changed");
+  }
+  await activate(current);
+}
+
+async function activate(status: Status): Promise<void> {
+  const { revision, designation } = status;
+  if (!designation) {
+    throw new WriterError("changed");
+  }
+  const { generation } = designation;
+  await operate(status, "activate", { revision, generation, previous_writer_isolated: true });
+}
+
+/** The server that answered was chosen, and has not stopped for good. It perhaps has to start. */
+export const isChosen = ({ local_activation: activation, health }: Status): boolean =>
+  (activation === "active" || activation === "inactive") && !health?.drained;

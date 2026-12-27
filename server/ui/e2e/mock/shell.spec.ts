@@ -54,19 +54,19 @@ for (const access of [
   { view: true, create: false },
   { view: false, create: true },
 ]) {
-  test(`SCIM navigation follows administration permission (view=${access.view}, create=${access.create})`, async ({
+  test(`provisioning is offered to who can use it (view=${access.view}, create=${access.create})`, async ({
     page,
     api,
   }) => {
-    api.directory.administration.scim_outbound = access;
+    api.directory.provisioning.administration = access;
     const administration = page.waitForResponse("**/v1/self/_administration");
     await page.goto("/ui/");
     await administration;
-    const provisioning = navigation(page).getByRole("link", { name: "Outbound SCIM" });
+    const provisioning = navigation(page).getByRole("link", { name: "Provisioning" });
     if (access.view || access.create) {
       await expect(provisioning).toBeVisible();
       await expect(navigation(page).getByText("Administration")).toBeVisible();
-      await expect(provisioning).toHaveAttribute("href", "/ui/scim-outbound");
+      await expect(provisioning).toHaveAttribute("href", "/ui/provisioning");
     } else {
       await expect(provisioning).toHaveCount(0);
     }

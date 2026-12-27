@@ -414,6 +414,79 @@ async fn deleted_alias_selectors_can_be_removed_or_retired(server: &QueryServer)
     apply(&mut tx, &actor, config.id, removal, None).unwrap();
 }
 
+/// A client removes one person, group or address at a time.
+#[qs_test]
+async fn several_deleted_sources_of_a_live_rule_can_be_removed_one_by_one(server: &QueryServer) {
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let (actor, _) = setup(&mut tx);
+    let config = mail_config(&mut tx);
+    let mut staff = mail_rule();
+    staff.sources = [Source::Person(SAM), Source::Group(GROUP)].into();
+    let mut config = apply(
+        &mut tx,
+        &actor,
+        config.id,
+        edit(&config, &[(STAFF, staff)]),
+        None,
+    )
+    .unwrap();
+    tx.internal_delete_uuid(SAM).unwrap();
+    tx.internal_delete_uuid(GROUP).unwrap();
+
+    // Anything else would mean something new for a source that can come back.
+    let state = saved(&mut tx, config.id);
+    let old = config.rules[&STAFF].clone();
+    let without_sam = RuleConfig {
+        sources: [Source::Group(GROUP)].into(),
+        ..old.clone()
+    };
+    let mut other_address = without_sam.clone();
+    other_address.aliases.get_mut(&CONSULTING).unwrap().value =
+        Mapping::Fixed("other@example.org".into());
+    let mut for_everybody = without_sam.clone();
+    for_everybody.aliases.get_mut(&CONSULTING).unwrap().sources = None;
+    for denied in [
+        RuleConfig {
+            name: Some("Other".into()),
+            ..without_sam.clone()
+        },
+        RuleConfig {
+            primary: Mapping::LowercaseName {
+                suffix: ".staff@example.org".into(),
+            },
+            ..without_sam.clone()
+        },
+        RuleConfig {
+            sources: [Source::Group(GROUP), Source::Person(ROBIN)].into(),
+            ..old
+        },
+        other_address,
+        for_everybody,
+    ] {
+        assert_eq!(
+            apply(
+                &mut tx,
+                &actor,
+                config.id,
+                edit(&config, &[(STAFF, denied)]),
+                None
+            ),
+            Err(OperationError::AccessDenied)
+        );
+        assert_eq!(saved(&mut tx, config.id), state);
+    }
+
+    let mut without_address = without_sam.clone();
+    without_address.aliases.clear();
+    let mut empty = without_address.clone();
+    empty.sources.clear();
+    for next in [without_sam, without_address, empty] {
+        let removal = edit(&config, &[(STAFF, next.clone())]);
+        config = apply(&mut tx, &actor, config.id, removal, None).unwrap();
+        assert_eq!(config.rules[&STAFF], next);
+    }
+}
+
 fn confirm_user(tx: &mut QueryServerWriteTransaction, config: &Config) -> User {
     let now = tx.get_curtime();
     Snapshot::read_at(tx, config.id, now).unwrap().evaluate(

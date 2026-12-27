@@ -51,41 +51,18 @@ To try other methods, add them on the credentials page. Requesting an account an
 development `kanidmd` sends no email. To try the page that sets credentials with a link, use "Use another device" on the
 credentials page.
 
-### Experimental outbound SCIM
+### Outbound SCIM
 
-Open `/ui/scim-outbound` and enter a destination UUID, or link directly to `/ui/scim-outbound/<destination-uuid>`. The
-Administration sidebar shows Outbound SCIM when `GET /v1/self/_administration` reports `scim_outbound.view` or
-`scim_outbound.create`. The server authorises each destination request. Rule changes require an active editing
-session. Review assignment losses before applying changes. A rejected or stale review requires a fresh read.
+"Provisioning" manages the applications that `kanidmd` sends accounts to. The link is there for sessions that can view or
+create destinations, which the server says in `/v1/self/_administration`. The server decides what each session can see
+and change, and says what a change would do before anybody confirms it. The requests and replies are in
+[the outbound SCIM design](../../book/src/developers/designs/scim_outbound.md#destination-policy-api-handoff).
 
-The typed client in `src/api/scimOutbound.ts` supports the destination catalog, optional destination and rule names,
-creation and revision-checked destination rename. It also validates preview additions, enable previews, assignment
-details and the `incomplete_addresses` health reason. `previewEnable` and `getDetails` check that returned data
-matches the revision supplied by the caller and preserve redacted `null` values.
-
-This build has no release schema or grants for outbound provisioning. A standard disposable server shows the unavailable
-state. Use `pnpm test:browser provisioning` to exercise the operator workflows with synthetic HTTP responses. The writer
-controls read the committed designation and activation on this replica. Activation requires explicit confirmation of
-previous writer isolation. On the guarded rehearsal schema, operators with designation authority can read the responding
-replica UUID. An authorised editor can enable the reviewed destination only on the active writer with its matching
-revision and generation. This does not change the 1.13 release schema. A local credential test time records a completed
-probe on the current process at this revision, including unsuccessful probes.
-
-The destination status shows the login format, domain allowlist, email mode and optional one-primary-per-domain limit
-when visible to the caller. The client normalises legacy status from older rehearsal daemons and hides the policy
-when the server returns `null`. A legacy managed-alias policy with an empty allowlist is shown as permitting zero
-domains. Alias editing requires the `managed_aliases` mode, an active editing session, rule and routing permissions,
-applicable source permissions and a live rule. Create a destination through the authenticated HTTP API with its
-fixed policy.
-[Destination policy API handoff](../../book/src/developers/designs/scim_outbound.md#destination-policy-api-handoff)
-
-Login, display and alias templates can reference published single-valued person strings such as
-`{ext_firstname|remove_whitespace|lowercase}.{ext_lastname|lowercase}@example.org`. Fixed values stay literal. Grant the
-mapping approver `acp_search_attr` for each field on both the person and the specific destination. The destination grant
-controls field use and stores no person data. The approver also needs rule editing and `scimoutboundrouting` for logins
-and aliases or `scimoutbounddisplay` for display names. A person who can edit a custom field cannot supply it for their
-own login or aliases. Loss of approval holds updates. A missing optional alias input preserves any previously managed
-alias. Neither condition prevents confirmed suspension.
+The development `kanidmd` has no schema for this, because outbound SCIM is not released yet. It therefore doesn't offer
+the link. `pnpm test:browser provisioning` runs every page with a mock server. To use the pages with `kanidmd`, set
+`DOMAIN_TGT_LEVEL` to `DOMAIN_LEVEL_1_14` in `server/lib/src/constants/mod.rs` in a checkout that you don't commit from,
+then run `SCIM_OUTBOUND_REHEARSAL=1 pnpm test:kanidmd provisioning` or `pnpm dev:server`. By default `admin`
+and `idm_admin` can manage destinations, but only `idm_admin` can see the people that rules need.
 
 ### Applications
 

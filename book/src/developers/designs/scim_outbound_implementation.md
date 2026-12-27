@@ -443,7 +443,7 @@ unavailable-schema response.
 
 The [destination policy API handoff](scim_outbound.md#destination-policy-api-handoff) gives the exact create and
 status payloads. Render alias controls only for `managed_aliases` with the existing effective access and editing
-checks. Destination creation remains in the authenticated HTTP API, and policy cannot be edited after creation.
+checks. The browser can also create destinations. The policy cannot be edited after creation.
 
 A separate Chromium rehearsal used a disposable daemon compiled locally with the guarded 1.14 target and
 `SCIM_OUTBOUND_REHEARSAL=1 pnpm test:kanidmd provisioning --workers=1 --trace=off` in `server/ui`. The domain
@@ -452,6 +452,12 @@ from status, designated and activated it. A regular user received 403 while lock
 administrator read back unchanged status, confirmed enablement by keyboard and paused the destination. The endpoint was
 loopback with no assignments. This verifies the administration workflow only. The temporary target change is outside the
 integration branch.
+
+The pages under **Provisioning** in `server/ui` have since replaced those operator screens. They list destinations by
+name, create them, edit one rule at a time and show who gains or loses an account before a change. The same command runs
+the current rehearsal, which `server/ui/README.md` describes. It passed on 27 December 2026 with one synthetic person
+and an address that refuses every connection. The default `idm_admin` account does all of it. The rehearsal has no provider that answers. States that depend on one, such
+as held and linked accounts, are only tested with a mock server.
 
 The following tests run with a local HTTPS provider and synthetic identities. Select them with
 `cargo test --locked -p kanidmd_lib scim_outbound`. The opt-in live writer tests have separate setup.

@@ -19,7 +19,14 @@ impl QueryServerReadV1 {
     ) -> Result<Destinations, OperationError> {
         let mut tx = self.idms.proxy_read().await?;
         let ident = tx.validate_client_auth_info_to_ident(auth, duration_from_epoch_now())?;
-        admin::catalog::list(&mut tx.qs_read, &ident)
+        let mut list = admin::catalog::list(&mut tx.qs_read, &ident)?;
+        if let Some(writer) = &self.outbound_writer {
+            let replica = tx.qs_read.scim_outbound_replica();
+            for summary in &mut list.destinations {
+                writer.local_summary(replica, summary);
+            }
+        }
+        Ok(list)
     }
 
     #[instrument(level = "info", skip_all, fields(uuid = ?eventid))]

@@ -1,6 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useRef, useState, type ReactNode } from "react";
-import { flushSync } from "react-dom";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Entry, Reference } from "@/api/entry";
 import { Badge } from "@/components/Badge";
@@ -8,11 +7,8 @@ import { Card } from "@/components/Card";
 import { SearchField } from "@/components/SearchField";
 import { Button } from "@/components/ui/button";
 import { titleOf } from "@/entry/describe";
-import { CardHeader, keepFocus } from "./RowsCard";
+import { CardHeader, MoreRows, STEP, keepFocus, useMore } from "./RowsCard";
 import { pageOf, useKind } from "./kinds";
-
-/** How many are shown at first, and added at a time. */
-const STEP = 20;
 
 export interface LinkedEntry {
   reference: Reference;
@@ -57,26 +53,17 @@ export function LinksCard({
 }: Props) {
   const { t } = useTranslation();
   const kindOf = useKind();
-  const list = useRef<HTMLUListElement>(null);
+  const { list, limit, reset, showMore } = useMore();
   // Null until the user searches. From then on the field stays.
   const [text, setText] = useState<string | null>(null);
-  const [limit, setLimit] = useState(STEP);
   const searched = (text ?? "").trim().toLowerCase();
   const matches = links
-    .filter(({ entry, reference }) =>
-      [reference.value, entry?.texts.displayname, entry && subtitle(entry)].some((value) =>
+    .filter((link) =>
+      [link.reference.value, linkTitle(link), link.entry && subtitle(link.entry)].some((value) =>
         value?.toLowerCase().includes(searched),
       ),
     )
     .toSorted((a, b) => linkTitle(a).localeCompare(linkTitle(b)));
-  const showMore = () => {
-    flushSync(() => setLimit(limit + STEP));
-    // The button moves down, or is gone.
-    const next = list.current?.children[limit];
-    if (next instanceof HTMLElement) {
-      next.focus();
-    }
-  };
   return (
     <Card className="p-0">
       <CardHeader title={title} description={description}>
@@ -89,7 +76,7 @@ export function LinksCard({
             value={text ?? ""}
             onChange={(event) => {
               setText(event.target.value);
-              setLimit(STEP);
+              reset();
             }}
           />
         </div>
@@ -140,16 +127,7 @@ export function LinksCard({
           {links.length === 0 ? none : noMatches((text ?? "").trim())}
         </p>
       )}
-      {matches.length > limit && (
-        <div className="flex items-center justify-between gap-3 border-t px-5 py-3 max-md:px-4">
-          <p className="text-muted-foreground">
-            {t("entries.shown", { shown: limit, total: matches.length })}
-          </p>
-          <Button variant="outline" onClick={showMore}>
-            {t("entries.showMore")}
-          </Button>
-        </div>
-      )}
+      <MoreRows total={matches.length} limit={limit} showMore={showMore} />
     </Card>
   );
 }

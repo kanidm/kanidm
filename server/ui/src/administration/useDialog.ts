@@ -15,7 +15,7 @@ export interface DialogState<Dialog> {
 
 /** The dialogs that make one kind of change to an entry. `Dialog` says which one is open. */
 export function useDialog<Dialog>(
-  { isCurrent, isKnown }: EntryState,
+  { isCurrent, isKnown }: Pick<EntryState, "isCurrent" | "isKnown">,
   isAllowed: boolean,
   /** Says that the user can't make the change, if that only shows once editing is unlocked. */
   denied: string,
