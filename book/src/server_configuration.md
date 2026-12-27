@@ -8,7 +8,7 @@ There are two methods for configuration:
 
 1. Providing a configuration file in the volume named `server.toml`. (Within the container it should be
    `/data/server.toml`)
-2. Using environment variables to specify configuration options (uppercased, prefixed with `KANIDM_`).
+2. Using environment variables to specify supported configuration options (uppercased, prefixed with `KANIDM_`).
 
 You can use one or both methods, but environment variables take precedence over options specified in files.The full
 options and explanations are in the
@@ -43,6 +43,44 @@ You should test your configuration is valid before you proceed. This defaults to
 docker run --rm -i -t -v kanidmd:/data \
     kanidm/server:latest /sbin/kanidmd configtest
 ```
+
+### Outbound SCIM with a private CA
+
+Outbound SCIM destinations use the platform trust store by default. For a destination served by a private CA, add a
+top-level `[scim_outbound_ca]` table to the version 2 or unversioned `server.toml` file.
+
+```toml
+[scim_outbound_ca]
+"00000000-0000-4000-8000-000000000001" = "/etc/kanidm/scim-ca/mail-ca.pem"
+```
+
+Replace the example UUID with the destination ID from its detail page URL under **Provisioning**, or the
+`applied.destination` field in the API response when you create it. Use an absolute path accessible to `kanidmd`.
+The bundle must consist of one or more PEM `CERTIFICATE` blocks containing trusted CA certificates. Whitespace is
+allowed between and around the blocks. Kanidm uses only that bundle to establish trust for that destination,
+including credential tests and provisioning requests. TLS certificate and hostname verification still apply.
+
+For containers, mount the CA directory read-only outside `/data`. Add the same mount to the server and `configtest`
+container commands. With the example path above, use `-v /etc/kanidm/scim-ca:/etc/kanidm/scim-ca:ro`.
+
+1. Create the destination and leave it disabled while you obtain its ID and configure trust.
+2. Install the entry and bundle on every server that might write to this destination, including planned failover
+   servers. The setting and bundle are local to each server. Protect both from modification by the service account.
+   Compare the configured UUID with the destination ID and compare the bundle's SHA-256 checksum across writers.
+3. On each server, stop `kanidmd` and run `kanidmd --config-path /path/to/server.toml configtest` using its runtime
+   user and mounts. Both `configtest` and normal startup fail if the table has invalid or duplicate destination IDs
+   or a listed bundle is unreadable, empty or invalid. For this table, `configtest` checks UUID syntax and bundle
+   validity. A syntactically valid UUID typo can leave the intended destination on platform trust. Start the server
+   after the check passes. Changes to the table or PEM files require a restart.
+4. Configure the destination's credential and [designate and activate the writer](developers/designs/scim_outbound.md#writer-activation).
+   Enable the destination and use **Connection > Test** on the active writer to verify the provider connection and
+   credential. Before [failover](developers/designs/scim_outbound.md#manual-failover), confirm the replacement has
+   loaded the same trust bundle for the destination.
+
+To rotate CAs, add the new CA to the bundle alongside the current CA. Compare checksums, validate and restart every
+eligible writer with the combined bundle before changing the provider's TLS certificate. Verify the connection on
+the active writer after the provider switches. Once all provider endpoints for the destination serve certificates
+issued under the new CA, remove the previous CA, then repeat the checksum, validation and restart steps.
 
 ## Run the Server
 

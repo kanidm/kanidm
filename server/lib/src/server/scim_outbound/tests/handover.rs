@@ -86,7 +86,7 @@ async fn handover(
     let replacement = Writer::new(
         b.clone(),
         store.clone(),
-        Some(std::fs::read(lab.ca.certificate_path()).unwrap()),
+        BTreeMap::from([(DEST, std::fs::read(lab.ca.certificate_path()).unwrap())]),
     );
     let previous = lab.activation().get(DEST).unwrap().unwrap();
     assert_eq!(store.get(DEST), Ok(None));
@@ -446,7 +446,7 @@ async fn interrupted_suspensions_survive_purge_and_handover(a: &QueryServer, b: 
     lab.writer = Writer::new(
         b.clone(),
         ActivationStore::for_database(&dir.path().join("kanidm.db")),
-        Some(std::fs::read(lab.ca.certificate_path()).unwrap()),
+        BTreeMap::from([(DEST, std::fs::read(lab.ca.certificate_path()).unwrap())]),
     );
     let operator = lab.operator().await;
     let status = lab.status(&operator).await;

@@ -131,6 +131,16 @@ origin = "https://idm.example.com"
 # # AVOID IF POSSIBLE!!!
 # proxy-v1 = ["127.0.0.1", "127.0.0.0/8"]
 
+#   Optional outbound SCIM CA bundles, keyed by destination UUID.
+#   A configured destination trusts only the CA certificates in its PEM bundle.
+#   Use PEM CERTIFICATE blocks and optional whitespace.
+#   Destinations with no entry use the platform trust store.
+#   Install the bundle on all eligible writers, including failover servers.
+#   Mount the CA directory read-only in both server and configtest containers.
+#   Run configtest and restart after changing the configuration or bundle.
+# [scim_outbound_ca]
+# "00000000-0000-4000-8000-000000000001" = "/etc/kanidm/scim-ca/mail-ca.pem"
+
 [online_backup]
 #   The path to the output folder for online backups
 path = "/data/kanidm/backups/"

@@ -40,7 +40,7 @@ fn disk_writer(server: &QueryServer, database: &Path, ca: &TestCa) -> Writer {
     Writer::new(
         server.clone(),
         ActivationStore::for_database(database),
-        Some(std::fs::read(ca.certificate_path()).unwrap()),
+        BTreeMap::from([(DEST, std::fs::read(ca.certificate_path()).unwrap())]),
     )
 }
 

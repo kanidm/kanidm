@@ -9,19 +9,22 @@ use kanidm_proto::{
     backup::BackupCompression, constants::DEFAULT_SERVER_ADDRESS, internal::FsType,
 };
 use serde::Deserialize;
-use serde_with::{formats::PreferOne, serde_as, OneOrMany};
+use serde_with::{formats::PreferOne, serde_as, MapPreventDuplicates, OneOrMany};
 use sketching::LogLevel;
 use std::{
+    collections::BTreeMap,
     fmt::{self, Display},
-    fs::File,
-    io::Read,
+    fs::{self, File},
+    io::{self, Read},
     net::IpAddr,
     path::{Path, PathBuf},
     str::FromStr,
 };
 use url::Url;
+use uuid::Uuid;
 
 use crate::repl::config::ReplicationConfiguration;
+use crate::scim_outbound::ScimClient;
 
 mod oauth2_relay;
 pub use oauth2_relay::{
@@ -311,10 +314,12 @@ impl Display for HttpVersions {
 ///
 /// Fields noted as "REQUIRED" are required for the server to start, even if they show as optional due to how file parsing works.
 ///
-/// If you want to set these as environment variables, prefix them with `KANIDM_` and they will be picked up. This does not include replication or OAuth relay peer config.
+/// To use environment variables for individual settings, prefix them with `KANIDM_`. Replication,
+/// OAuth relay peers, and outbound SCIM CA bundles are configured in the file.
 ///
 /// NOTE: not all flags or values from the internal [Configuration] object are exposed via this structure
 /// to prevent certain settings being set (e.g. integration test modes)
+#[serde_as]
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
@@ -375,6 +380,9 @@ pub struct ServerConfig {
     repl_config: Option<ReplicationConfiguration>,
     /// Explicit narrow public OAuth relay peers, independent of replication roles.
     oauth2_relay: Option<Oauth2RelayConfig>,
+    /// Absolute paths to local PEM CA bundles by outbound SCIM destination UUID.
+    #[serde_as(as = "Option<MapPreventDuplicates<_, _>>")]
+    scim_outbound_ca: Option<BTreeMap<Uuid, PathBuf>>,
     schema_manifest_publisher: Option<Url>,
     schema_manifest_local_origin: Option<Url>,
     /// An optional OpenTelemetry collector (GRPC) url to send trace and log data to, eg `localhost:4317`. If not set, disables the feature.
@@ -468,6 +476,8 @@ pub struct ServerConfigV2 {
     repl_config: Option<ReplicationConfiguration>,
     /// Explicit narrow public OAuth relay peers, independent of replication roles.
     oauth2_relay: Option<Oauth2RelayConfig>,
+    #[serde_as(as = "Option<MapPreventDuplicates<_, _>>")]
+    scim_outbound_ca: Option<BTreeMap<Uuid, PathBuf>>,
     schema_manifest_publisher: Option<Url>,
     schema_manifest_local_origin: Option<Url>,
     otel_grpc_endpoint: Option<String>,
@@ -523,6 +533,8 @@ pub struct Configuration {
     /// Unvalidated file input, retained for final startup validation after merges.
     #[doc(hidden)]
     pub oauth2_relay_startup: Option<Oauth2RelayConfig>,
+    #[doc(hidden)]
+    pub scim_outbound_ca: BTreeMap<Uuid, PathBuf>,
     /// The unique replication origin allowed to publish directory schema revisions.
     pub schema_manifest_publisher: Option<Url>,
     /// Override the publisher's local identity when its network origin changes.
@@ -563,6 +575,7 @@ impl Configuration {
             role: None,
             repl_config: None,
             oauth2_relay: None,
+            scim_outbound_ca: None,
             schema_manifest_publisher: None,
             schema_manifest_local_origin: None,
             otel_grpc_endpoint: None,
@@ -579,6 +592,37 @@ impl Configuration {
             .unwrap_or_default()
             .validate(self.repl_config.as_ref())?;
         Ok(())
+    }
+
+    /// Read and validate the local CA bundles before starting services. Each writer uses this
+    /// snapshot for its lifetime, so a missing or invalid file can never trigger fallback.
+    pub(crate) fn load_scim_outbound_ca(&self) -> io::Result<BTreeMap<Uuid, Vec<u8>>> {
+        self.scim_outbound_ca
+            .iter()
+            .map(|(destination, path)| {
+                if !path.is_absolute() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "destination {destination}, CA bundle path {path:?} must be absolute"
+                        ),
+                    ));
+                }
+                let pem = fs::read(path).map_err(|err| {
+                    io::Error::new(
+                        err.kind(),
+                        format!("destination {destination}, cannot read {path:?}: {err}"),
+                    )
+                })?;
+                ScimClient::validate_ca_bundle(&pem).map_err(|err| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("destination {destination}, invalid CA bundle {path:?}: {err:?}"),
+                    )
+                })?;
+                Ok((*destination, pem))
+            })
+            .collect()
     }
 
     pub fn new_for_test() -> Self {
@@ -607,6 +651,7 @@ impl Configuration {
             repl_config: None,
             oauth2_relay: None,
             oauth2_relay_startup: None,
+            scim_outbound_ca: BTreeMap::new(),
             schema_manifest_publisher: None,
             schema_manifest_local_origin: None,
             integration_repl_config: None,
@@ -725,6 +770,7 @@ pub struct ConfigurationBuilder {
     repl_config: Option<ReplicationConfiguration>,
     /// Explicit narrow public OAuth relay peers, independent of replication roles.
     oauth2_relay: Option<Oauth2RelayConfig>,
+    scim_outbound_ca: Option<BTreeMap<Uuid, PathBuf>>,
     schema_manifest_publisher: Option<Url>,
     schema_manifest_local_origin: Option<Url>,
     otel_grpc_endpoint: Option<String>,
@@ -966,6 +1012,10 @@ impl ConfigurationBuilder {
             self.oauth2_relay = config.oauth2_relay;
         }
 
+        if config.scim_outbound_ca.is_some() {
+            self.scim_outbound_ca = config.scim_outbound_ca;
+        }
+
         if config.schema_manifest_publisher.is_some() {
             self.schema_manifest_publisher = config.schema_manifest_publisher;
         }
@@ -1069,6 +1119,10 @@ impl ConfigurationBuilder {
             self.oauth2_relay = config.oauth2_relay;
         }
 
+        if config.scim_outbound_ca.is_some() {
+            self.scim_outbound_ca = config.scim_outbound_ca;
+        }
+
         if config.schema_manifest_publisher.is_some() {
             self.schema_manifest_publisher = config.schema_manifest_publisher;
         }
@@ -1115,6 +1169,7 @@ impl ConfigurationBuilder {
             log_level,
             repl_config,
             oauth2_relay,
+            scim_outbound_ca,
             schema_manifest_publisher,
             schema_manifest_local_origin,
             otel_grpc_endpoint,
@@ -1185,6 +1240,7 @@ impl ConfigurationBuilder {
             repl_config,
             oauth2_relay: None,
             oauth2_relay_startup: oauth2_relay,
+            scim_outbound_ca: scim_outbound_ca.unwrap_or_default(),
             schema_manifest_publisher,
             schema_manifest_local_origin,
             otel_grpc_endpoint,
@@ -1197,14 +1253,21 @@ impl ConfigurationBuilder {
 #[cfg(test)]
 mod tests {
     use cidr::{IpCidr, Ipv4Cidr, Ipv6Cidr};
+    use crypto_glue::{
+        traits::{EncodePem, LineEndingPem},
+        x509::{self, Certificate},
+    };
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     fn relay_certificate(domain: &str, client_auth: bool, start: u64, end: u64) -> String {
+        x509::x509b64::cert_to_string(&signed_certificate(domain, client_auth, start, end)).unwrap()
+    }
+
+    fn signed_certificate(domain: &str, client_auth: bool, start: u64, end: u64) -> Certificate {
         use crypto_glue::{
             ecdsa_p256::{EcdsaP256DerSignature, EcdsaP256SigningKey, EcdsaP256VerifyingKey},
             traits::Generate,
             x509::{
-                self,
                 profile::cabf::tls::{CertificateType, Subscriber},
                 Builder, CertificateBuilder, GeneralName, GeneralizedTime, Ia5String, Name,
                 SubjectAltName, SubjectPublicKeyInfoOwned, Validity,
@@ -1239,10 +1302,9 @@ mod tests {
         )
         .unwrap();
         builder.add_extension(&SubjectAltName(names)).unwrap();
-        let certificate = builder
+        builder
             .build::<EcdsaP256SigningKey, EcdsaP256DerSignature>(&signing_key)
-            .unwrap();
-        x509::x509b64::cert_to_string(&certificate).unwrap()
+            .unwrap()
     }
 
     fn relay_config(peers: &[(&str, &str)], transport: bool) -> String {
@@ -1281,6 +1343,72 @@ mod tests {
             .finish()?;
         config.validate_oauth2_relay().ok()?;
         Some(config)
+    }
+
+    #[test]
+    fn scim_outbound_ca_loads_by_uuid_and_rejects_bad_bundles() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ca.pem");
+        let destination = uuid::Uuid::new_v4();
+        let base = relay_config(&[], false);
+        let text = format!("{base}\n[scim_outbound_ca]\n\"{destination}\" = {path:?}\n");
+        let relative = format!("{base}\n[scim_outbound_ca]\n\"{destination}\" = \"ca.pem\"\n");
+        let first = signed_certificate("first.example.com", false, 1, 4_000_000_000)
+            .to_pem(LineEndingPem::LF)
+            .unwrap();
+        let second = signed_certificate("second.example.com", false, 1, 4_000_000_000)
+            .to_pem(LineEndingPem::LF)
+            .unwrap();
+        let bundle = format!("{first}\n{second}");
+        let malformed = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----";
+
+        for v2 in [false, true] {
+            let finish = |text| {
+                super::Configuration::build()
+                    .add_opt_toml_config(Some(parse_config(v2, text).unwrap()))
+                    .finish()
+                    .unwrap()
+            };
+            assert!(finish(&base).load_scim_outbound_ca().unwrap().is_empty());
+            assert_eq!(
+                finish(&relative)
+                    .load_scim_outbound_ca()
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+            assert!(parse_config(v2, &format!("{text}\"bad-uuid\" = {path:?}")).is_err());
+            let alias = destination.as_simple();
+            assert!(parse_config(v2, &format!("{text}\"{alias}\" = {path:?}")).is_err());
+
+            let config = finish(&text);
+            for bad in [
+                String::new(),
+                "not a certificate".into(),
+                malformed.into(),
+                format!("{first}\n{malformed}"),
+                format!("-----BEGIN CERTIFICATE-----\n{bundle}"),
+                format!("{bundle}\n-----BEGIN CERTIFICATE-----\n"),
+            ] {
+                std::fs::write(&path, bad).unwrap();
+                let error = config.load_scim_outbound_ca().unwrap_err();
+                assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+                assert!(error.to_string().contains(&destination.to_string()));
+            }
+
+            std::fs::write(&path, &bundle).unwrap();
+            let snapshot = config.load_scim_outbound_ca().unwrap();
+            assert_eq!(snapshot.len(), 1);
+            assert_eq!(
+                snapshot.get(&destination).map(Vec::as_slice),
+                Some(bundle.as_bytes())
+            );
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(
+                config.load_scim_outbound_ca().unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
     }
 
     #[test]
