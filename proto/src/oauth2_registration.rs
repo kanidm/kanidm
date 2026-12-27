@@ -106,10 +106,16 @@ pub enum Command {
     },
     SetScopes {
         generation: Uuid,
+        /// The settings that the caller reviewed. Without this, only the generation is compared.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<Uuid>,
         scopes: BTreeSet<String>,
     },
     UpdateEligible {
         generation: Uuid,
+        /// The settings that the caller reviewed. Without this, only the generation is compared.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<Uuid>,
         add: BTreeSet<Uuid>,
         remove: BTreeSet<Uuid>,
     },
@@ -186,6 +192,10 @@ pub struct PolicyStatus {
     /// Absence identifies a historical prototype policy, not a default permission.
     pub allowed_profiles: Option<BTreeSet<DynamicProfile>>,
     pub generation: Uuid,
+    /// Differs whenever anything else here differs, apart from the keys. It has no other meaning,
+    /// and depends on what the caller can see. An earlier server doesn't have it.
+    #[serde(default)]
+    pub revision: Option<Uuid>,
     pub scopes: BTreeSet<String>,
     /// The persons and groups that the caller can see.
     pub eligible: BTreeSet<Uuid>,
@@ -285,6 +295,36 @@ mod tests {
         assert!(
             matches!(command, Command::Enable { allowed_profiles, .. } if allowed_profiles == BTreeSet::from([DynamicProfile::BackgroundDpop]))
         );
+    }
+
+    #[test]
+    fn revisions_are_optional_for_earlier_clients_and_servers() {
+        use serde_json::json;
+
+        let generation = Uuid::from_u128(1);
+        let earlier = [
+            json!({"set_scopes": {"generation": generation, "scopes": ["read"]}}),
+            json!({"update_eligible": {"generation": generation, "add": [], "remove": []}}),
+        ];
+        for json in earlier {
+            let command: Command = serde_json::from_value(json.clone()).unwrap();
+            assert!(matches!(
+                command,
+                Command::SetScopes { revision: None, .. }
+                    | Command::UpdateEligible { revision: None, .. }
+            ));
+            assert_eq!(serde_json::to_value(command).unwrap(), json);
+        }
+        let policy: PolicyStatus = serde_json::from_value(json!({
+            "allowed_profiles": null,
+            "generation": generation,
+            "scopes": [],
+            "eligible": [],
+            "eligible_hidden": false,
+            "keys": []
+        }))
+        .unwrap();
+        assert_eq!(policy.revision, None);
     }
 
     #[test]

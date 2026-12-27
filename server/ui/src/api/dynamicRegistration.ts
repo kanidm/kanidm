@@ -25,6 +25,7 @@ const RegistrationStatus = v.object({
       // A historical policy can lack this field's value.
       allowed_profiles: v.nullable(v.array(DynamicProfile)),
       generation: Uuid,
+      revision: Uuid,
       scopes: v.array(v.string()),
       eligible: v.array(Uuid),
       eligible_hidden: v.boolean(),
@@ -83,8 +84,10 @@ export interface GrantFilters {
 
 export type PolicyCommand =
   | { enable: { allowed_profiles: DynamicProfile[]; scopes: string[]; eligible: string[] } }
-  | { set_scopes: { generation: string; scopes: string[] } }
-  | { update_eligible: { generation: string; add: string[]; remove: string[] } }
+  | { set_scopes: { generation: string; revision: string; scopes: string[] } }
+  | {
+      update_eligible: { generation: string; revision: string; add: string[]; remove: string[] };
+    }
   | { disable: { generation: string } };
 
 const StatusReply = v.strictObject({ status: RegistrationStatus });

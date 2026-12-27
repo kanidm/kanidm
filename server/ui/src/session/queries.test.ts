@@ -5,7 +5,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, InvalidResponseError } from "@/api/request";
+import { ApiError, InvalidResponseError, ServerUnreachableError } from "@/api/request";
 import type { AuthenticatedSession, Session } from "@/api/session";
 import {
   checkSessionOnReturn,
@@ -172,6 +172,38 @@ it.each([
     .fetchQuery({ queryKey: ["people"], queryFn: () => Promise.reject(new ApiError(status, "1")) })
     .catch(() => null);
   expect(client.getQueryState(sessionQuery.queryKey)?.isInvalidated).toBe(isChecked);
+});
+
+describe("an answer that is refused later", () => {
+  const load = async (queryKey: readonly string[], answer: () => Promise<unknown>) => {
+    await client.fetchQuery({ queryKey, queryFn: answer, retry: false }).catch(() => null);
+    return client.getQueryData(queryKey);
+  };
+  const fail = (error: Error) => () => Promise.reject(error);
+
+  it.each([403, 404])("is gone after status %i, and doesn't return", async (status) => {
+    expect(await load(["people"], async () => "earlier")).toBe("earlier");
+    expect(await load(["people"], fail(new ApiError(status, "1")))).toBeUndefined();
+    expect(await load(["people"], fail(new ServerUnreachableError()))).toBeUndefined();
+  });
+
+  it.each([new ApiError(500, "1"), new ApiError(409, "1"), new ServerUnreachableError()])(
+    "stays after another failure (%s)",
+    async (error) => {
+      await load(["people"], async () => "earlier");
+      expect(await load(["people"], fail(error))).toBe("earlier");
+    },
+  );
+
+  it("doesn't affect the session, the site or other answers", async () => {
+    await load(["groups"], async () => "others");
+    await load(["people"], fail(new ApiError(403, "1")));
+    expect(client.getQueryData(["groups"])).toBe("others");
+    for (const queryKey of [sessionQuery.queryKey, siteQuery.queryKey]) {
+      await load(queryKey, async () => "earlier");
+      expect(await load(queryKey, fail(new ApiError(404, null)))).toBe("earlier");
+    }
+  });
 });
 
 describe("nextCheck", () => {

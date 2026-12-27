@@ -93,6 +93,8 @@ const RULE_PATH = `${pathOf(MAIL)}/rules/${STAFF_RULE}`;
 async function openTab(page: Page, found: MockDestination, name: string) {
   await page.goto(pathOf(found));
   await tab(page, name).click();
+  // The earlier tab is still there for a moment, with some of the same buttons.
+  await expect(page.getByRole("tabpanel")).toHaveCount(1);
 }
 
 /** Something else happened to a destination, and the page finds out. */

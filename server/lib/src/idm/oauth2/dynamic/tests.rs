@@ -90,6 +90,7 @@ async fn change_eligible(
 ) {
     let command = Command::UpdateEligible {
         generation,
+        revision: None,
         add: set(add),
         remove: set(remove),
     };
@@ -2134,10 +2135,12 @@ async fn administration_needs_authority(idms: &IdmServer, _delayed: &mut IdmServ
             },
             Command::SetScopes {
                 generation,
+                revision: None,
                 scopes: scopes("write"),
             },
             Command::UpdateEligible {
                 generation,
+                revision: None,
                 add: set([ROBIN]),
                 remove: set([]),
             },
@@ -2174,6 +2177,7 @@ async fn administration_needs_authority(idms: &IdmServer, _delayed: &mut IdmServ
     // Requests that are out of date, or that name something that can't qualify.
     let stale = Command::SetScopes {
         generation: Uuid::new_v4(),
+        revision: None,
         scopes: scopes("write"),
     };
     assert!(matches!(
@@ -2186,6 +2190,7 @@ async fn administration_needs_authority(idms: &IdmServer, _delayed: &mut IdmServ
     ] {
         let command = Command::UpdateEligible {
             generation,
+            revision: None,
             add: set([add]),
             remove: set([]),
         };
@@ -2223,6 +2228,7 @@ async fn administration_needs_authority(idms: &IdmServer, _delayed: &mut IdmServ
     let tokens = connect(idms, &logins.sam, &client_id, ct).await;
     let limit = |names| Command::SetScopes {
         generation,
+        revision: None,
         scopes: scopes(names),
     };
     mutate(idms, &logins.admin, SERVICE, limit("openid"), ct)
@@ -2239,6 +2245,166 @@ async fn administration_needs_authority(idms: &IdmServer, _delayed: &mut IdmServ
     let policy = status(idms, &logins, ct).await.policy.unwrap();
     assert_eq!(policy.eligible, set([SAM]));
     assert!(policy.eligible_hidden);
+}
+
+#[idm_test(oauth2_dcr_test_fixture = true)]
+async fn policy_changes_need_the_reviewed_settings(
+    idms: &IdmServer,
+    _delayed: &mut IdmServerDelayed,
+) {
+    let ct = duration_from_epoch_now();
+    let logins = setup(idms, ct).await;
+    let generation = enable(idms, &logins, SERVICE, [SAM], ct).await;
+    let limit = |revision, names| Command::SetScopes {
+        generation,
+        revision,
+        scopes: scopes(names),
+    };
+    let allow = |revision, add: &[Uuid], remove: &[Uuid]| Command::UpdateEligible {
+        generation,
+        revision,
+        add: set(add.iter().copied()),
+        remove: set(remove.iter().copied()),
+    };
+    let current = || async { status(idms, &logins, ct).await.policy.unwrap() };
+    let apply = |command| mutate(idms, &logins.admin, SERVICE, command, ct);
+
+    // Nothing changes by only looking, and the keys are something else.
+    let first = current().await;
+    assert!(first.revision.is_some());
+    assert_eq!(current().await.revision, first.revision);
+    let at = (ct + HOUR).as_secs();
+    apply(Command::RotateKey { generation, at }).await.unwrap();
+    assert_eq!(current().await.revision, first.revision);
+
+    apply(limit(first.revision, "openid read")).await.unwrap();
+    let second = current().await;
+    assert_ne!(second.revision, first.revision);
+    apply(allow(second.revision, &[ROBIN], &[])).await.unwrap();
+    let third = current().await;
+    assert_ne!(third.revision, second.revision);
+    assert_eq!(third.eligible, set([SAM, ROBIN]));
+
+    // Neither change can be made with what somebody saw before, whatever has changed since.
+    let before = format!("{third:?}");
+    for revision in [first.revision, second.revision, Some(Uuid::new_v4())] {
+        for command in [
+            limit(revision, "write"),
+            allow(revision, &[STAFF], &[]),
+            allow(revision, &[], &[SAM]),
+        ] {
+            assert_eq!(
+                apply(command).await.err(),
+                Some(OperationError::InvalidState)
+            );
+        }
+    }
+    assert_eq!(format!("{:?}", current().await), before);
+
+    // The right to change this comes first, and doesn't depend on knowing the revision.
+    assert_eq!(
+        mutate(
+            idms,
+            &logins.robin,
+            SERVICE,
+            limit(Some(Uuid::new_v4()), "write"),
+            ct
+        )
+        .await
+        .err(),
+        mutate(
+            idms,
+            &logins.robin,
+            SERVICE,
+            limit(third.revision, "write"),
+            ct
+        )
+        .await
+        .err(),
+    );
+    assert_eq!(format!("{:?}", current().await), before);
+
+    // Earlier clients send none.
+    apply(limit(None, "read")).await.unwrap();
+    apply(allow(None, &[STAFF], &[ROBIN])).await.unwrap();
+    let fourth = current().await;
+    assert_eq!(fourth.scopes, scopes("read"));
+    assert_eq!(fourth.eligible, set([SAM, STAFF]));
+
+    // Someone that the caller can't see doesn't show in the revision, except that they exist.
+    modify(idms, UUID_IDM_GROUP_ADMINS, leave(ADMIN), ct).await;
+    let hidden = current().await;
+    assert!(hidden.eligible_hidden && hidden.eligible == set([SAM]));
+    assert_ne!(hidden.revision, fourth.revision);
+    let other = Modify::Present(Attribute::from(ELIGIBLE), Value::ReferN(UUID_IDM_ADMINS));
+    modify(idms, generation, other, ct).await;
+    let still_hidden = current().await;
+    assert_eq!(still_hidden.eligible, hidden.eligible);
+    assert_eq!(still_hidden.revision, hidden.revision);
+    apply(limit(hidden.revision, "openid")).await.unwrap();
+}
+
+/// The revision depends on the content, so that a replica only accepts what it has itself.
+#[qs_pair_test(oauth2_dcr_test_fixture = true)]
+async fn policy_revisions_follow_replication(server_a: &QueryServer, server_b: &QueryServer) {
+    let ct = duration_from_epoch_now();
+    let (a, b, logins) = replicas(server_a, server_b, ct).await;
+    let generation = enable(&a, &logins, SERVICE, [SAM], ct).await;
+    replicate(&a, &b, ct).await;
+    let logins = &logins;
+    let revision = |server, ct| async move {
+        status(server, logins, ct)
+            .await
+            .policy
+            .unwrap()
+            .revision
+            .unwrap()
+    };
+    let limit = |revision, names| Command::SetScopes {
+        generation,
+        revision: Some(revision),
+        scopes: scopes(names),
+    };
+    let first = revision(&a, ct).await;
+    assert_eq!(revision(&b, ct).await, first);
+
+    // Both change a different part before they converge. The later change is on B.
+    let ct = ct + Duration::from_secs(5);
+    mutate(&a, &logins.admin, SERVICE, limit(first, "openid"), ct)
+        .await
+        .unwrap();
+    let on_a = revision(&a, ct).await;
+    // B doesn't have what was reviewed on A yet.
+    assert_eq!(
+        mutate(&b, &logins.admin, SERVICE, limit(on_a, "write"), ct)
+            .await
+            .err(),
+        Some(OperationError::InvalidState)
+    );
+    assert_eq!(revision(&b, ct).await, first);
+    let ct = ct + Duration::from_secs(5);
+    change_eligible(&b, logins, generation, [ROBIN], [], ct).await;
+    let on_b = revision(&b, ct).await;
+
+    replicate(&a, &b, ct).await;
+    replicate(&b, &a, ct).await;
+    let merged = revision(&a, ct).await;
+    assert_eq!(revision(&b, ct).await, merged);
+    // The last change of the entry on B is still its own, but the scopes are other ones.
+    for server in [&a, &b] {
+        for old in [first, on_a, on_b] {
+            assert_eq!(
+                mutate(server, &logins.admin, SERVICE, limit(old, "write"), ct)
+                    .await
+                    .err(),
+                Some(OperationError::InvalidState)
+            );
+        }
+        assert_eq!(revision(server, ct).await, merged);
+    }
+    mutate(&b, &logins.admin, SERVICE, limit(merged, "write"), ct)
+        .await
+        .unwrap();
 }
 
 #[idm_test(oauth2_dcr_test_fixture = true)]
@@ -2904,6 +3070,7 @@ async fn concurrent_policy_changes_fail_closed(server_a: &QueryServer, server_b:
     change_eligible(&b, &logins, generation, [ROBIN], [], ct).await;
     let command = Command::SetScopes {
         generation,
+        revision: None,
         scopes: scopes("read write"),
     };
     mutate(&b, &logins.admin, SERVICE, command, ct)

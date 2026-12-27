@@ -18,13 +18,11 @@ import { listQuery } from "@/entry/queries";
 import { Note } from "@/layout/Note";
 import { ScopeFields, USUAL_SCOPES, useScopes } from "./ScopeFields";
 import {
-  AccessLostError,
-  RegistrationCheckError,
-  changedMeanwhile,
+  SessionCheckError,
   isChanged,
   isUnconfirmed,
-  useConfirmAccess,
-} from "./registrationAccess";
+  useConfirmSession,
+} from "./registrationChange";
 import { EligibilityError, resolveEligible } from "./registrationEligibility";
 import { forgetRegistration, refreshRegistration } from "./registrationQueries";
 
@@ -42,8 +40,6 @@ interface Props<Dialog = object> {
   client: string;
   /** What to call the client. */
   name: string;
-  /** Says why the user can't see the settings any more, if so. */
-  hidden: string | null;
   dialog: Dialog;
   onClose: () => void;
 }
@@ -52,15 +48,10 @@ interface Props<Dialog = object> {
 export function PolicyDialogs({
   client,
   name,
-  hidden,
-  eligible,
   dialog,
   close,
-}: Pick<Props, "client" | "name" | "hidden"> & {
-  /** Who the server says is allowed by now. Undefined while that isn't known. */
-  eligible: string[] | undefined;
-} & Pick<DialogState<PolicyDialog>, "dialog" | "close">) {
-  const props = { client, name, hidden, onClose: close };
+}: Pick<Props, "client" | "name"> & Pick<DialogState<PolicyDialog>, "dialog" | "close">) {
+  const props = { client, name, onClose: close };
   switch (dialog?.action) {
     case "turnOn":
       return <TurnOnDialog {...props} />;
@@ -71,7 +62,7 @@ export function PolicyDialogs({
     case "allow":
       return <AllowDialog {...props} dialog={dialog} />;
     case "remove":
-      return <RemoveDialog {...props} dialog={dialog} eligible={eligible} />;
+      return <RemoveDialog {...props} dialog={dialog} />;
     case undefined:
       return null;
   }
@@ -84,100 +75,61 @@ class PartlyDoneError extends Error {
   override name = "PartlyDoneError";
 }
 
-const generationsOf = ({ policy, conflicting_generations: conflicts }: RegistrationStatus) =>
-  [...new Set([...(policy ? [policy.generation] : []), ...conflicts])].toSorted();
-
-const isSame = (left: string[], right: string[]): boolean =>
-  JSON.stringify(left.toSorted()) === JSON.stringify(right.toSorted());
-
-/** Returns a function that makes a change, if the settings are still as the user saw them. */
+/** Returns a function that makes a change, unless somebody else has signed in meanwhile. */
 function useApply(client: string) {
-  const confirm = useConfirmAccess(client);
-  return async (
-    command: PolicyCommand,
-    seen: { generations: string[]; scopes?: string[]; eligible?: string },
-  ): Promise<void> => {
-    const status = await confirm();
-    if (
-      !isSame(generationsOf(status), seen.generations) ||
-      (seen.scopes && !isSame(status.policy?.scopes ?? [], seen.scopes)) ||
-      // It can be gone, or the user can't see it any more.
-      (seen.eligible && !status.policy?.eligible.includes(seen.eligible))
-    ) {
-      throw changedMeanwhile();
-    }
+  const confirm = useConfirmSession();
+  return async (command: PolicyCommand): Promise<void> => {
+    await confirm();
     await applyRegistrationPolicy(client, command);
   };
 }
 
 /**
- * A dialog that makes one of these changes. If the settings are not what the user saw, or nobody
- * knows whether the change was made, they have to look at the page again before another attempt.
+ * A dialog that makes one of these changes. If the server has other settings than the user saw, or
+ * nobody knows whether the change was made, they have to look at the page again before another attempt.
  */
 function CommandDialog({
   client,
-  hidden: hiddenNow,
-  isGone = false,
   change,
   unconfirmed,
   onClose,
   children,
   ...dialog
-}: Pick<Props, "client" | "hidden" | "onClose"> & {
+}: Pick<Props, "client" | "onClose"> & {
   unconfirmed: string;
-  /** Whether what this is about is not in the settings by now. */
-  isGone?: boolean;
 } & Omit<ComponentProps<typeof ActionDialog<void>>, "refused" | "explain" | "isReady" | "onDone">) {
   const { t } = useTranslation();
   const queries = useQueryClient();
   const [failure, setFailure] = useState<Error | null>(null);
-  // What was hidden once stays so, even if the page fails to load afterwards.
-  const [hidden, setHidden] = useState(hiddenNow);
-  if (hiddenNow !== null && hiddenNow !== hidden) {
-    setHidden(hiddenNow);
-  }
-  const [isSending, setIsSending] = useState(false);
-  // It can come back, from another server. By then the user has to look again.
-  const [isRetired, setRetired] = useState(false);
-  if (isGone && !isSending && !isRetired) {
-    setRetired(true);
-  }
   const isOver =
     failure !== null &&
     (failure instanceof PartlyDoneError || isUnconfirmed(failure) || isChanged(failure));
   return (
     <ActionDialog
       {...dialog}
-      // The result of what was sent stays, but not the settings that it was about.
-      {...(hidden !== null && { title: t("connectedApps.cardTitle"), description: hidden })}
-      isReady={isOver || isRetired || hidden !== null ? "never" : true}
+      isReady={isOver ? "never" : true}
       refused={t("clients.refused")}
       unconfirmed={unconfirmed}
       explain={(error) => {
         if (error instanceof PartlyDoneError) {
           return t("connectedApps.partlyDone");
         }
-        if (error instanceof RegistrationCheckError) {
+        if (error instanceof SessionCheckError) {
           return t("connectedApps.notSent");
         }
         return isChanged(error) ? t("connectedApps.changed") : null;
       }}
       change={async () => {
-        setIsSending(true);
         try {
           await change();
         } catch (error) {
-          setIsSending(false);
           if (error instanceof Error) {
             setFailure(error);
           }
           const isUnknown =
             error instanceof PartlyDoneError || (error instanceof Error && isUnconfirmed(error));
           // Nobody should decide with settings that this can have changed.
-          // The page knows already if the user can't see the settings any more.
-          if (!(error instanceof AccessLostError)) {
-            void (isUnknown ? forgetRegistration : refreshRegistration)(queries, client);
-          }
+          void (isUnknown ? forgetRegistration : refreshRegistration)(queries, client);
           throw error;
         }
       }}
@@ -191,15 +143,14 @@ function CommandDialog({
         <>
           {/* `ActionDialog` says this itself if there was no answer. */}
           {failure instanceof ApiError && isUnconfirmed(failure) && <Note>{unconfirmed}</Note>}
-          {isRetired && !failure && hidden === null && <Note>{t("connectedApps.changed")}</Note>}
-          {hidden === null && children?.({ problems, isPending: isPending || isOver })}
+          {children?.({ problems, isPending: isPending || isOver })}
         </>
       )}
     </ActionDialog>
   );
 }
 
-function TurnOnDialog({ client, name, hidden, onClose }: Omit<Props, "dialog">) {
+function TurnOnDialog({ client, name, onClose }: Omit<Props, "dialog">) {
   const { t } = useTranslation();
   const apply = useApply(client);
   const { scopes, check, fields } = useScopes(USUAL_SCOPES);
@@ -207,13 +158,10 @@ function TurnOnDialog({ client, name, hidden, onClose }: Omit<Props, "dialog">) 
   return (
     <CommandDialog
       client={client}
-      hidden={hidden}
       title={t("connectedApps.turnOnTitle")}
       description={t("connectedApps.turnOnText", { name })}
       action={t("connectedApps.turnOn")}
-      change={() =>
-        apply({ enable: { scopes, allowed_profiles: profiles, eligible: [] } }, { generations: [] })
-      }
+      change={() => apply({ enable: { scopes, allowed_profiles: profiles, eligible: [] } })}
       check={() => ({
         scopes: check(),
         profiles: profiles.length > 0 ? null : t("connectedApps.chooseDuration"),
@@ -262,30 +210,18 @@ function AppScopeFields({
   );
 }
 
-function ScopesDialog({
-  client,
-  name,
-  hidden,
-  dialog: { policy },
-  onClose,
-}: Props<DialogOf<"scopes">>) {
+function ScopesDialog({ client, name, dialog: { policy }, onClose }: Props<DialogOf<"scopes">>) {
   const { t } = useTranslation();
   const apply = useApply(client);
   const { scopes, check, fields } = useScopes(policy.scopes);
-  const { generation } = policy;
+  const { generation, revision } = policy;
   return (
     <CommandDialog
       client={client}
-      hidden={hidden}
       title={t("connectedApps.scopes")}
       description={t("connectedApps.scopesText")}
       action={t("actions.save")}
-      change={() =>
-        apply(
-          { set_scopes: { generation, scopes } },
-          { generations: [generation], scopes: policy.scopes },
-        )
-      }
+      change={() => apply({ set_scopes: { generation, revision, scopes } })}
       check={() => ({ scopes: check() })}
       done={t("profile.saved")}
       unconfirmed={t("connectedApps.saveUnconfirmed")}
@@ -303,17 +239,11 @@ function ScopesDialog({
   );
 }
 
-function AllowDialog({
-  client,
-  name,
-  hidden,
-  dialog: { policy },
-  onClose,
-}: Props<DialogOf<"allow">>) {
+function AllowDialog({ client, name, dialog: { policy }, onClose }: Props<DialogOf<"allow">>) {
   const { t } = useTranslation();
   const apply = useApply(client);
   const [text, setText] = useState("");
-  const { generation, scopes, eligible } = policy;
+  const { generation, revision, eligible } = policy;
   const problems = {
     missing: t("connectedApps.whoMissing"),
     ambiguous: t("connectedApps.whoAmbiguous"),
@@ -323,7 +253,6 @@ function AllowDialog({
   return (
     <CommandDialog
       client={client}
-      hidden={hidden}
       title={t("connectedApps.allowTitle")}
       description={t("connectedApps.allowText", { name })}
       action={t("clients.allow")}
@@ -333,11 +262,7 @@ function AllowDialog({
         if (eligible.includes(uuid)) {
           throw new EligibilityError("used", typed);
         }
-        await apply(
-          { update_eligible: { generation, add: [uuid], remove: [] } },
-          // They decide what this person can approve.
-          { generations: [generation], scopes },
-        );
+        await apply({ update_eligible: { generation, revision, add: [uuid], remove: [] } });
       }}
       check={() => ({ who: text.trim() ? null : t("credentials.enterName") })}
       problemsOf={(error) => ({
@@ -367,44 +292,33 @@ function AllowDialog({
 function RemoveDialog({
   client,
   name,
-  hidden,
   dialog: { policy, uuid },
-  eligible,
   onClose,
-}: Props<DialogOf<"remove">> & Pick<ComponentProps<typeof PolicyDialogs>, "eligible">) {
+}: Props<DialogOf<"remove">>) {
   const { t } = useTranslation();
   const kindOf = useKind();
   // The list behind this asks for the same.
   const { data } = useQuery(listQuery("any", { filter: `uuid eq "${uuid}"` }));
-  const entry = data?.entries[0];
+  // The dialog keeps who it is about, also if the user can't see them any more by then.
+  const [entry, setEntry] = useState(data?.entries[0]);
+  if (!entry && data?.entries[0]) {
+    setEntry(data.entries[0]);
+  }
   const isGroup = Boolean(entry && kindOf(entry));
-  // Who it is can be hidden from the user by now.
-  const isGone = eligible !== undefined && !eligible.includes(uuid);
   const apply = useApply(client);
-  const { generation } = policy;
+  const { generation, revision } = policy;
   return (
     <CommandDialog
       client={client}
-      hidden={hidden}
-      title={
-        isGone
-          ? t("connectedApps.removeUnnamed")
-          : t("clients.removeTitle", { name: entry ? titleOf(entry) : uuid })
-      }
+      title={t("clients.removeTitle", { name: entry ? titleOf(entry) : uuid })}
       description={
         isGroup
           ? t("connectedApps.removeGroupText", { name })
           : t("connectedApps.removePersonText", { name })
       }
-      isGone={isGone}
       action={t("actions.remove")}
       isDestructive
-      change={() =>
-        apply(
-          { update_eligible: { generation, add: [], remove: [uuid] } },
-          { generations: [generation], eligible: uuid },
-        )
-      }
+      change={() => apply({ update_eligible: { generation, revision, add: [], remove: [uuid] } })}
       done={t("entries.removed")}
       unconfirmed={t("connectedApps.saveUnconfirmed")}
       onClose={onClose}
@@ -415,7 +329,6 @@ function RemoveDialog({
 function TurnOffDialog({
   client,
   name,
-  hidden,
   dialog: { generations },
   onClose,
 }: Props<DialogOf<"turnOff">>) {
@@ -425,7 +338,7 @@ function TurnOffDialog({
     // Usually this is only one. The server only turns off one at a time.
     for (const [index, generation] of generations.entries()) {
       try {
-        await apply({ disable: { generation } }, { generations: generations.slice(index) });
+        await apply({ disable: { generation } });
       } catch (error) {
         throw index > 0 ? new PartlyDoneError("Not all were turned off", { cause: error }) : error;
       }
@@ -434,7 +347,6 @@ function TurnOffDialog({
   return (
     <CommandDialog
       client={client}
-      hidden={hidden}
       title={
         generations.length > 1
           ? t("connectedApps.turnOffAllTitle")

@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { NameField } from "@/administration/NameField";
 import { CardHeader, MoreRows, STEP, rowStyle } from "@/administration/RowsCard";
+import { isRefused } from "@/api/request";
 import { parseUuid } from "@/api/uuid";
 import { Badge } from "@/components/Badge";
 import { Card } from "@/components/Card";
@@ -18,7 +19,7 @@ import { usePageView } from "@/layout/usePageView";
 import { useSession } from "@/session/SessionGate";
 import { appsIn, isConsistent, type ConnectedApp } from "./registeredApps";
 import { isEntryName } from "./registrationEligibility";
-import { grantsQuery, isHidden } from "./registrationQueries";
+import { grantsQuery } from "./registrationQueries";
 import { useStateBadge } from "./useStateBadge";
 
 /** What the text in the field stands for. */
@@ -48,7 +49,7 @@ function useChosen(text: string): Chosen {
   }
   const isCurrent = settled === text && !isPlaceholderData;
   const person = isCurrent && !error ? data : undefined;
-  const failure = isCurrent && !isHidden(error) ? error : null;
+  const failure = isCurrent && !isRefused(error) ? error : null;
   return person
     ? { type: "person", id: person.uuid, name: titleOf(person) }
     : {
@@ -144,8 +145,7 @@ function Apps({
   );
   const { data, error, isFetching, hasNextPage, fetchNextPage } = query;
   const pages = data?.pages ?? [];
-  // What an earlier answer showed is not for the user any more.
-  const last = isHidden(error) ? undefined : pages.at(-1);
+  const last = pages.at(-1);
   const hasChanged = !isConsistent(pages);
   const apps = last && !hasChanged ? appsIn(pages) : [];
   const shown = apps.slice(0, limit);

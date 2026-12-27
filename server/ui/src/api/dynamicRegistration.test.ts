@@ -17,6 +17,7 @@ const GRANT = "f48c5c25-f978-411c-9ed8-02334b8fe57b";
 const REPLICA = "07eef592-d147-44ad-9560-3d5173167c26";
 const OPERATION = "bd614d85-fda7-4b17-9eae-b72b7bee194d";
 const PATH = `/v1/oauth2/${RESOURCE}/_registration`;
+const REVISION = "0b7d4e3a-5c1f-8a26-9d40-6e2f1c8b7a35";
 const NOW = 1_800_000_000;
 
 // The status, grants, applied and revoked fixtures match the serialized Rust Reply variants.
@@ -24,6 +25,7 @@ const STATUS = {
   policy: {
     allowed_profiles: ["interactive", "background_dpop"],
     generation: GENERATION,
+    revision: REVISION,
     scopes: ["openid", "read"],
     eligible: [PERSON],
     eligible_hidden: true,
@@ -65,8 +67,12 @@ const REVOKED = { grants: 1, observed_at: NOW };
 const ENABLE = {
   enable: { allowed_profiles: ["interactive"], scopes: ["read"], eligible: [] },
 } satisfies PolicyCommand;
-const SET_SCOPES = { set_scopes: { generation: GENERATION, scopes: ["openid"] } };
-const UPDATE_ELIGIBLE = { update_eligible: { generation: GENERATION, add: [PERSON], remove: [] } };
+const SET_SCOPES = {
+  set_scopes: { generation: GENERATION, revision: REVISION, scopes: ["openid"] },
+};
+const UPDATE_ELIGIBLE = {
+  update_eligible: { generation: GENERATION, revision: REVISION, add: [PERSON], remove: [] },
+};
 const DISABLE = { disable: { generation: GENERATION } };
 
 function answerWith(body: unknown, status = 200) {
@@ -100,6 +106,8 @@ describe("registration status", () => {
   it.each([
     { grants: PAGE },
     { status: { ...STATUS, policy: undefined } },
+    // A change could otherwise be sent without what the user saw.
+    { status: { ...STATUS, policy: { ...STATUS.policy, revision: undefined } } },
     { status: { ...STATUS, conflicting_generations: ["bad"] } },
     { status: { ...STATUS, policy: { ...STATUS.policy, allowed_profiles: ["unknown"] } } },
   ])("rejects an invalid status response", async (reply) => {

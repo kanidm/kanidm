@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Locator, Page, Route } from "@playwright/test";
 import * as v from "valibot";
 import { checkAccessibility, NARROW } from "./accessibility.ts";
@@ -93,6 +94,40 @@ function makePolicy(more: Partial<Policy> = {}): Policy {
   };
 }
 
+/** Differs with everything that the server says about a policy, apart from the keys. */
+function revisionOf({ keys: _keys, ...content }: Policy): string {
+  const hash = createHash("sha256").update(JSON.stringify(content)).digest("hex");
+  return [hash.slice(0, 8), hash.slice(8, 12), `8${hash.slice(13, 16)}`, `8${hash.slice(17, 20)}`]
+    .concat(hash.slice(20, 32))
+    .join("-");
+}
+
+/** What a change names of the settings that the user saw. */
+const seen = (policy = makePolicy()) => ({
+  generation: policy.generation,
+  revision: revisionOf(policy),
+});
+
+const Change = v.object({ generation: v.string(), revision: v.string() });
+const PolicyChange = v.union([
+  v.pipe(
+    v.object({ set_scopes: Change }),
+    v.transform((change) => change.set_scopes),
+  ),
+  v.pipe(
+    v.object({ update_eligible: Change }),
+    v.transform((change) => change.update_eligible),
+  ),
+]);
+
+/** Whether the server refuses this, because it has other settings than the user saw. */
+function isStale(body: unknown, policy: Policy | null): boolean {
+  const { output, success } = v.safeParse(PolicyChange, body);
+  return (
+    success && (output.generation !== policy?.generation || output.revision !== revisionOf(policy))
+  );
+}
+
 function grantPage(rows: Grant[], query: Query, canRevoke: boolean | undefined) {
   const matching = rows
     .filter((row) => !query.registration || row.registration === query.registration)
@@ -160,7 +195,7 @@ async function mockRegistration(
         mock.answerStatus ??
         json({
           status: {
-            policy: mock.policy,
+            policy: mock.policy && { ...mock.policy, revision: revisionOf(mock.policy) },
             conflicting_generations: mock.conflicts,
             introspection_requires_authentication: false,
             introspection_credential_configured: false,
@@ -178,6 +213,9 @@ async function mockRegistration(
     expect(request.method()).toBe("POST");
     const body: unknown = request.postDataJSON();
     mock.commands.push(body);
+    if (isStale(body, mock.policy)) {
+      return json("invalidstate", 409)(route);
+    }
     return (mock.answerCommand?.(body) ?? json("accessdenied", 403))(route);
   });
   return mock;
@@ -351,59 +389,60 @@ test("offers no other attempt until the settings are loaded after a lost answer"
   expect(mock.commands).toHaveLength(1);
 });
 
-test("does not remove or name someone who is not visible any more", async ({ page, api }) => {
+for (const [what, answer] of [
+  ["is refused", json("accessdenied", 403)],
+  ["has nobody", json({ schemas: [], totalResults: 0, resources: [] })],
+] as const) {
+  test(`a removal keeps who it is about if looking them up ${what}`, async ({ page, api }) => {
+    const mock = await mockRegistration(page, api.directory);
+    const policy = makePolicy({ eligible: [STAFF.id] });
+    mock.policy = policy;
+    mock.answerCommand = () => json({ applied: { generation: GENERATION } });
+    const panel = await visit(page);
+    await button(panel, `Remove ${STAFF.name}`).click();
+    const form = dialog(page, `Remove ${STAFF.name}?`);
+    await expect(form).toContainText("Its members can't connect apps");
+    api.directory.list = answer;
+    const lookup = page.waitForResponse((response) => response.url().includes("filter="));
+    await page.evaluate(returnToPage);
+    await lookup;
+    await expect(page.getByText(STAFF.id)).toBeAttached();
+    await expect(form).toContainText("Its members can't connect apps");
+    await button(form, "Remove").click();
+    await expect(form).toHaveCount(0);
+    expect(mock.commands).toEqual([
+      { update_eligible: { ...seen(policy), add: [], remove: [STAFF.id] } },
+    ]);
+  });
+}
+
+test("removes nobody if others are allowed by then", async ({ page, api }) => {
   const mock = await mockRegistration(page, api.directory);
-  mock.policy = makePolicy({ eligible: [CAROL.id] });
+  const before = makePolicy({ eligible: [CAROL.id] });
+  mock.policy = before;
   const panel = await visit(page);
   await button(panel, `Remove ${CAROL.displayname}`).click();
-  await expect(dialog(page, `Remove ${CAROL.displayname}?`)).toBeVisible();
-  mock.policy = makePolicy({ eligible: [], eligible_hidden: true });
-  await button(page.getByRole("dialog"), "Remove").click();
-  const form = dialog(page, "Remove this person or group?");
+  const form = dialog(page, `Remove ${CAROL.displayname}?`);
+  await expect(form).toBeVisible();
+  const after = makePolicy({ eligible: [], eligible_hidden: true });
+  mock.policy = after;
+  await page.evaluate(returnToPage);
+  await expect(page.getByText("People or groups that you can't see")).toBeAttached();
+  await button(form, "Remove").click();
   await expect(form).toContainText(LOOK_AGAIN);
   await expectOver(form);
-  expect(mock.commands).toEqual([]);
-});
-
-test("a removal is over once the page doesn't list who it is about", async ({ page, api }) => {
-  const mock = await mockRegistration(page, api.directory);
-  mock.policy = makePolicy({ eligible: [CAROL.id] });
-  const panel = await visit(page);
-  await button(panel, `Remove ${CAROL.displayname}`).click();
-  await expect(dialog(page, `Remove ${CAROL.displayname}?`)).toBeVisible();
-  mock.policy = makePolicy({ eligible: [], eligible_hidden: true });
-  await page.evaluate(returnToPage);
-  const form = page.getByRole("dialog");
-  await expect(form).toContainText(LOOK_AGAIN);
-  await expectOver(form);
-
-  // Another server can still list them.
-  mock.policy = makePolicy({ eligible: [CAROL.id] });
-  const before = mock.queries.length;
-  await page.evaluate(returnToPage);
-  await expect.poll(() => mock.queries.length).toBeGreaterThan(before);
-  await page.waitForLoadState("networkidle");
-  await expectOver(form);
-  expect(mock.commands).toEqual([]);
+  expect(mock.commands).toEqual([
+    { update_eligible: { ...seen(before), add: [], remove: [CAROL.id] } },
+  ]);
+  expect(mock.policy).toEqual(after);
 });
 
 test("sends no change if another account signed in meanwhile", async ({ page, api }) => {
   const mock = await mockRegistration(page, api.directory);
   const panel = await visit(page);
   await button(panel, "Turn off").click();
-  const answer = json({
-    status: {
-      policy: mock.policy,
-      conflicting_generations: [],
-      introspection_requires_authentication: false,
-      introspection_credential_configured: false,
-    },
-  });
-  mock.answerStatus = (route) => {
-    // Another tab has done this while the access is confirmed.
-    api.session = json({ ...BOB, privilege: unlockedSession().privilege });
-    return answer(route);
-  };
+  // Another tab has done this.
+  api.session = json({ ...BOB, privilege: unlockedSession().privilege });
   await button(dialog(page, "Turn this off?"), "Turn off").click();
   await expect(page.getByText(BOB.spn, { exact: true })).toBeAttached();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -442,9 +481,7 @@ test("a form that is open when editing locks sends nothing until the user confir
   expect(mock.commands).toEqual([]);
   await button(form, "Save").click();
   await expect(form).toHaveCount(0);
-  expect(mock.commands).toEqual([
-    { set_scopes: { generation: GENERATION, scopes: ["openid", "wiki:read"] } },
-  ]);
+  expect(mock.commands).toEqual([{ set_scopes: { ...seen(), scopes: ["openid", "wiki:read"] } }]);
 });
 
 test("hides the settings when access to them is lost", async ({ page, api }) => {
@@ -453,16 +490,17 @@ test("hides the settings when access to them is lost", async ({ page, api }) => 
   const panel = await visit(page);
   await expect(appLink(panel)).toBeVisible();
   await expect(button(panel, "Turn off")).toBeVisible();
-  // This includes what an open form shows.
+  // An open form stays as it is, and the server refuses it.
   await button(panel, "Change what apps can ask for").click();
-  await expect(dialog(page, "What apps can ask for")).toContainText("openid");
+  const form = dialog(page, "What apps can ask for");
+  await form.getByLabel("Other scopes", { exact: true }).fill("wiki:read");
   mock.answerStatus = json("accessdenied", 403);
   await page.evaluate(returnToPage);
-  const denied = dialog(page, "Apps that connect themselves");
-  await expect(denied).toContainText("You don't have permission to see how apps connect");
-  await expect(denied).not.toContainText("openid");
-  await expectOver(denied);
-  await button(denied, "Close").click();
+  await expect(page.getByText("You don't have permission to see how apps")).toBeAttached();
+  await button(form, "Save").click();
+  await expect(alert(form)).toContainText("You don't have permission");
+  expect(mock.commands).toHaveLength(1);
+  await button(form, "Cancel").click();
   await expect(panel).toContainText("You don't have permission to see how apps connect");
   await expect(panel.getByRole("button")).toHaveCount(0);
   await expect(panel.getByRole("link")).toHaveCount(0);
@@ -494,10 +532,14 @@ test("allows a group and removes a person without replacing those that are hidde
   api,
 }) => {
   const mock = await mockRegistration(page, api.directory);
-  mock.policy = makePolicy({ allowed_profiles: null, eligible: [CAROL.id], eligible_hidden: true });
+  const withEligible = (...eligible: string[]) =>
+    makePolicy({ allowed_profiles: null, eligible, eligible_hidden: true });
+  mock.policy = withEligible(CAROL.id);
   mock.answerCommand = () => {
-    const eligible = mock.commands.length === 1 ? [CAROL.id, EVERYBODY.id] : [EVERYBODY.id];
-    mock.policy = makePolicy({ allowed_profiles: null, eligible, eligible_hidden: true });
+    mock.policy =
+      mock.commands.length === 1
+        ? withEligible(CAROL.id, EVERYBODY.id)
+        : withEligible(EVERYBODY.id);
     return json({ applied: { generation: GENERATION } });
   };
   const panel = await visit(page);
@@ -527,8 +569,14 @@ test("allows a group and removes a person without replacing those that are hidde
   await expect(button(panel, `Remove ${CAROL.displayname}`)).toHaveCount(0);
   await expect(panel).toContainText("People or groups that you can't see");
   expect(mock.commands).toEqual([
-    { update_eligible: { generation: GENERATION, add: [EVERYBODY.id], remove: [] } },
-    { update_eligible: { generation: GENERATION, add: [], remove: [CAROL.id] } },
+    { update_eligible: { ...seen(withEligible(CAROL.id)), add: [EVERYBODY.id], remove: [] } },
+    {
+      update_eligible: {
+        ...seen(withEligible(CAROL.id, EVERYBODY.id)),
+        add: [],
+        remove: [CAROL.id],
+      },
+    },
   ]);
 });
 
@@ -585,9 +633,7 @@ for (const status of [400, 403] as const) {
     // The user can correct it.
     await expect(others).toHaveValue("wiki:read");
     await expect(button(form, "Save")).toBeEnabled();
-    expect(mock.commands).toEqual([
-      { set_scopes: { generation: GENERATION, scopes: ["wiki:read"] } },
-    ]);
+    expect(mock.commands).toEqual([{ set_scopes: { ...seen(), scopes: ["wiki:read"] } }]);
     expect(mock.policy?.scopes).toEqual(["openid"]);
   });
 }
@@ -596,7 +642,7 @@ for (const [what, replacement] of [
   ["were turned on again", makePolicy({ generation: OTHER_GENERATION })],
   ["have other scopes", makePolicy({ scopes: ["profile"] })],
 ] as const) {
-  test(`sends no change of scopes if the settings ${what}`, async ({ page, api }) => {
+  test(`changes no scopes if the settings ${what}`, async ({ page, api }) => {
     const mock = await mockRegistration(page, api.directory);
     const panel = await visit(page);
     await button(panel, "Change what apps can ask for").click();
@@ -608,7 +654,8 @@ for (const [what, replacement] of [
     await expectOver(form);
     await button(form, "Close").click();
     await expect(panel.getByText(replacement.scopes.join(", "), { exact: true })).toBeVisible();
-    expect(mock.commands).toEqual([]);
+    expect(mock.commands).toEqual([{ set_scopes: { ...seen(), scopes: ["openid", "wiki:read"] } }]);
+    expect(mock.policy).toEqual(replacement);
   });
 }
 
@@ -624,10 +671,11 @@ test("allows nobody if the apps can ask for more by then", async ({ page, api })
   await expect(button(form, "Allow")).toHaveCount(0);
   await button(form, "Close").click();
   await expect(panel.getByText("openid, email", { exact: true })).toBeVisible();
-  expect(mock.commands).toEqual([]);
+  expect(mock.commands).toEqual([{ update_eligible: { ...seen(), add: [CAROL.id], remove: [] } }]);
+  expect(mock.policy.eligible).toEqual([]);
 });
 
-test("sends no change if access was lost after the form opened", async ({ page, api }) => {
+test("says so if the right to a change was lost after the form opened", async ({ page, api }) => {
   const mock = await mockRegistration(page, api.directory);
   const panel = await visit(page);
   await button(panel, "Turn off").click();
@@ -636,11 +684,13 @@ test("sends no change if access was lost after the form opened", async ({ page, 
     (attribute) => attribute !== SCOPE_MAP,
   );
   await button(form, "Turn off").click();
-  await expect(alert(form)).toBeVisible();
-  expect(mock.commands).toEqual([]);
+  await expect(alert(form)).toContainText("You don't have permission");
+  expect(mock.commands).toEqual([{ disable: { generation: GENERATION } }]);
+  await button(form, "Cancel").click();
+  await expect(button(panel, "Turn off")).toHaveCount(0);
 });
 
-test("sends no change if access could not be confirmed", async ({ page, api }) => {
+test("sends no change if the session could not be confirmed", async ({ page, api }) => {
   const mock = await mockRegistration(page, api.directory);
   mock.answerCommand = () => {
     mock.policy = null;
@@ -649,12 +699,13 @@ test("sends no change if access could not be confirmed", async ({ page, api }) =
   const panel = await visit(page);
   await button(panel, "Turn off").click();
   const form = dialog(page, "Turn this off?");
-  mock.answerStatus = json("backend", 500);
+  const { session } = api;
+  api.session = json("backend", 500);
   await button(form, "Turn off").click();
   await expect(form).toContainText("Your access couldn't be confirmed, so nothing was changed.");
   await expect(form).not.toContainText(UNCONFIRMED);
   expect(mock.commands).toEqual([]);
-  mock.answerStatus = undefined;
+  api.session = session;
   await button(form, "Turn off").click();
   await expect(form).toHaveCount(0);
   await expect(panel).toContainText("Off. Nobody can connect an app this way.");
@@ -1165,19 +1216,75 @@ test("does not show again what a later search shows as lost", async ({ page, api
   await expect(appLink(panel)).toHaveCount(0);
 });
 
-test("hides who loses access if the last check of the access is refused", async ({ page, api }) => {
+test("hides who loses access if the server refuses this and the page", async ({ page, api }) => {
+  const mock = await mockRegistration(page, api.directory);
+  const existing = makeGrant(100);
+  mock.grants = [existing];
+  mock.answerCommand = () => {
+    mock.answerGrants = () => json("accessdenied", 403);
+    return json("accessdenied", 403);
+  };
+  await visitApp(page);
+  await disconnect(page).click();
+  await confirm(page).click();
+  const form = dialog(page, "Disconnect this app?");
+  await expect(form).toContainText("You don't have permission to disconnect this app.");
+  await expect(form.getByRole("listitem")).toHaveCount(0);
+  await expectOver(form);
+  expect(mock.commands).toEqual([revocation(existing.grant)]);
+});
+
+test("disconnects nobody if the page loads something else after the click", async ({
+  page,
+  api,
+}) => {
   const mock = await mockRegistration(page, api.directory);
   mock.grants = [makeGrant(100)];
   await visitApp(page);
   await disconnect(page).click();
-  await expect(confirm(page)).toBeEnabled();
-  mock.answerStatus = json("accessdenied", 403);
-  mock.answerGrants = () => unreachable;
-  await confirm(page).click();
   const form = disconnectDialog(page);
-  await expect(form).toContainText("Nobody was disconnected.");
-  await expect(form.getByRole("listitem")).toHaveCount(0);
+  await expect(form.getByRole("listitem")).toHaveCount(1);
+  // The check of the session takes a while.
+  const { session } = api;
+  const asked = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  api.session = async (route) => {
+    asked.resolve();
+    await answer.promise;
+    return session(route);
+  };
+  await confirm(page).click();
+  await asked.promise;
+  mock.grants = [makeGrant(100), makeGrant(101)];
+  const before = mock.queries.length;
+  const loaded = page.waitForResponse((response) => response.url().endsWith("/_query"));
+  await page.evaluate(returnToPage);
+  await loaded;
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  expect(mock.queries.length).toBeGreaterThan(before);
+  answer.resolve();
+  await expect(form).toContainText(LOOK_AGAIN);
   await expectOver(form);
+  expect(mock.commands).toEqual([]);
+});
+
+test("nothing shows again who loses access once the page was refused", async ({ page, api }) => {
+  const mock = await mockRegistration(page, api.directory);
+  mock.grants = [makeGrant(100)];
+  await visitApp(page);
+  await disconnect(page).click();
+  await expect(disconnectDialog(page).getByRole("listitem")).toHaveCount(1);
+  for (const answer of [json("accessdenied", 403), unreachable, undefined]) {
+    mock.answerGrants = answer && (() => answer);
+    const before = mock.queries.length;
+    await page.evaluate(returnToPage);
+    await expect.poll(() => mock.queries.length).toBeGreaterThan(before);
+    await page.waitForLoadState("networkidle");
+    const form = dialog(page, "Disconnect this app?");
+    await expect(form).toContainText(LOOK_AGAIN);
+    await expect(form.getByRole("listitem")).toHaveCount(0);
+    await expectOver(form);
+  }
   expect(mock.commands).toEqual([]);
 });
 
@@ -1291,26 +1398,6 @@ test("the page doesn't show more people than the look at who loses access", asyn
   await button(form, "Cancel").click();
   await expect(main).toContainText(CAROL.name);
   await expect(main).not.toContainText(DAVE.name);
-});
-
-test("a form hides the settings if the check before a change is refused", async ({ page, api }) => {
-  const mock = await mockRegistration(page, api.directory);
-  const panel = await visit(page);
-  await button(panel, "Change what apps can ask for").click();
-  const form = page.getByRole("dialog");
-  await expect(form.getByRole("checkbox", { name: "openid" })).toBeVisible();
-  let isRefused = false;
-  mock.answerStatus = (route) => {
-    const answer = isRefused ? unreachable : json("accessdenied", 403);
-    isRefused = true;
-    return answer(route);
-  };
-  await button(form, "Save").click();
-  await expect(form.getByRole("checkbox")).toHaveCount(0);
-  await expectOver(form);
-  await button(form, "Close").click();
-  await expect(panel.getByText("openid")).toHaveCount(0);
-  expect(mock.commands).toEqual([]);
 });
 
 test("a refused look at who loses access hides what the page had", async ({ page, api }) => {

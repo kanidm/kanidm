@@ -22,6 +22,7 @@ const SERVICE: &str = "test-service";
 const MUTATION: &str = "POST /v1/oauth2/test-service/_registration HTTP/1.1";
 const QUERY: &str = "POST /v1/oauth2/test-service/_registration/_query HTTP/1.1";
 const GENERATION: &str = "1b82d813-1085-4a78-a5d5-d3e1a512d25a";
+const REVISION: &str = "0b7d4e3a-5c1f-8a26-9d40-6e2f1c8b7a35";
 const REGISTRATION: &str = "28bcacb9-04a5-45fa-838a-fd6037638e28";
 const PERSON: &str = "35f0559d-4e04-44f9-99d6-27a6c63899e6";
 const GRANT: &str = "472b0242-045a-41b0-a5d1-f284040f6ebe";
@@ -328,6 +329,7 @@ fn status_and_grants_work_with_a_read_only_session() {
         "policy": {
             "allowed_profiles": ["interactive"],
             "generation": GENERATION,
+            "revision": REVISION,
             "scopes": ["read"],
             "eligible": [PERSON],
             "eligible_hidden": true,
@@ -477,6 +479,32 @@ fn mutations_send_one_post_with_the_supplied_review_data() {
             ],
             json!({"update_eligible": {"generation": GENERATION, "add": [PERSON], "remove": [OTHER_PERSON]}}),
         ),
+        (
+            &[
+                "set-scopes",
+                SERVICE,
+                "--generation",
+                GENERATION,
+                "--revision",
+                REVISION,
+                "--scope",
+                "read",
+            ],
+            json!({"set_scopes": {"generation": GENERATION, "revision": REVISION, "scopes": ["read"]}}),
+        ),
+        (
+            &[
+                "update-eligible",
+                SERVICE,
+                "--generation",
+                GENERATION,
+                "--revision",
+                REVISION,
+                "--add",
+                PERSON,
+            ],
+            json!({"update_eligible": {"generation": GENERATION, "revision": REVISION, "add": [PERSON], "remove": []}}),
+        ),
     ] {
         let applied = json!({"generation": GENERATION});
         let result = cli.run(
@@ -555,7 +583,7 @@ fn denied_and_stale_revocations_exit_without_retry_or_refetch() {
 }
 
 #[test]
-fn stale_policy_generation_requires_a_new_review() {
+fn stale_policy_requires_a_new_review() {
     let cli = Cli::write_session();
     let result = cli.run(
         &[
@@ -575,7 +603,7 @@ fn stale_policy_generation_requires_a_new_review() {
         MUTATION,
         json!({"set_scopes": {"generation": GENERATION, "scopes": ["read"]}}),
     );
-    result.expect_error("Run status again and review the current policy generation");
+    result.expect_error("Run status again and review the current policy before");
 }
 
 #[test]

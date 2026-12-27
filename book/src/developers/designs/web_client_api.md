@@ -815,6 +815,27 @@ there is a name, so `create` is `false` for such a user. They can create the ent
 
 An API token can use the endpoint, and the answer applies to its account.
 
+### Lost access
+
+The server decides what the user can see and change, and checks it again for every request. The client therefore has
+only one rule for a user who loses access while a page is open, which is the same for all of administration:
+
+- If the server refuses to give an answer again with `403` or `404`, the earlier one is removed. The query client does
+  this in one place (`createQueryClient` in `src/session/queries.ts`), and the page shows the error. After any other
+  failure, the earlier answer stays.
+- An open dialog keeps what it was opened with, and always shows its result. What it lists from the server is the same
+  answer that the page has, so both lose it together. A form that is part of what the server refuses, such as the one
+  for the details of a person, closes with it.
+- Nothing checks the access just before a change. The server refuses the change, and the dialog says so. If it matters
+  what the user saw, the request names it, with a revision or the exact set, and the server compares that when it makes
+  the change.
+
+This does not hide everything at once. Another answer about the same thing stays until it is loaded again, which happens
+after each change and when the user returns to the page. They have seen it already, so hiding it earlier would add code
+to every page and protect little.
+
+Another account never sees any of this. Everything is removed when the account changes.
+
 ### People and groups
 
 | Endpoint                                               | Purpose                                       | New |
@@ -987,10 +1008,10 @@ modify-present and modify-remove access to `oauth2_rs_scope_map` for each of the
 and revokes its open grants. If two replicas turned it on at the same time, the tab says so and turns off each listed
 generation in turn. It stops at the first one that the server does not confirm.
 
-Just before each change, the client loads the session, the access to the resource and the policy again. It sends nothing
-if these are not what the user decided with. If the policy changed or an answer was lost, the dialog can only be closed,
-and the page behind it shows what the server says by then. The generation is under **Technical details**, which is
-closed at first, because only the command line tool asks for it.
+Changes of the scopes and of who is allowed send the `revision` of the policy that the user saw. The server returns
+`409` if its policy is another one by then. If that happens or an answer was lost, the dialog can only be closed, and
+the page behind it shows what the server says by then. No change is repeated automatically. The generation is under
+**Technical details**, which is closed at first, because only the command line tool asks for it.
 
 The list of apps is an observation from one replica and excludes unused anonymous registrations. The default shows
 active and pending grants. **Show blocked and ended** includes retained blocked, expired and revoked grants. The server
@@ -1003,13 +1024,16 @@ replica that answered is under **Technical details**.
 paging and person or state filters. A missing `can_revoke` is false. Authority is checked again in the write transaction.
 
 To disconnect an app, the browser collects every page for one registration with the person filter cleared and history
-included. The dialog lists each pending, active and blocked grant, and sends exactly these UUIDs once. Replica or count
-drift requires another review, and the list is discarded when editing locks. The server compares the current open set
-against the submitted UUIDs and returns `409` if a different nonempty set is present. A count of zero is reported as
+included. The dialog reads this again when it opens, and shares the answer with the page behind it. It lists each
+pending, active and blocked grant, and sends exactly these UUIDs once. Replica or count drift requires another review,
+and so does a newer answer that differs. The list is discarded when editing locks. The server compares the current open
+set against the submitted UUIDs and returns `409` if a different nonempty set is present. A count of zero is reported as
 nothing left to disconnect, because this replica can lag behind the one that was reviewed. Whatever the failure, that
-dialog can only be closed. Another attempt begins with another review. If the page behind the dialog gets a newer answer
-that differs, the dialog needs another review too. An open dialog also hides what the user can no longer see, but keeps
-the result.
+dialog can only be closed. Another attempt begins with another review. The result of an attempt stays, even if the user
+can no longer see the app.
+
+Before each of these changes, the client checks that the session is still the one on the page, because somebody else can
+have signed in with another tab. See [Lost access](#lost-access) for everything else.
 
 #### Errors
 

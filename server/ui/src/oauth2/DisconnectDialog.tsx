@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ActionDialog } from "@/administration/ActionDialog";
-import { revokeRegistration, type Grant } from "@/api/dynamicRegistration";
-import { ApiError, InvalidResponseError } from "@/api/request";
+import { revokeRegistration } from "@/api/dynamicRegistration";
+import { ApiError, InvalidResponseError, isRefused } from "@/api/request";
 import { Badge } from "@/components/Badge";
 import { useSay } from "@/components/Toast";
 import { formatDateTime } from "@/entry/dates";
@@ -11,27 +11,26 @@ import { ErrorNote, Note } from "@/layout/Note";
 import { useSession } from "@/session/SessionGate";
 import { personName } from "./registeredApps";
 import {
-  AccessLostError,
-  RegistrationCheckError,
-  changedMeanwhile,
+  SessionCheckError,
   isChanged,
   isUnconfirmed,
-  useConfirmAccess,
-} from "./registrationAccess";
-import {
-  forgetRegistration,
-  isHidden,
-  refreshRegistration,
-  reviewQuery,
-} from "./registrationQueries";
+  useConfirmSession,
+} from "./registrationChange";
+import { appQuery, forgetRegistration, refreshRegistration } from "./registrationQueries";
 import { RegistrationReviewChanged, type RegistrationReview } from "./registrationReview";
 import { useStateBadge } from "./useStateBadge";
 
-/** Whether these have all of the others, of the same people as far as the user can see. */
-const includes = (grants: Grant[], others: Grant[]): boolean =>
-  others.every((other) =>
-    grants.some((grant) => grant.grant === other.grant && personName(grant) === personName(other)),
-  );
+/** What the user confirms: who loses access, and that the server lets them do this. */
+const contentOf = ({ open, canRevoke }: RegistrationReview): string =>
+  JSON.stringify([canRevoke, open.map((grant) => [grant.grant, personName(grant)])]);
+
+/** Whether the latest answer is about something else than what the user confirms. */
+const isOther = (
+  review: RegistrationReview,
+  { data, error }: { data: RegistrationReview | undefined; error: Error | null },
+): boolean =>
+  error instanceof RegistrationReviewChanged ||
+  (data !== undefined && contentOf(data) !== contentOf(review));
 
 /**
  * Ends the access of an app for everybody who approved it. The user sees who that is, and only that
@@ -43,7 +42,6 @@ export function DisconnectDialog({
   clientName,
   app,
   appName,
-  page,
   onClose,
 }: {
   client: string;
@@ -51,74 +49,64 @@ export function DisconnectDialog({
   app: string;
   /** Null if it has none. */
   appName: string | null;
-  /** What the page behind this shows, and when the browser got it. Null if that isn't known. */
-  page: {
-    review: Pick<RegistrationReview, "open" | "canRevoke"> & {
-      /** Null if the server gave different answers. */
-      grants: Grant[] | null;
-    };
-    at: number;
-  } | null;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
   const session = useSession();
   const queries = useQueryClient();
   const say = useSay();
-  const confirm = useConfirmAccess(client);
-  const attempt = useId();
+  const confirm = useConfirmSession();
   const isLocked = session.privilege.state !== "active";
-  // The answer is for this session only. If editing locks, it is gone.
-  const { data, error, dataUpdatedAt } = useQuery({
-    ...reviewQuery(session, client, app, attempt),
-    enabled: !isLocked,
+  // The page behind this shows the same answer, so there is nothing that only one of them knows.
+  const query = appQuery(session, client, app);
+  const { data, error, isPlaceholderData, isFetchedAfterMount, refetch } = useQuery({
+    ...query,
+    refetchOnMount: false,
+    // If the pages of the answer don't fit together, the user should know.
+    retry: false,
   });
-  // What the user confirmed, which is sent once.
-  const [sent, setSent] = useState<{ review: RegistrationReview; at: number } | null>(null);
-  const [failure, setFailure] = useState<Error | null>(null);
-  const review = sent?.review ?? data;
-  const now = page && page.at > (sent?.at ?? dataUpdatedAt) ? page.review : null;
-  const canConfirm = review !== undefined && review.canRevoke && review.open.length > 0;
-  const mustUnlock = isLocked && !sent;
-  // The page can know better by now.
-  const isOther =
-    review !== undefined &&
-    now !== null &&
-    (now.canRevoke !== review.canRevoke ||
-      !includes(now.open, review.open) ||
-      !includes(review.open, now.open));
-  // Another server can say again what the first one did, but by then the user has to look again.
-  const [isRetired, setRetired] = useState(false);
-  if (isOther && !sent && !isRetired) {
-    setRetired(true);
-  }
-  // This is for what happens between the click and the request.
-  const isOtherNow = useRef(false);
   useEffect(() => {
-    isOtherNow.current ||= isOther;
-  }, [isOther]);
-  // What was sent changes the approvals, but not who they are of.
-  const isGone = review !== undefined && !!now?.grants && !includes(now.grants, review.open);
-  // Nor is it shown again if the user unlocks editing or gets the access back.
-  const [isConcealed, setConcealed] = useState(false);
-  if (sent && (isLocked || isGone) && !isConcealed) {
-    setConcealed(true);
+    // This replaces a request from before the user opened this.
+    void refetch();
+  }, [refetch]);
+
+  // What the user reads and confirms. It must not change by itself.
+  const [review, setReview] = useState<RegistrationReview | null>(null);
+  const [isSent, setSent] = useState(false);
+  const [failure, setFailure] = useState<Error | null>(null);
+  // Another server can say again what the first one did, but by then the user has to look again.
+  const [hasChanged, setHasChanged] = useState(false);
+  const isRead = isFetchedAfterMount && !isPlaceholderData && !error;
+  const isGone = isRefused(error) || data?.grants.length === 0;
+  const isStale =
+    review !== null &&
+    !isSent &&
+    isOther(review, { data: isPlaceholderData ? undefined : data, error });
+  if (isLocked && review) {
+    // It is read again once editing is unlocked, unless it was sent.
+    setReview(null);
+  } else if ((isGone || (isStale && !isLocked)) && !hasChanged) {
+    setHasChanged(true);
+  } else if (isRead && data && !review && !isLocked && !isSent && !hasChanged) {
+    setReview(data);
   }
-  const isStale = isGone || isRetired || (isOther && !sent);
-  // What was sent goes on, but it's not for the user to see any more.
-  const isListed = canConfirm && !isLocked && !isStale && !isConcealed;
+  const canConfirm = review !== null && review.canRevoke && review.open.length > 0;
+  const mustUnlock = isLocked && !isSent;
+  const isListed = canConfirm && !isLocked && !hasChanged;
+  const readError = review || isLocked || isSent || hasChanged ? null : error;
 
   const disconnect = async () => {
     // This is for the types: until then there is no button.
-    if (!review || !isListed || sent) {
-      throw new RegistrationCheckError();
+    if (!review || !isListed || isSent) {
+      throw new SessionCheckError();
     }
-    setSent({ review, at: dataUpdatedAt });
+    setSent(true);
     try {
-      isOtherNow.current = false;
       await confirm();
-      if (isOtherNow.current) {
-        throw changedMeanwhile();
+      // The page can have loaded something else since the click.
+      const latest = queries.getQueryState(query.queryKey);
+      if (latest && isOther(review, latest)) {
+        throw new RegistrationReviewChanged();
       }
       const { grants, operationId } = await revokeRegistration(client, app, [...review.reviewed]);
       // The server says 0 if nothing was left to end.
@@ -129,9 +117,6 @@ export function DisconnectDialog({
     } catch (reason) {
       if (reason instanceof Error) {
         setFailure(reason);
-        if (reason instanceof AccessLostError) {
-          setConcealed(true);
-        }
       }
       const isUnknown = reason instanceof Error && isUnconfirmed(reason);
       void (isUnknown ? forgetRegistration : refreshRegistration)(queries, client);
@@ -140,7 +125,7 @@ export function DisconnectDialog({
   };
 
   const isReady = () => {
-    if (failure || error || (review && !isListed)) {
+    if (failure || readError || hasChanged || (review && !canConfirm) || (isSent && !isListed)) {
       return "never";
     }
     return mustUnlock || canConfirm;
@@ -149,11 +134,11 @@ export function DisconnectDialog({
     if (mustUnlock) {
       return t("connectedApps.disconnectLocked");
     }
-    if (!review && !error) {
-      return t("connectedApps.reading");
-    }
-    if (sent && !isListed) {
+    if (isSent && !isListed) {
       return failure ? t("connectedApps.disconnectHidden") : t("connectedApps.disconnectWaiting");
+    }
+    if (!review && !readError && !hasChanged) {
+      return t("connectedApps.reading");
     }
     return review && isListed
       ? t("connectedApps.disconnectText", { count: review.people, name: clientName })
@@ -162,7 +147,7 @@ export function DisconnectDialog({
   return (
     <ActionDialog
       title={
-        appName && !isStale && !isHidden(error)
+        appName && !hasChanged
           ? t("connectedApps.disconnectTitle", { name: appName })
           : t("connectedApps.disconnectUnnamed")
       }
@@ -174,10 +159,12 @@ export function DisconnectDialog({
       refused={t("connectedApps.disconnectRefused")}
       invalid={t("connectedApps.disconnectInvalid")}
       explain={(reason) => {
-        if (reason instanceof RegistrationCheckError) {
+        if (reason instanceof SessionCheckError) {
           return t("connectedApps.disconnectNotSent");
         }
-        return isChanged(reason) ? t("connectedApps.disconnectChanged") : null;
+        return isChanged(reason) || reason instanceof RegistrationReviewChanged
+          ? t("connectedApps.disconnectChanged")
+          : null;
       }}
       unconfirmed={t("connectedApps.disconnectUnconfirmed")}
       onDone={async (count) => {
@@ -195,13 +182,12 @@ export function DisconnectDialog({
           {failure instanceof ApiError && isUnconfirmed(failure) && (
             <Note>{t("connectedApps.disconnectUnconfirmed")}</Note>
           )}
-          {error &&
-            (error instanceof RegistrationReviewChanged || isChanged(error) ? (
-              <Note>{t("connectedApps.disconnectChanged")}</Note>
-            ) : (
-              <ErrorNote error={error} />
-            ))}
-          {review && isStale && !sent && <Note>{t("connectedApps.disconnectChanged")}</Note>}
+          {readError && !(readError instanceof RegistrationReviewChanged) && (
+            <ErrorNote error={readError} />
+          )}
+          {!isSent && (hasChanged || readError instanceof RegistrationReviewChanged) && (
+            <Note>{t("connectedApps.disconnectChanged")}</Note>
+          )}
           {review && review.open.length > 0 && !review.canRevoke && (
             <Note>{t("connectedApps.disconnectRefused")}</Note>
           )}

@@ -7,6 +7,7 @@ import { AddButton, MoreRows, Row, RowsCard, code, useMore } from "@/administrat
 import { useKind } from "@/administration/kinds";
 import { useDialog, type DialogState } from "@/administration/useDialog";
 import type { RegistrationStatus } from "@/api/dynamicRegistration";
+import { isRefused } from "@/api/request";
 import { TechnicalDetails } from "@/components/TechnicalDetails";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -18,7 +19,7 @@ import { useSession } from "@/session/SessionGate";
 import { ConnectedAppsCard } from "./ConnectedAppsCard";
 import { NobodyNote } from "./NobodyNote";
 import { PolicyDialogs, type Policy, type PolicyDialog } from "./PolicyDialogs";
-import { grantsQuery, isHidden, registrationStatusQuery } from "./registrationQueries";
+import { grantsQuery, registrationStatusQuery } from "./registrationQueries";
 import { listOf } from "./values";
 
 /** All apps that ever connected themselves, as far as the server still knows them. */
@@ -49,16 +50,18 @@ export function ConnectedApps({ state }: { state: EntryState }) {
     enabled: isOff,
   });
   const hasApps = !isOff || history.isError || history.data?.pages[0]?.grants.length !== 0;
-  const isDenied = isHidden(error);
-  const hiddenText =
-    isDenied && error.status === 404
-      ? t("connectedApps.unavailable", { name })
-      : t("connectedApps.hidden", { name });
+  const isDenied = isRefused(error);
   return (
     <>
-      {isDenied && <InfoNote>{hiddenText}</InfoNote>}
+      {isDenied && (
+        <InfoNote>
+          {error.status === 404
+            ? t("connectedApps.unavailable", { name })
+            : t("connectedApps.hidden", { name })}
+        </InfoNote>
+      )}
       {error && !isDenied && <LoadError error={error} onRetry={() => void query.refetch()} />}
-      {status && !isDenied && (
+      {status && (
         <>
           {state.isKnown && !canChange && <InfoNote>{t("connectedApps.denied")}</InfoNote>}
           <Settings name={name} status={status} dialogs={dialogs} />
@@ -68,13 +71,8 @@ export function ConnectedApps({ state }: { state: EntryState }) {
         </>
       )}
       {!status && !error && <LoadingCard />}
-      <PolicyDialogs
-        client={client.uuid}
-        name={name}
-        hidden={isDenied ? hiddenText : null}
-        eligible={status?.policy?.eligible ?? (status && [])}
-        {...dialogs}
-      />
+      {/* A result must stay, whatever happens to the settings. */}
+      <PolicyDialogs client={client.uuid} name={name} {...dialogs} />
     </>
   );
 }

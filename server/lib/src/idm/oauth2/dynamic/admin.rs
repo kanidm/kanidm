@@ -106,6 +106,65 @@ impl Target {
             .filter(|policy| policy.generation == generation)
             .ok_or(OperationError::InvalidState)
     }
+
+    /// Refuse a change that was decided with other settings than the current ones.
+    fn require_reviewed<'a>(
+        &self,
+        tx: &mut impl QueryServerTransaction<'a>,
+        ident: &Identity,
+        generation: Uuid,
+        revision: Option<Uuid>,
+    ) -> Result<()> {
+        let policy = self.policy(tx, generation)?;
+        if let Some(revision) = revision {
+            let (eligible, _) = visible_eligible(tx, ident, &policy)?;
+            if revision != policy_revision(&policy, &eligible)? {
+                return Err(OperationError::InvalidState);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Who the caller can see of those that are eligible, and whether there are others.
+fn visible_eligible<'a>(
+    tx: &mut impl QueryServerTransaction<'a>,
+    ident: &Identity,
+    policy: &Policy,
+) -> Result<(BTreeSet<Uuid>, bool)> {
+    let mut eligible = BTreeSet::new();
+    for id in &policy.eligible {
+        match tx.impersonate_search_uuid(*id, ident) {
+            Ok(_) => {
+                eligible.insert(*id);
+            }
+            Err(OperationError::NoMatchingEntries) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    let is_hidden = eligible != policy.eligible;
+    Ok((eligible, is_hidden))
+}
+
+/// Identifies the settings that a caller reviewed.
+///
+/// This depends on the content alone, so replicas agree on it once they have converged. The last
+/// change of the entry would not do: two concurrent changes merge into the later one, which one of
+/// the replicas had before with other content. It must not depend on anyone that the caller can't
+/// see, because they could then find out who that is by trying.
+fn policy_revision(policy: &Policy, visible: &BTreeSet<Uuid>) -> Result<Uuid> {
+    let content = serde_json::to_string(&(
+        policy.generation,
+        &policy.allowed_profiles,
+        &policy.scopes,
+        visible,
+        *visible != policy.eligible,
+    ))
+    .map_err(|_| OperationError::SerdeJsonError)?;
+    digest(&content)
+        .first_chunk()
+        .map(|bytes| uuid::Builder::from_custom_bytes(*bytes).into_uuid())
+        .ok_or(OperationError::InvalidState)
 }
 
 pub(super) struct IntrospectionPolicy {
@@ -428,21 +487,14 @@ impl IdmServerProxyReadTransaction<'_> {
         };
         let policy = match policies.pop() {
             Some(policy) => {
-                let mut eligible = BTreeSet::new();
-                for id in &policy.eligible {
-                    match self.qs_read.impersonate_search_uuid(*id, ident) {
-                        Ok(_) => {
-                            eligible.insert(*id);
-                        }
-                        Err(OperationError::NoMatchingEntries) => {}
-                        Err(err) => return Err(err),
-                    }
-                }
+                let (eligible, eligible_hidden) =
+                    visible_eligible(&mut self.qs_read, ident, &policy)?;
                 let keys = keys(&mut self.qs_read, policy.generation)?;
                 Some(PolicyStatus {
-                    allowed_profiles: policy.allowed_profiles,
+                    allowed_profiles: policy.allowed_profiles.clone(),
                     generation: policy.generation,
-                    eligible_hidden: eligible != policy.eligible,
+                    revision: Some(policy_revision(&policy, &eligible)?),
+                    eligible_hidden,
                     scopes: policy.scopes,
                     eligible,
                     keys: keys
@@ -638,9 +690,13 @@ impl IdmServerProxyWriteTransaction<'_> {
                 tx.internal_create(vec![entry])?;
                 applied(generation)
             }
-            Command::SetScopes { generation, scopes } => {
+            Command::SetScopes {
+                generation,
+                revision,
+                scopes,
+            } => {
                 target.require_modify(&Attribute::OAuth2RsScopeMap)?;
-                target.policy(tx, generation)?;
+                target.require_reviewed(tx, ident, generation, revision)?;
                 check_scopes(&scopes)?;
                 let changes = std::iter::once(Modify::Purged(Attribute::from(SCOPE)))
                     .chain(scopes.into_iter().map(|scope| {
@@ -652,11 +708,12 @@ impl IdmServerProxyWriteTransaction<'_> {
             }
             Command::UpdateEligible {
                 generation,
+                revision,
                 add,
                 remove,
             } => {
                 target.require_modify(&Attribute::OAuth2RsScopeMap)?;
-                target.policy(tx, generation)?;
+                target.require_reviewed(tx, ident, generation, revision)?;
                 check_eligible(tx, ident, &add)?;
                 if !add.is_disjoint(&remove) || (add.is_empty() && remove.is_empty()) {
                     return Err(OperationError::InvalidValueState);

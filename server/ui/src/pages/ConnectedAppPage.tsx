@@ -8,6 +8,7 @@ import { MoreRows, Row, RowsCard, code, useMore } from "@/administration/RowsCar
 import { useDialog } from "@/administration/useDialog";
 import type { Grant } from "@/api/dynamicRegistration";
 import type { Entry } from "@/api/entry";
+import { isRefused } from "@/api/request";
 import type { AuthenticatedSession } from "@/api/session";
 import { parseUuid } from "@/api/uuid";
 import { Badge } from "@/components/Badge";
@@ -23,7 +24,7 @@ import { InfoNote, Note } from "@/layout/Note";
 import { LoadError, LoadingCard } from "@/layout/PageStatus";
 import { DisconnectDialog } from "@/oauth2/DisconnectDialog";
 import { nameOf, personName } from "@/oauth2/registeredApps";
-import { appQuery, isHidden } from "@/oauth2/registrationQueries";
+import { appQuery } from "@/oauth2/registrationQueries";
 import { RegistrationReviewChanged, type RegistrationReview } from "@/oauth2/registrationReview";
 import { useStateBadge } from "@/oauth2/useStateBadge";
 import { listOf } from "@/oauth2/values";
@@ -57,9 +58,6 @@ export function ConnectedAppPage({ id, app }: { id: string; app: string }) {
   );
 }
 
-/** What a review that nobody can confirm has. */
-const NOTHING = { open: [], canRevoke: false };
-
 function AppGate({ state, id }: { state: EntryState; id: string }) {
   const { t } = useTranslation();
   const session = useSession();
@@ -69,8 +67,8 @@ function AppGate({ state, id }: { state: EntryState; id: string }) {
     ...appQuery(session, client.uuid, app ?? ""),
     enabled: app !== undefined,
   });
-  const { data, error, isPlaceholderData, dataUpdatedAt, errorUpdatedAt } = query;
-  const isMissing = !app || isHidden(error) || data?.grants.length === 0;
+  const { data, error, isPlaceholderData } = query;
+  const isMissing = !app || isRefused(error) || data?.grants.length === 0;
   const hasChanged = error instanceof RegistrationReviewChanged;
   const review = isMissing || hasChanged ? undefined : data;
   const isKnown = state.isKnown && state.isCurrent && !isPlaceholderData;
@@ -82,16 +80,6 @@ function AppGate({ state, id }: { state: EntryState; id: string }) {
     canDisconnect,
     t("connectedApps.disconnectDenied"),
   );
-  /** What the user can see by now, for the dialog. */
-  const seen = () => {
-    if (isMissing) {
-      return { review: { ...NOTHING, grants: [] }, at: Infinity };
-    }
-    if (hasChanged) {
-      return { review: { ...NOTHING, grants: null }, at: errorUpdatedAt };
-    }
-    return review ? { review, at: dataUpdatedAt } : null;
-  };
   const page = () => {
     if (isMissing) {
       return (
@@ -142,8 +130,7 @@ function AppGate({ state, id }: { state: EntryState; id: string }) {
           client={client.uuid}
           clientName={titleOf(client)}
           app={app}
-          appName={isMissing ? null : dialog.name}
-          page={seen()}
+          appName={dialog.name}
           onClose={close}
         />
       )}
@@ -298,12 +285,12 @@ export function ConnectedAppParentLink() {
   const { t } = useTranslation();
   const session = useSession();
   const id = parseUuid(useParams({ strict: false }).id);
-  const { data: client, error } = useQuery({
+  const { data: client } = useQuery({
     ...entryQuery("oauth2_client", id ?? "", session),
     enabled: id !== null,
   });
   const style = "font-medium text-link hover:underline";
-  return client && !isHidden(error) ? (
+  return client ? (
     <Link {...listLink(client.uuid, session)} className={style}>
       {titleOf(client)}
     </Link>

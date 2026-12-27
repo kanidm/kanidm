@@ -5,8 +5,9 @@ import {
   focusManager,
   mutationOptions,
   queryOptions,
+  type Query,
 } from "@tanstack/react-query";
-import { ApiError, ServerUnreachableError } from "@/api/request";
+import { ApiError, ServerUnreachableError, isRefused } from "@/api/request";
 import { getSession, logout, type Session } from "@/api/session";
 import { getSite } from "@/api/site";
 
@@ -91,11 +92,13 @@ function currentAccount(client: QueryClient): string | null {
   return session ? accountOf(session) : null;
 }
 
+/** Whether this depends on what the account can see. */
+const isOfAccount = ({ queryKey }: Pick<Query, "queryKey">): boolean =>
+  queryKey[0] !== SESSION_KEY[0] && queryKey[0] !== SITE_KEY[0];
+
 /** Remove everything that was read or submitted by the previous account. */
 function clearAccountData(client: QueryClient): void {
-  client.removeQueries({
-    predicate: ({ queryKey }) => queryKey[0] !== SESSION_KEY[0] && queryKey[0] !== SITE_KEY[0],
-  });
+  client.removeQueries({ predicate: isOfAccount });
   client.getMutationCache().clear();
 }
 
@@ -123,9 +126,14 @@ export function createQueryClient(): QueryClient {
 
   const client: QueryClient = new QueryClient({
     queryCache: new QueryCache({
-      onError: (error, { queryKey }) => {
-        if (queryKey[0] !== SESSION_KEY[0]) {
+      onError: (error, query) => {
+        if (query.queryKey[0] !== SESSION_KEY[0]) {
           onError(error);
+        }
+        // This is the only place that takes away what the user can't see any more. Pages and open
+        // dialogs show what is left, and don't need to know why.
+        if (isRefused(error) && isOfAccount(query)) {
+          query.setState({ data: undefined });
         }
       },
     }),

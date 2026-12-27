@@ -310,14 +310,33 @@ can appear after the snapshot. Do not claim immediate disconnection or automatic
 continuing containment, remove the affected user's eligibility or disable DCR on the parent. Check revocation during
 refresh and online validation, including introspection and UserInfo. Allow cleanup after access ends.
 
+### Policy revision
+
+The policy status has a `revision`. It is an opaque UUID that differs if the generation, profiles, scopes or eligibility
+differ. `set_scopes` and `update_eligible` accept it, and the write transaction compares it after the caller's access
+and the generation. A difference returns HTTP 409 and changes nothing.
+
+- The server derives it from the current content and stores nothing. It is not the last change of the entry: when
+  replicas merge two concurrent changes, the entry keeps the later change, which one replica already had with other
+  content.
+- It covers only what the caller can see, and whether there is more. A caller could otherwise find out who else is
+  eligible by trying. A change among those that the caller can't see therefore doesn't show.
+- Replicas with the same content agree on it. One that hasn't received the reviewed change refuses it. It can't detect a
+  change that another replica hasn't sent yet, so concurrent changes still merge as before.
+- It is optional. Without it, only the generation is compared, as for earlier clients. An earlier server rejects a
+  command that has one.
+- `enable` doesn't need it, because it fails if there is a policy. `disable` names only the generation, so that other
+  changes can't delay turning off access.
+
 ### CLI administration
 
 Use `kanidm system oauth2 dcr status "$resource_server"` to inspect the policy, its generation and the eligibility
 visible to your session. Use `enable` with an explicit `--profile` (`interactive` or `background_dpop`) and `--scope`
 for each permitted scope. Repeat `--eligible` for each eligible person or group UUID. With no eligible UUIDs, nobody can
-authorise. `set-scopes`, `update-eligible` and `disable` require the generation returned by `status`. A stock 1.13
-server returns HTTP 404 for these operations because the experimental schema requires a synthetic fixture. Writes use
-the normal CLI reauthentication flow.
+authorise. `set-scopes`, `update-eligible` and `disable` require the generation returned by `status`. Pass its
+`revision` to `set-scopes` and `update-eligible` as well, and the server refuses the change if the
+[policy changed since](#policy-revision). A stock 1.13 server returns HTTP 404 for these operations because the
+experimental schema requires a synthetic fixture. Writes use the normal CLI reauthentication flow.
 
 If a write's result is unconfirmed, check the current policy with `status` or review the grant inventory with `grants`
 before submitting another change.

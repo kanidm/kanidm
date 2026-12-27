@@ -1060,6 +1060,10 @@ pub enum DcrOpt {
         /// Policy generation from status
         #[arg(long)]
         generation: Uuid,
+        /// Policy revision from status. The server then refuses the change if the policy changed
+        /// since
+        #[arg(long)]
+        revision: Option<Uuid>,
         /// Allowed scope in the replacement list. Repeat for each scope
         #[arg(long = "scope", required = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
         scopes: Vec<String>,
@@ -1071,6 +1075,10 @@ pub enum DcrOpt {
         /// Policy generation from status
         #[arg(long)]
         generation: Uuid,
+        /// Policy revision from status. The server then refuses the change if the policy changed
+        /// since
+        #[arg(long)]
+        revision: Option<Uuid>,
         /// Person or group UUID to add. Repeat for each entry
         #[arg(long)]
         add: Vec<Uuid>,

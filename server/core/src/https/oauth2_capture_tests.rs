@@ -297,6 +297,7 @@ async fn dynamic_registration_administration_reviews_all_grants() {
     let registration = grant.registration;
     let set_scopes = Command::SetScopes {
         generation: grant.generation,
+        revision: None,
         scopes: BTreeSet::from(["read".to_string()]),
     };
 
@@ -345,7 +346,29 @@ async fn dynamic_registration_administration_reviews_all_grants() {
     send(post_command(&admin_cookie, cross_origin, &set_scopes), 403).await;
     let before = page(query(None, false)).await;
     assert_eq!(before.registrations[0].grants, 101);
+    // The settings are not those of this revision.
+    let policy = || async {
+        let request = http
+            .client
+            .post(format!("{administration}/_query"))
+            .header("cookie", &admin_cookie)
+            .header("origin", same_origin)
+            .json(&Query::Status);
+        let status: JsonValue = send(request, 200).await.json().await.unwrap();
+        status["status"]["policy"].clone()
+    };
+    let reviewed = policy().await;
+    let with_revision = |revision| {
+        let mut command = serde_json::to_value(&set_scopes).unwrap();
+        command["set_scopes"]["revision"] = revision;
+        serde_json::from_value::<Command>(command).unwrap()
+    };
+    let stale = with_revision(json!(Uuid::new_v4()));
+    send(command(&stale), 409).await;
+    assert_eq!(policy().await, reviewed);
+    let set_scopes = with_revision(reviewed["revision"].clone());
     send(command(&set_scopes), 200).await;
+    send(command(&set_scopes), 409).await;
     let current = page(query(None, false)).await;
     assert_eq!(current.registrations[0].grants, 100);
     assert!(current.registrations[0].can_revoke);

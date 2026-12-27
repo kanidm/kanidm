@@ -511,6 +511,30 @@ test.describe("person", () => {
     await expect(button(page, "Create reset link")).toBeFocused();
   });
 
+  for (const status of [403, 500] as const) {
+    const isKept = status === 500;
+    test(`${isKept ? "keeps" : "hides"} the details if loading them again fails (${status})`, async ({
+      page,
+    }) => {
+      await page.goto(PATH);
+      await expect(heading(page)).toHaveText("Carol Jones");
+      let count = 0;
+      await page.route(`**/scim/v1/Person/${CAROL.id}*`, (route) => {
+        count += 1;
+        return json(isKept ? "backend" : "accessdenied", status)(route);
+      });
+      await page.evaluate(returnToPage);
+      await expect.poll(() => count).toBeGreaterThan(0);
+      await page.waitForLoadState("networkidle");
+      if (isKept) {
+        await expect(heading(page)).toHaveText("Carol Jones");
+      } else {
+        await expect(alert(page)).toBeVisible();
+        await expect(main(page)).not.toContainText("Carol Jones");
+      }
+    });
+  }
+
   test("delete", async ({ page, api }) => {
     await page.goto(PATH);
     await button(page, "Delete").click();

@@ -83,26 +83,34 @@ impl KanidmClient {
         .await
     }
 
-    /// Replace the scope ceiling for the reviewed policy generation.
+    /// Replace the scope ceiling for the reviewed policy generation. With the `revision` from its
+    /// status, the server refuses this if the settings have changed since.
     pub async fn idm_oauth2_registration_set_scopes(
         &self,
         resource_server: &str,
         generation: Uuid,
+        revision: Option<Uuid>,
         scopes: BTreeSet<String>,
     ) -> Result<Uuid, ClientError> {
         self.registration_apply(
             resource_server,
-            Command::SetScopes { generation, scopes },
+            Command::SetScopes {
+                generation,
+                revision,
+                scopes,
+            },
             Some(generation),
         )
         .await
     }
 
-    /// Apply eligibility deltas to the reviewed policy generation.
+    /// Apply eligibility deltas to the reviewed policy generation. With the `revision` from its
+    /// status, the server refuses this if the settings have changed since.
     pub async fn idm_oauth2_registration_update_eligible(
         &self,
         resource_server: &str,
         generation: Uuid,
+        revision: Option<Uuid>,
         add: BTreeSet<Uuid>,
         remove: BTreeSet<Uuid>,
     ) -> Result<Uuid, ClientError> {
@@ -110,6 +118,7 @@ impl KanidmClient {
             resource_server,
             Command::UpdateEligible {
                 generation,
+                revision,
                 add,
                 remove,
             },

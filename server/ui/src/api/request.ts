@@ -30,6 +30,10 @@ export class ApiError extends Error {
   }
 }
 
+/** Whether the server says that the user must not see something, or that it is not there. */
+export const isRefused = (error: unknown): error is ApiError =>
+  error instanceof ApiError && (error.status === 403 || error.status === 404);
+
 /** Kanidm answered with something that this client does not understand. */
 export class InvalidResponseError extends Error {
   override name = "InvalidResponseError";

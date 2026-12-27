@@ -80,6 +80,29 @@ test("an OAuth2 administrator lets apps connect themselves, and turns it off aga
   ).toBeVisible();
   await expect(panel).not.toContainText("Nobody can connect apps yet.");
 
+  // Somebody else changes the scopes while a form is open. The server refuses what it sends.
+  await panel.getByRole("button", { name: "Change what apps can ask for" }).press("Enter");
+  const scopes = page.getByRole("dialog", { name: "What apps can ask for" });
+  await scopes.getByLabel("Other scopes", { exact: true }).fill("read, late");
+  const other = await page.evaluate(async (path) => {
+    const post = (address: string, body: unknown) =>
+      fetch(address, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const { status } = await (await post(`${path}/_query`, "status")).json();
+    const { generation, revision } = status.policy;
+    const change = { set_scopes: { generation, revision, scopes: ["read", "other"] } };
+    return { first: (await post(path, change)).status, again: (await post(path, change)).status };
+  }, `/v1/oauth2/${app.name}/_registration`);
+  expect(other).toEqual({ first: 200, again: 409 });
+  await scopes.getByRole("button", { name: "Save" }).press("Enter");
+  await expect(scopes.getByRole("alert")).toContainText("Close this and look at it again.");
+  await expect(scopes.getByRole("button", { name: "Save" })).toHaveCount(0);
+  await scopes.getByRole("button", { name: "Close" }).first().press("Enter");
+  await expect(panel.getByText(/^(read, other|other, read)$/)).toBeVisible();
+
   await page.reload();
   await expect(duration).toBeVisible();
   await panel.getByRole("button", { name: "Turn off" }).press("Enter");

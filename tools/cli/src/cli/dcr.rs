@@ -17,6 +17,7 @@ struct DcrStatus {
 struct DcrPolicyStatus {
     allowed_profiles: Option<BTreeSet<DynamicProfile>>,
     generation: Uuid,
+    revision: Option<Uuid>,
     scopes: BTreeSet<String>,
     eligible: BTreeSet<Uuid>,
     eligible_hidden: bool,
@@ -63,7 +64,7 @@ impl DcrOpt {
                     eprintln!("The open grant set changed. Review every page again with --include-inactive and no person filter.");
                 }
                 (ClientError::Http(StatusCode::CONFLICT, _, _), _) => {
-                    eprintln!("Run status again and review the current policy generation before submitting a change.");
+                    eprintln!("Run status again and review the current policy before submitting a change.");
                 }
                 (ClientError::Http(StatusCode::NOT_FOUND, _, _), _) => {
                     eprintln!("The resource server could not be found or dynamic client registration is unavailable.");
@@ -121,12 +122,14 @@ impl DcrOpt {
             Self::SetScopes {
                 resource_server,
                 generation,
+                revision,
                 scopes,
             } => {
                 let generation = client
                     .idm_oauth2_registration_set_scopes(
                         resource_server,
                         *generation,
+                        *revision,
                         scopes.iter().cloned().collect(),
                     )
                     .await?;
@@ -135,6 +138,7 @@ impl DcrOpt {
             Self::UpdateEligible {
                 resource_server,
                 generation,
+                revision,
                 add,
                 remove,
             } => {
@@ -142,6 +146,7 @@ impl DcrOpt {
                     .idm_oauth2_registration_update_eligible(
                         resource_server,
                         *generation,
+                        *revision,
                         add.iter().copied().collect(),
                         remove.iter().copied().collect(),
                     )
@@ -180,6 +185,7 @@ fn print_status(output: OutputMode, status: Status) {
     let policy = status.policy.map(|policy| DcrPolicyStatus {
         allowed_profiles: policy.allowed_profiles,
         generation: policy.generation,
+        revision: policy.revision,
         scopes: policy.scopes,
         eligible: policy.eligible,
         eligible_hidden: policy.eligible_hidden,
