@@ -11,7 +11,7 @@ import {
 } from "@/api/scimOutbound";
 import { formatDateTime } from "@/entry/dates";
 import { useErrorText } from "@/layout/errorText";
-import { patternProblem, type UsernameDraft } from "./describe";
+import { hasUuid, patternProblem, type UsernameDraft } from "./describe";
 
 /** The server has the time in seconds. */
 export const formatSeconds = (seconds: number): string => formatDateTime(new Date(seconds * 1000));
@@ -158,12 +158,18 @@ export function usePatternCheck(
         return t("provisioning.patternUnknown", { value: found.value });
       case "notHere":
         return t("provisioning.patternNotHere", { value: found.value });
+      case "uuidHere":
+        return t("provisioning.patternUuidOnlyExtra");
+      case "uuidTransform":
+        return t("provisioning.patternUuidTransform");
       case "braces":
         return t("provisioning.patternBraces");
       case "control":
         return t("provisioning.patternControl");
       case "email":
         return t("provisioning.patternEmail");
+      case "long":
+        return hasUuid(pattern) ? t("provisioning.patternLongUuid") : t("provisioning.patternLong");
       case "noDomain":
         return t("provisioning.noDomain");
       case "domain":

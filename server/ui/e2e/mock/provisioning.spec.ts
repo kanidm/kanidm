@@ -716,10 +716,12 @@ test.describe("rules", () => {
     await inDialog(page, "Insert a value").click();
     await expect(page.getByRole("menuitem", { name: "Username" })).toBeVisible();
     await expect(page.getByRole("menuitem", { name: "Display name" })).toHaveCount(0);
+    await expect(page.getByRole("menuitem", { name: "UUID" })).toHaveCount(0);
     await page.keyboard.press("Escape");
     const attempts = [
       ["{firstname}@example.com", "There's no value called {firstname}."],
       ["{displayname}@example.com", "{displayname} can't be used in a username."],
+      ["{uuid}@example.com", "{uuid} can only be used in an extra address."],
       ["{name@example.com", "Every { needs a } after it."],
       ["{name}", "Enter an email address."],
       ["{name}@example.net", "Use one of the allowed domains: example.com, example.org."],
@@ -1106,6 +1108,92 @@ test.describe("one rule", () => {
     await inDialog(page, "Remove").click();
     await expect(dialog(page)).toHaveCount(0);
     expect(aliases()).toHaveLength(1);
+  });
+
+  test("says who learns the UUID of a person from an address", async ({ page, api }) => {
+    const note =
+      "Mail and everybody who sees the address learn the person's UUID. It never changes, so it can be used to recognise them in other applications too.";
+    const example =
+      "For example 00000000-0000-0000-0000-000000000000@example.org, but with each person's own values.";
+    await page.goto(RULE_PATH);
+    await button(page, "Add address").click();
+    const address = field(page, "Address");
+    await address.fill("{name}@example.org");
+    // Screen readers only announce what appears in a region that was there before.
+    await dialog(page)
+      .locator("[aria-live=polite]")
+      .evaluate((region) => region.setAttribute("data-before", ""));
+    const announced = dialog(page).locator("[data-before]");
+    await expect(announced).toHaveText("");
+    await expect(dialog(page)).not.toContainText("For example");
+    await address.fill("@example.org");
+    await address.press("Home");
+    await inDialog(page, "Insert a value").click();
+    await page.getByRole("menuitem", { name: "UUID" }).click();
+    await expect(address).toBeFocused();
+    await expect(address).toHaveValue("{uuid}@example.org");
+    await expect(dialog(page)).toContainText(example);
+    await expect(announced).toHaveText(note);
+    await expect(address).toHaveAccessibleDescription(new RegExp(`${example} ${note}`));
+    await checkAccessibility(page);
+
+    // What the server refuses about it. The text stays.
+    for (const [text, problem] of [
+      [
+        "{uuid|lowercase}@example.org",
+        "Write {uuid} with nothing else in the braces. It's always lowercase.",
+      ],
+      [
+        `${"x".repeat(29)}{uuid}@example.org`,
+        "Use at most 64 characters before the @. {uuid} counts as 36.",
+      ],
+      ["{UUID}@example.org", "There's no value called {UUID}."],
+      ["{uuid}@example.net", "Use one of the allowed domains: example.com, example.org."],
+    ] as const) {
+      await address.fill(text);
+      await expect(dialog(page)).not.toContainText("For example");
+      await inDialog(page, "Add").click();
+      await expect(alert(page)).toHaveText(problem);
+      await expect(address).toHaveValue(text);
+      await expect(address).toBeFocused();
+    }
+    expect(commandsOf(api)).toEqual([]);
+    // Only the page itself has asked for something.
+    expect(new Set(api.directory.provisioning.queries)).toEqual(new Set(["status", "details"]));
+    await address.fill("{uuid}@example.org");
+    api.directory.provisioning.answers.push(json("accessdenied", 403));
+    await inDialog(page, "Add").click();
+    await expect(alert(page)).toContainText("Nothing was changed.");
+    await expect(address).toHaveValue("{uuid}@example.org");
+    await expect(dialog(page)).toContainText(note);
+
+    await inDialog(page, "Add").click();
+    await expect(toast(page, "Added")).toBeVisible();
+    await expect(main(page)).toContainText("{uuid}@example.orgEverybody that this rule covers.");
+    const aliases = Object.values(
+      api.directory.provisioning.get("Mail").rules[STAFF_RULE]!.aliases,
+    );
+    expect(aliases.at(-1)).toEqual({
+      value: { Template: "{uuid}@example.org" },
+      required: false,
+      sources: null,
+    });
+    await button(page, "Change {uuid}@example.org").click();
+    await expect(address).toHaveAccessibleDescription(new RegExp(note));
+  });
+
+  test("doesn't offer a UUID for a display name", async ({ page, api }) => {
+    await page.goto(RULE_PATH);
+    await button(page, "Edit").click();
+    await field(page, "Display name").selectOption("Own pattern");
+    await button(page, "Insert a value").click();
+    await expect(page.getByRole("menuitem", { name: "Display name" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "UUID" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await field(page, "Pattern for the display name").fill("{uuid}");
+    await button(page, "Save").click();
+    await expect(alert(page)).toHaveText("{uuid} can only be used in an extra address.");
+    expect(commandsOf(api)).toEqual([]);
   });
 
   test("never undoes a change to an address whose answer was lost", async ({ page, api }) => {

@@ -182,7 +182,7 @@ impl<'a> Evaluation<'a> {
         self.eligibility = Eligibility::Assigned;
 
         let rendered = match rule.approved_primary {
-            Some(value) => mapping::render(value, |attr| {
+            Some(value) => mapping::render(value, mapping::MappingKind::Primary, |attr| {
                 if attr != Attribute::Name && !rule.restricted.routable(&attr) {
                     return Err(Issue::UnapprovedPrimary);
                 }
@@ -202,7 +202,9 @@ impl<'a> Evaluation<'a> {
             let display = rule
                 .display_mapping
                 .map_or(Primary::Template("{displayname}"), Into::into);
-            match mapping::render(display, |attr| rule.restricted.input(entry, attr)) {
+            match mapping::render(display, mapping::MappingKind::Display, |attr| {
+                rule.restricted.input(entry, attr)
+            }) {
                 Ok(value) if !value.trim().is_empty() && !value.chars().any(char::is_control) => {
                     self.display_name = Some(value)
                 }

@@ -134,11 +134,16 @@ export function patternOf(mapping: Mapping): string {
 }
 
 const VALUE = /\{([^{}]*)\}/g;
+const UUID_TOKEN = "{uuid}";
+const SAMPLE_UUID = "00000000-0000-0000-0000-000000000000";
 const TRANSFORMS: Record<string, (value: string) => string> = {
   lowercase: (value) => value.toLowerCase(),
   uppercase: (value) => value.toUpperCase(),
   remove_whitespace: (value) => value.replaceAll(/\s/g, ""),
 };
+
+const applyAll = (value: string, transforms: string[]): string =>
+  transforms.reduce((result, key) => TRANSFORMS[key]?.(result) ?? result, value);
 
 /** What a pattern makes of these values, or null if it needs one that isn't there. */
 export function fill(
@@ -150,17 +155,41 @@ export function fill(
     const [name, ...transforms] = expression.split("|");
     const value = name === "name" ? values.name : name === "displayname" && values.displayname;
     isComplete &&= Boolean(value);
-    return transforms.reduce((result, key) => TRANSFORMS[key]?.(result) ?? result, value || "");
+    return applyAll(value || "", transforms);
   });
   return isComplete ? text : null;
 }
 
 export type PatternProblem =
-  | { problem: "empty" | "braces" | "email" | "domain" | "noDomain" | "control" }
+  | {
+      problem:
+        | "empty"
+        | "braces"
+        | "email"
+        | "long"
+        | "domain"
+        | "noDomain"
+        | "control"
+        | "uuidHere"
+        | "uuidTransform";
+    }
   | { problem: "unknown" | "notHere"; value: string };
 
 const isAllowed = (address: string, domains: string[]) =>
   domains.some((domain) => address.toLowerCase().endsWith(`@${domain.toLowerCase()}`));
+
+/** The same with the values that the server checks a pattern with, which are nobody's. */
+const patternSample = (pattern: string): string =>
+  pattern.replaceAll(VALUE, (value, expression: string) =>
+    applyAll(value === UUID_TOKEN ? SAMPLE_UUID : "sample", expression.split("|").slice(1)),
+  );
+
+/** Whether an address tells everybody who sees it a person's UUID. */
+export const hasUuid = (pattern: string): boolean => pattern.includes(UUID_TOKEN);
+
+/** An example of an address with a UUID, or null if there is no UUID or the address isn't valid. */
+export const uuidAddressExample = (pattern: string, policy: AddressPolicy): string | null =>
+  hasUuid(pattern) && !patternProblem(pattern, "address", policy) ? patternSample(pattern) : null;
 
 /** Why the server would not accept a pattern, or null if it would. */
 export function patternProblem(
@@ -173,6 +202,15 @@ export function patternProblem(
   }
   for (const [value, expression = ""] of pattern.matchAll(VALUE)) {
     const [name = "", ...transforms] = expression.split("|");
+    if (name === "uuid") {
+      if (kind !== "address" || policy.email_mode !== "managed_aliases") {
+        return { problem: "uuidHere" };
+      }
+      if (value !== UUID_TOKEN) {
+        return { problem: "uuidTransform" };
+      }
+      continue;
+    }
     const isKnown = name === "name" || name === "displayname" || FIELD_NAME.test(name);
     if (!isKnown || !transforms.every((transform) => Object.hasOwn(TRANSFORMS, transform))) {
       return { problem: "unknown", value };
@@ -181,8 +219,7 @@ export function patternProblem(
       return { problem: "notHere", value };
     }
   }
-  // The server checks the pattern with a value like this.
-  const sample = pattern.replaceAll(VALUE, "sample");
+  const sample = patternSample(pattern);
   if (/[{}]/.test(sample)) {
     return { problem: "braces" };
   }
@@ -194,7 +231,13 @@ export function patternProblem(
   }
   const local = sample.slice(0, sample.lastIndexOf("@"));
   const hasOddDots = local.startsWith(".") || local.endsWith(".") || local.includes("..");
-  if (!EMAIL.test(sample) || hasOddDots || local.length > 64 || sample.length > 254) {
+  if (!EMAIL.test(sample) || hasOddDots) {
+    return { problem: "email" };
+  }
+  if (local.length > 64) {
+    return { problem: "long" };
+  }
+  if (sample.length > 254) {
     return { problem: "email" };
   }
   if (allowsNoDomain(policy)) {

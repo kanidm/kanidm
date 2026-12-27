@@ -1,6 +1,7 @@
 //! An address can be desired, observed, reserved and managed independently.
 //! Only a confirmed, directly attributable write permits a future removal.
 use super::*;
+use std::cell::OnceCell;
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct AliasPlan {
@@ -33,6 +34,7 @@ impl AliasPlan {
 
 impl Evaluation<'_> {
     pub(super) fn render_aliases(&mut self, entry: &EntrySealedCommitted, rule: &Rule) {
+        let uuid = OnceCell::new();
         for (id, alias) in rule.aliases.into_iter().flatten() {
             if alias.sources.as_ref().is_some_and(|sources| {
                 !sources.iter().any(|source| mapping::matches(entry, source))
@@ -40,8 +42,13 @@ impl Evaluation<'_> {
                 continue;
             }
             let value = if rule.restricted.permits(&alias.value) {
-                mapping::render((&alias.value).into(), |attr| {
-                    rule.restricted.input(entry, attr)
+                mapping::render((&alias.value).into(), mapping::MappingKind::Alias, |attr| {
+                    match attr {
+                        Attribute::Uuid => Ok(uuid
+                            .get_or_init(|| entry.get_uuid().hyphenated().to_string())
+                            .as_str()),
+                        _ => rule.restricted.input(entry, attr),
+                    }
                 })
             } else {
                 Err(Issue::UnapprovedRouting)
