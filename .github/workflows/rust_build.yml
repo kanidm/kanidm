@@ -43,28 +43,40 @@ jobs:
           fi
           echo "docs_only=${docs_only}" | tee -a "${GITHUB_OUTPUT}"
 
-  rust_build:
-    # Required by the default-branch ruleset. Keep the name literal: a skipped
-    # job does not expand matrix values in its name.
-    name: Kanidm CI (stable)
+  rust_test:
+    name: Linux tests
     needs: changes
     # Run unless the PR is known to be docs-only, including when detection fails
     # or is skipped (push and manual runs).
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Install Rust
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - &install_rust
+        name: Install Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
           components: rustfmt
-      - name: Cache Rust dependencies
+      # Applies to every cargo command in the job, including those in scripts.
+      # Workspace crates stay unoptimised, and debug assertions stay on.
+      - &optimise_dependencies
+        name: Optimise dependencies
+        run: |
+          printf '[profile.dev.package."*"]\nopt-level = 1\n' >> "${CARGO_HOME:-${HOME}/.cargo}/config.toml"
+      - &cache
+        name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # PRs restore the caches that master saves.
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Install dependencies
+          # Both jobs restore one cache. The key does not cover the setting
+          # above, so rename it when that setting changes: an exact hit is never
+          # saved again.
+          shared-key: linux-deps-opt1
+          # Only pushes to master save it, and only the test job runs on those.
+          save-if: ${{ github.event_name == 'push' }}
+      - &install_dependencies
+        name: Install dependencies
         run: |
           sudo apt-get update && \
           sudo apt-get install -y \
@@ -82,8 +94,34 @@ jobs:
       # Keep this as one cargo invocation. Selecting packages separately resolves
       # different features and recompiles the server crates.
       - name: Test the workspace
+        if: github.event_name != 'push'
+        env:
+          # Many tests wait on real timers, so run more than one per core.
+          RUST_TEST_THREADS: 16
         run: cargo test --locked --workspace
 
+      # The ruleset only admits PRs that are up to date and have passed the
+      # tests, so a push only compiles what the PR jobs restore: the
+      # dependencies of the tests and of the build.
+      - name: Compile the tests and the workspace for the cache
+        if: github.event_name == 'push'
+        run: |
+          cargo test --locked --workspace --no-run
+          cargo build --locked --workspace
+
+  rust_build:
+    name: Linux build
+    needs: changes
+    if: ${{ !cancelled() && github.event_name != 'push' && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - *install_rust
+      - *optimise_dependencies
+      - *cache
+      - *install_dependencies
+
+      # The tests enable extra features. This checks the features that ship.
       - name: "Build the workspace"
         run: cargo build --locked --workspace
 
@@ -92,3 +130,25 @@ jobs:
           python -m pip install uv
           ./scripts/test_run_release_server.sh
 
+  required:
+    # Required by the default-branch ruleset, so keep the name.
+    name: Kanidm CI (stable)
+    needs: [changes, rust_test, rust_build]
+    # GitHub accepts a skipped required check, so always run on PRs and fail
+    # unless both jobs passed or the PR is known to be docs-only.
+    if: ${{ always() && github.event_name != 'push' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the results of the jobs
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          TESTS: ${{ needs.rust_test.result }}
+          BUILD: ${{ needs.rust_build.result }}
+        run: |
+          echo "changes=${CHANGES} docs_only=${DOCS_ONLY} tests=${TESTS} build=${BUILD}"
+          case "${CHANGES}/${DOCS_ONLY}/${TESTS}/${BUILD}" in
+            */success/success) ;;
+            success/true/skipped/skipped) ;;
+            *) exit 1 ;;
+          esac
