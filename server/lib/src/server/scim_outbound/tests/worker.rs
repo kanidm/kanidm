@@ -613,9 +613,13 @@ async fn drained_writer_needs_a_new_designation(server: &QueryServer) {
 
     // This waits for the request in flight, whose outcome is then part of the records.
     lab.proxy.inject(Fault::LoseResponse);
+    let hold = lab.clock.hold();
     let (report, drained) = tokio::join!(lab.writer.reconcile(DEST), async {
         lab.requests(1).await;
-        lab.writer.drain(DEST).await
+        let mut drain = std::pin::pin!(lab.writer.drain(DEST));
+        assert!(futures::poll!(&mut drain).is_pending());
+        drop(hold);
+        drain.await
     });
     assert_eq!(report.assignments.get(&STAFF_ID), Some(&Status::Settled));
     assert_eq!(drained, Ok(()));
@@ -743,15 +747,9 @@ async fn slow_destination_does_not_delay_another(server: &QueryServer) {
         Modify::Set(Attribute::DisplayName, ValueSetUtf8::new("Sam L".into())),
     )
     .await;
-    let updated = async {
-        while lab.forwarded("PATCH") == 0 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    };
     // The client gives up on the slow one after ten seconds.
-    tokio::time::timeout(Duration::from_secs(8), updated)
-        .await
-        .unwrap();
+    lab.wait_for(Duration::from_secs(8), async || lab.forwarded("PATCH") > 0)
+        .await;
     let monitor = background.monitor();
     assert!(monitor.heartbeat_at.is_some());
     assert!(monitor.destinations[&OTHER_DEST].running_since.is_some());
@@ -864,7 +862,10 @@ async fn verified_quarantine_clear_wakes_the_waiting_worker(server: &QueryServer
     .unwrap();
     let next = writer.monitor().destinations[&DEST].next_pass_at;
     lab.server.scim_outbound_wake().notify_one();
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // The worker reads the configuration again after a short delay, but still waits.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    lab.clock.advance(Duration::from_secs(3));
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(writer.monitor().destinations[&DEST].next_pass_at, next);
     assert_eq!(lab.forwarded("PATCH"), 0);
     let failed_before = lab.health().await.failure.unwrap();
@@ -878,13 +879,12 @@ async fn verified_quarantine_clear_wakes_the_waiting_worker(server: &QueryServer
     assert_eq!(writer.monitor().destinations[&DEST].next_pass_at, next);
     lab.fixture.replace_token(&token);
     writer.check_destination(DEST).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while active(&lab.row(CONSULTING_ID).await) != Some(false) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+    lab.wait_for(Duration::from_secs(15), async || {
+        active(&lab.row(CONSULTING_ID).await) == Some(false)
     })
-    .await
-    .unwrap();
+    .await;
+    // The check woke the worker, which would otherwise have waited until then.
+    assert!(duration_from_epoch_now().as_secs() < next);
     stop.send(()).unwrap();
     task.await.unwrap();
     assert_eq!(lab.forwarded("PATCH"), 1);
@@ -994,7 +994,15 @@ async fn failed_pre_suspension_read_retries_when_due_without_another_commit(serv
     // Restoring the synthetic provider sends no directory commit or worker notification.
     lab.fixture
         .set_behaviour(|behaviour| behaviour.fail_reads = false);
-    tokio::time::timeout(Duration::from_secs(40), async {
+    // Nothing happens before the retry is due.
+    let due = Duration::from_secs(state.next_pass_at);
+    let before = due - Duration::from_secs(10) - duration_from_epoch_now();
+    lab.clock.advance(before);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(writer.monitor().destinations[&DEST], state);
+    assert!(is_pending(&lab.row(CONSULTING_ID).await));
+    lab.clock.advance(Duration::from_secs(11));
+    tokio::time::timeout(Duration::from_secs(15), async {
         while active(&lab.row(CONSULTING_ID).await) != Some(false) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -1052,6 +1060,7 @@ async fn one_failed_user_read_does_not_delay_another_persons_removal(server: &Qu
     .unwrap();
     assert!(is_pending(&lab.row(CONSULTING_ID).await));
     assert_eq!(active(&lab.row(robin).await), Some(true));
+    let retry = writer.monitor().destinations[&DEST].next_pass_at;
     let revision = Config::read(&mut server.read().await.unwrap(), DEST)
         .unwrap()
         .revision;
@@ -1060,13 +1069,12 @@ async fn one_failed_user_read_does_not_delay_another_persons_removal(server: &Qu
         m_remove(Attribute::Member, &PartialValue::Refer(ROBIN)),
     )
     .await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while active(&lab.row(robin).await) != Some(false) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+    lab.wait_for(Duration::from_secs(10), async || {
+        active(&lab.row(robin).await) == Some(false)
     })
-    .await
-    .unwrap();
+    .await;
+    // The commit woke the worker, before the retry for the other person.
+    assert!(duration_from_epoch_now().as_secs() < retry);
     assert_eq!(
         Config::read(&mut server.read().await.unwrap(), DEST)
             .unwrap()

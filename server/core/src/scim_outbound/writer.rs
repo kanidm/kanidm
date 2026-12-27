@@ -29,6 +29,7 @@ use kanidmd_lib::{
         QueryServerWriteTransaction, Uuid,
     },
     server::scim_outbound::{destinations, Observed, Snapshot},
+    time::{sleep, sleep_until},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -301,7 +302,7 @@ async fn wait_until(time: Option<u64>) {
         if time.is_none_or(|time| now_seconds() >= time) {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -848,7 +849,7 @@ impl Writer {
                     return Ok(Status::Held(Hold::RecoveryRequired));
                 }
                 let evidence = self.look_up(session, id, login, inventory, false).await?;
-                tokio::time::sleep(CREATE_DELAY).await;
+                sleep(CREATE_DELAY).await;
                 Read::Lookups(evidence)
             };
 
@@ -1321,7 +1322,7 @@ impl Writer {
                 Err(Stopped::Storage(
                     OperationError::InvalidState | OperationError::InvalidValueState,
                 )) => break,
-                Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+                Err(_) => sleep(Duration::from_secs(1)).await,
             }
         }
         error!(assignment = %row.external_id(), %correlation_id, "Failed to record an outbound SCIM outcome");

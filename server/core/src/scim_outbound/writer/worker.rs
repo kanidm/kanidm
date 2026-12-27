@@ -256,7 +256,7 @@ impl Writer {
                     load_at = load_at.min(duration_from_epoch_now() + COALESCE);
                 }
                 _ = heartbeat.tick() => self.beat(),
-                () = tokio::time::sleep(next.saturating_sub(now)) => {}
+                () = sleep_until(next) => {}
             }
         }
 

@@ -29,7 +29,7 @@ pub use writer::{
 };
 
 use kanidm_proto::scim_outbound::EmailMode;
-use kanidmd_lib::prelude::Uuid;
+use kanidmd_lib::prelude::{duration_from_epoch_now, Uuid};
 use reqwest::{
     header::{
         HeaderMap, HeaderValue, ACCEPT, AGE, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, ETAG,
@@ -69,6 +69,11 @@ const INVENTORY_PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 1000;
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LOOKUP_BYTES: usize = 64 * 1024 * 1024;
+
+/// The same clock as the writer and the storage, because their times are compared.
+fn now() -> SystemTime {
+    SystemTime::UNIX_EPOCH + duration_from_epoch_now()
+}
 
 /// Why a client can't be configured. This never contains the values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,7 +368,7 @@ impl Reply {
             self.status.as_u16(),
             &self.headers,
             self.body.as_ref().ok(),
-            SystemTime::now().into(),
+            now().into(),
         )
     }
 
@@ -637,7 +642,7 @@ impl ScimClient {
         self.lookup_checked(query, || async { Ok(()) })
             .await
             .unwrap_or_else(|_| Lookup {
-                started_at: SystemTime::now(),
+                started_at: now(),
                 provider_time: None,
                 users: Err(ReadError::Interrupted),
             })
@@ -648,7 +653,7 @@ impl ScimClient {
         query: Query<'_>,
         allowed: impl Fn() -> F,
     ) -> Result<Lookup, Stopped> {
-        let started_at = SystemTime::now();
+        let started_at = now();
         let mut provider_time = None;
         let users = tokio::time::timeout(
             LOOKUP_TIMEOUT,

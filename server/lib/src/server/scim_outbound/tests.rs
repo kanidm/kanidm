@@ -34,6 +34,7 @@ use crate::{
         Issue,
     },
     migration_data::scim_outbound::{attributes, classes, CONFIG},
+    time::test_clock::TestClock,
 };
 use crypto_glue::traits::{EncodePem, LineEndingPem};
 use exporter::{ActivationError, ActivationStore, Hold, Report, Status, Stopped, Writer};
@@ -42,7 +43,13 @@ use kanidm_proto::scim_outbound::{
     AddressPolicy, Command, EmailMode, Mutation, Proposal, UsernameFormat,
 };
 use proxy::{Fault, FaultProxy};
+use std::time::SystemTime;
 use tls::TestCa;
+
+/// The fixture's clock, which must be the writer's too.
+fn now() -> SystemTime {
+    SystemTime::UNIX_EPOCH + duration_from_epoch_now()
+}
 
 const DEST: Uuid = uuid!("20b251c4-f496-4b05-9429-71296e73ce05");
 const SAM: Uuid = uuid!("4ad544d0-46bb-4a62-82cb-1bc68bb9c27d");
@@ -231,7 +238,9 @@ mod live;
 mod operations;
 mod process;
 
+/// One writer and its provider, which share a clock that skips the writer's delays.
 struct Lab {
+    clock: TestClock,
     server: QueryServer,
     ca: TestCa,
     fixture: Fixture,
@@ -269,6 +278,7 @@ impl Lab {
         policy: AddressPolicy,
         suffixes: [&str; 2],
     ) -> Self {
+        let clock = TestClock::start();
         let mut tx = write(server).await;
         if tx.get_domain_version() == DOMAIN_LEVEL_1_13 {
             install_schema(&mut tx);
@@ -282,6 +292,7 @@ impl Lab {
         configure(server, &proxy.credential(), SAM, "sam", policy, suffixes).await;
         let writer = writer(server, &ca);
         Lab {
+            clock,
             server: server.clone(),
             ca,
             fixture,
@@ -359,6 +370,29 @@ impl Lab {
                 event.phase == proxy::Phase::Forwarded && event.method.as_deref() == Some(method)
             })
             .count()
+    }
+
+    /// Let some time pass while waiting for the background task. Its requests take real time.
+    async fn tick(&self) {
+        self.clock.advance(Duration::from_millis(100));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    /// Wait for the background task. This skips ten seconds at most, so that a retry, which is due
+    /// after thirty, can't do what a wake-up should have done.
+    async fn wait_for(&self, within: Duration, mut done: impl AsyncFnMut() -> bool) {
+        let waiting = async {
+            let mut ticks = 0;
+            while !done().await {
+                if ticks < 100 {
+                    ticks += 1;
+                    self.tick().await;
+                } else {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
+        tokio::time::timeout(within, waiting).await.unwrap();
     }
 
     /// Wait until the proxy has received this many requests. This doesn't use the database.
@@ -679,6 +713,38 @@ async fn lost_response_links_the_original_user(server: &QueryServer) {
     );
 }
 
+/// The provider's `Date` can be rounded up and `meta.created` rounded down. Only the whole delay
+/// always shows that the User is newer than the lookups that didn't find it.
+#[qs_test]
+async fn create_delay_separates_rounded_provider_times(server: &QueryServer) {
+    let lab = Lab::start(
+        server,
+        Behaviour {
+            round_date_up: true,
+            ..Behaviour::default()
+        },
+    )
+    .await;
+    lab.only_staff().await;
+    lab.proxy.inject(Fault::LoseResponse);
+    let hold = lab.clock.hold();
+    let (statuses, ()) = tokio::join!(lab.pass(), async {
+        // Whether a shorter delay is enough depends on when in a second it starts.
+        assert_eq!(hold.delay().await, Duration::from_secs(3));
+        // The list and both lookups were before it, and the create is after it.
+        assert_eq!((lab.forwarded("GET"), lab.forwarded("POST")), (3, 0));
+        drop(hold);
+    });
+    assert_eq!(statuses.get(&STAFF_ID), Some(&Status::Settled));
+    let row = lab.row(STAFF_ID).await.unwrap();
+    let Request::Create { preflight, .. } = &row.attempts[0].request else {
+        panic!("Expected a create")
+    };
+    let absent_at = preflight.by_login.provider_time.unwrap();
+    assert!(row.confirmed.unwrap().created.unwrap() >= absent_at + 2);
+    assert_eq!((lab.forwarded("POST"), lab.count(STAFF_ID)), (1, 1));
+}
+
 #[qs_test]
 async fn lost_request_is_held_without_another_create(server: &QueryServer) {
     let mut lab = Lab::start(server, Behaviour::default()).await;
@@ -743,9 +809,11 @@ async fn stopped_process_continues_from_the_intent(server: &QueryServer) {
 async fn refused_connection_is_retried(server: &QueryServer) {
     let lab = Lab::start(server, Behaviour::default()).await;
     lab.only_staff().await;
+    let hold = lab.clock.hold();
     let (report, ()) = tokio::join!(lab.writer.reconcile(DEST), async {
-        lab.proxy.login_lookup().await;
+        hold.delay().await;
         lab.proxy.inject(Fault::RefuseConnection);
+        drop(hold);
     });
     assert_eq!(report.stopped, Some(Stopped::Unreachable));
     let row = lab.row(STAFF_ID).await.unwrap();
@@ -844,8 +912,9 @@ async fn unproven_ownership_prevents_a_create(server: &QueryServer) {
 async fn lost_eligibility_prevents_a_create(server: &QueryServer) {
     let lab = Lab::start(server, Behaviour::default()).await;
     lab.only_staff().await;
+    let hold = lab.clock.hold();
     let (report, ()) = tokio::join!(lab.writer.reconcile(DEST), async {
-        lab.requests(3).await;
+        hold.delay().await;
         lab.modify(
             SAM,
             Modify::Set(
@@ -854,6 +923,7 @@ async fn lost_eligibility_prevents_a_create(server: &QueryServer) {
             ),
         )
         .await;
+        drop(hold);
     });
     assert_eq!(report.stopped, None);
     assert_eq!(report.assignments.get(&STAFF_ID), Some(&Status::Settled));
@@ -1164,24 +1234,33 @@ async fn only_an_active_writer_sends_anything(server: &QueryServer) {
 #[qs_test]
 async fn authority_is_checked_before_each_request(server: &QueryServer) {
     let lab = Lab::start(server, Behaviour::default()).await;
+    let hold = lab.clock.hold();
     let (report, ()) = tokio::join!(lab.writer.reconcile(DEST), async {
-        lab.requests(3).await;
+        hold.delay().await;
         lab.writer.deactivate(DEST).unwrap();
+        drop(hold);
     });
     assert_eq!(report.stopped, Some(Stopped::NotActivated));
     assert_eq!(lab.proxy.events().len(), 3);
+    // Not even an intent was committed.
+    assert_eq!(lab.row(STAFF_ID).await, None);
+    assert_eq!(lab.row(CONSULTING_ID).await, None);
 
     // A changed configuration also ends the pass, because it may have changed what to send.
     lab.designate_and_activate().await;
+    let hold = lab.clock.hold();
     let (report, ()) = tokio::join!(lab.writer.reconcile(DEST), async {
-        lab.requests(6).await;
+        hold.delay().await;
         let mut tx = write(&lab.server).await;
         let token = lab.proxy.credential().expose().to_string();
         change(&mut tx, Change::Credential(Some(token)));
         tx.commit().unwrap();
+        drop(hold);
     });
     assert_eq!(report.stopped, Some(Stopped::Changed));
     assert_eq!(lab.proxy.events().len(), 6);
+    assert_eq!(lab.row(STAFF_ID).await, None);
+    assert_eq!(lab.row(CONSULTING_ID).await, None);
     assert_eq!(lab.forwarded("POST"), 0);
 }
 
@@ -1587,12 +1666,7 @@ async fn background_task_follows_commits_and_expiry(server: &QueryServer) {
 
     let within = Duration::from_secs(20);
     lab.designate_and_activate().await;
-    let created = async {
-        while lab.count(STAFF_ID) == 0 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    tokio::time::timeout(within, created).await.unwrap();
+    lab.wait_for(within, async || lab.count(STAFF_ID) > 0).await;
 
     // Sam expires later, and nothing is written then.
     let now = || OffsetDateTime::UNIX_EPOCH + duration_from_epoch_now();
@@ -1602,16 +1676,17 @@ async fn background_task_follows_commits_and_expiry(server: &QueryServer) {
         Modify::Set(Attribute::AccountExpire, ValueSetDateTime::new(expiry)),
     )
     .await;
-    let suspended = async {
-        while lab.forwarded("PATCH") == 0 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    tokio::time::timeout(within, suspended).await.unwrap();
+    lab.wait_for(within, async || lab.forwarded("PATCH") > 0)
+        .await;
     assert!(now() > expiry);
 
     // Let it record the outcome before stopping it.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    lab.wait_for(within, async || !is_pending(&lab.row(STAFF_ID).await))
+        .await;
+    // This is enough time for another pass, if one were wrongly due.
+    for _ in 0..30 {
+        lab.tick().await;
+    }
     stop.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(1), task)
         .await

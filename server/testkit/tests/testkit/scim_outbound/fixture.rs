@@ -9,6 +9,7 @@ use super::{
         normalise, same_ignoring_case, Credential, LIST_SCHEMA, PATCH_SCHEMA, SCIM_JSON,
         USER_SCHEMA,
     },
+    now,
     tls::{Server, TestCa},
 };
 use hyper::{
@@ -244,8 +245,7 @@ impl Fixture {
                 }
                 if state.behaviour.report_date {
                     let rounding = u64::from(state.behaviour.round_date_up) * 999;
-                    let now = SystemTime::now() + Duration::from_millis(rounding);
-                    let date = http_date(now.into());
+                    let date = http_date((now() + Duration::from_millis(rounding)).into());
                     response
                         .headers_mut()
                         .insert(DATE, date.parse().expect("Invalid date"));
@@ -295,7 +295,7 @@ impl Fixture {
             active: true,
             aliases: Vec::new(),
             primary_email_override: None,
-            created: SystemTime::now(),
+            created: now(),
             version: 1,
             hidden_lists: 0,
         })
@@ -522,7 +522,7 @@ impl State {
             active: body["active"].as_bool().unwrap_or(true),
             aliases,
             primary_email_override: None,
-            created: SystemTime::now(),
+            created: now(),
             version: 1,
             hidden_lists: self.behaviour.hidden_lists,
         });
