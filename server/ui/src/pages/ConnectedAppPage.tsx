@@ -202,15 +202,15 @@ function App({
           </dl>
         </TechnicalDetails>
       </Card>
-      <PeopleCard grants={review.grants} />
+      <PeopleCard client={client} grants={review.grants} />
     </>
   );
 }
 
-function PeopleCard({ grants }: { grants: Grant[] }) {
+function PeopleCard({ client, grants }: { client: Entry; grants: Grant[] }) {
   const { t } = useTranslation();
   const badgeOf = useStateBadge();
-  const describe = useDescribe();
+  const describe = useDescribe(client);
   const { list, limit, showMore } = useMore();
   const rows = grants
     .map((grant) => ({ grant, name: personName(grant) }))
@@ -247,13 +247,13 @@ function PeopleCard({ grants }: { grants: Grant[] }) {
             <>
               <p>{describe(grant)}</p>
               <p className={code}>{listOf(grant.scopes)}</p>
-              {grant.resource !== undefined && (
-                <dl>
-                  <dt>{t("connectedApps.approvedResource")}</dt>
-                  <dd className={code}>
-                    <bdi dir="ltr">{grant.resource}</bdi>
-                  </dd>
-                </dl>
+              {grant.resource && (
+                <p>
+                  {t("connectedApps.onlyFor")}{" "}
+                  <bdi dir="ltr" className={code}>
+                    {grant.resource}
+                  </bdi>
+                </p>
               )}
             </>
           }
@@ -265,17 +265,26 @@ function PeopleCard({ grants }: { grants: Grant[] }) {
 }
 
 /** Returns when somebody approved an app, and what has happened since. */
-function useDescribe(): (grant: Grant) => ReactNode {
+function useDescribe(client: Entry): (grant: Grant) => ReactNode {
   const { t } = useTranslation();
   const format = (seconds: number) => formatDateTime(new Date(seconds * 1000));
-  return ({ state, authorised_at, issued_at, expires_at: ends, revoked_at: revoked }) => {
+  // Several things can block a grant. This is one that the client shows.
+  const isRemoved = (resource: string) =>
+    client.canSee("oauth2_rs_resource_indicators") && !client.client.resources.includes(resource);
+  return ({ state, authorised_at, issued_at, expires_at: ends, revoked_at: revoked, resource }) => {
     const approved = format(authorised_at);
     const issued = format(issued_at);
     const lastAccess = issued !== approved && t("connectedApps.lastAccess", { date: issued });
     const texts = {
       pending: [t("connectedApps.isPending")],
       active: [lastAccess, ends != null && t("connectedApps.endsOn", { date: format(ends) })],
-      blocked: [lastAccess, t("connectedApps.isBlocked")],
+      blocked: [
+        lastAccess,
+        t("connectedApps.isBlocked"),
+        resource &&
+          isRemoved(resource) &&
+          t("connectedApps.resourceRemoved", { name: titleOf(client) }),
+      ],
       expired: [lastAccess, ends != null && t("connectedApps.endedOn", { date: format(ends) })],
       revoked: [
         lastAccess,

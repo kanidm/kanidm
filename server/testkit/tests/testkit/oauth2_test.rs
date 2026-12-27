@@ -788,11 +788,16 @@ async fn static_resource_indicator_restricts_access_token_audience(rsclient: &Ka
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let AuthorisationResponse::ConsentRequested { consent_token, .. } =
-            response.json().await.unwrap()
+        let AuthorisationResponse::ConsentRequested {
+            client_name,
+            consent_token,
+            ..
+        } = response.json().await.unwrap()
         else {
             panic!("Expected static client consent");
         };
+        // Clients of this older API only show the name.
+        assert!(client_name.ends_with(&format!(" ({RESOURCE})")));
         let response = client
             .get(rsclient.make_url(OAUTH2_AUTHORISE_PERMIT))
             .bearer_auth(&person_token)

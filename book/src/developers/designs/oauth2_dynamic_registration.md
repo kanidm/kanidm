@@ -603,6 +603,7 @@ this step must stop.
   "scopes": ["email", "openid", "read"],
   "pii_scopes": ["email", "email_verified"],
   "background_access": true,
+  "resource": null,
   "consent_token": "..."
 }
 ```
@@ -612,6 +613,7 @@ interrupted, discard the previous decision and resume the transaction for the co
 
 Display the application label as unverified text. It may be null. The registration UUID identifies this installation's
 registration and conveys no trust. Derive background access from the selected profile and explain it before approval.
+Show `resource`, which is the only place where the access will work, unless it is null.
 Keep the consent token in memory and send only `{"consent_token":"..."}` to `_permit` or `_reject`. A token belongs to
 exactly one transaction, registration, person and login session. The bearer API and the old web views cannot decide a
 browser transaction. Starting a new authorisation after a lost response requires explicit consent again.

@@ -904,12 +904,11 @@ test("shows the state of an app with more approvals than fit on a page", async (
   await expect(alert(panel)).toHaveCount(0);
 });
 
-test("shows the approved resource and keeps it visible when the grant is blocked", async ({
-  page,
-  api,
-}) => {
+test("shows the resource of an approval, and says so if it was removed", async ({ page, api }) => {
   const mock = await mockRegistration(page, api.directory);
   const resource = "https://api.example.test/teams/Engineering%2FRead?version=1";
+  const wiki = api.directory.entries.find((entry) => entry.id === WIKI.id) ?? {};
+  Object.assign(wiki, { oauth2_rs_resource_indicators: resource });
   const grant = { ...makeGrant(100), resource };
   const defaultGrant = {
     ...makeGrant(101, "active", DAVE, OTHER_REGISTRATION),
@@ -923,11 +922,11 @@ test("shows the approved resource and keeps it visible when the grant is blocked
   const approval = main
     .getByRole("listitem")
     .filter({ has: page.getByText(resource, { exact: true }) });
-  await expect(approval).toContainText("Approved resource");
+  await expect(approval).toContainText(`Only for this resource: ${resource}`);
   await expect(approval.getByText("Connected", { exact: true })).toBeVisible();
   await expect(approval.getByRole("link", { name: resource })).toHaveCount(0);
 
-  // The server now reports that the approved resource is no longer allowed.
+  // Something else blocks it.
   mock.grants = [{ ...grant, state: "blocked" }, defaultGrant];
   await visit(page);
   await expect(appLink(panel, "Default app")).toBeVisible();
@@ -938,11 +937,28 @@ test("shows the approved resource and keeps it visible when the grant is blocked
   await appLink(panel).click();
   await expect(approval.getByText("Blocked", { exact: true })).toBeVisible();
   await expect(approval).toContainText("It isn't allowed at the moment");
+  await expect(approval).not.toContainText("The resource was removed");
+
+  // The server doesn't allow a resource that is not in the list of the client.
+  Object.assign(wiki, { oauth2_rs_resource_indicators: "https://api.example.test/" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await expect(approval).toContainText(
+    "The resource was removed from Team Wiki. To allow it again, add it under Advanced there.",
+  );
   await checkAccessibility(page);
+
+  // Somebody who can't see the list isn't told that it was removed.
+  const { readable } = api.directory;
+  api.directory.readable = ["class", "name", "displayname"];
+  await page.reload();
+  await expect(approval).toContainText("It isn't allowed at the moment");
+  await expect(approval).not.toContainText("The resource was removed");
+  api.directory.readable = readable;
 
   await visitApp(page, OTHER_REGISTRATION);
   await expect(main.getByText("Connected", { exact: true })).toBeVisible();
-  await expect(main.getByText("Approved resource", { exact: true })).toHaveCount(0);
+  await expect(main.getByText("Only for this resource")).toHaveCount(0);
 });
 
 test("a malformed page of apps is a failure and can be loaded again", async ({ page, api }) => {

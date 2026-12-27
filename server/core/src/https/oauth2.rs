@@ -29,7 +29,7 @@ use kanidm_proto::{
 use kanidmd_lib::{
     idm::oauth2::{
         dynamic::{admin::Introspection, is_dynamic, TokenEndpointError},
-        AccessTokenIntrospectRequest, AccessTokenRequest, AuthorisationRequest,
+        name_with_resource, AccessTokenIntrospectRequest, AccessTokenRequest, AuthorisationRequest,
         AuthorisationRequestContext, AuthoriseResponse, ErrorResponse, Oauth2Error,
         TokenRevokeRequest,
     },
@@ -376,9 +376,10 @@ async fn oauth2_authorise(
             scopes,
             pii_scopes,
             background_access,
+            resource,
             consent_token,
         }) => Json(AuthorisationResponse::DynamicConsentRequested {
-            service_name,
+            service_name: name_with_resource(service_name, resource.as_deref()),
             unverified_label,
             registration,
             account,
@@ -392,6 +393,7 @@ async fn oauth2_authorise(
             client_name,
             scopes,
             pii_scopes,
+            resource,
             consent_token,
         }) => {
             // Render a redirect to the consent page for the user to interact with
@@ -399,7 +401,7 @@ async fn oauth2_authorise(
             // This is json so later we can expand it with better detail.
             #[allow(clippy::unwrap_used)]
             let body = serde_json::to_string(&AuthorisationResponse::ConsentRequested {
-                client_name,
+                client_name: name_with_resource(client_name, resource.as_deref()),
                 scopes,
                 pii_scopes,
                 consent_token,

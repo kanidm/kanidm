@@ -28,8 +28,8 @@ use axum_htmx::HX_REDIRECT;
 use kanidm_proto::internal::COOKIE_OAUTH2_REQ;
 use kanidmd_lib::{
     idm::oauth2::{
-        dynamic::is_dynamic, AuthorisationRequest, AuthorisationRequestContext, AuthoriseResponse,
-        Oauth2Error,
+        dynamic::is_dynamic, name_with_resource, AuthorisationRequest, AuthorisationRequestContext,
+        AuthoriseResponse, Oauth2Error,
     },
     prelude::*,
 };
@@ -189,13 +189,14 @@ async fn oauth2_auth_req(
             client_name,
             scopes: _,
             pii_scopes,
+            resource,
             consent_token,
         }) => {
             // We can just render the form now, the consent token has everything we need.
             (
                 jar,
                 ConsentRequestView {
-                    client_name,
+                    client_name: name_with_resource(client_name, resource.as_deref()),
                     // scopes,
                     pii_scopes,
                     consent_token,

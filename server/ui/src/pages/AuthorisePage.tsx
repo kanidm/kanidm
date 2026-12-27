@@ -194,6 +194,14 @@ function ConsentDetails({ step, app }: Pick<StepProps<"consent">, "step"> & { ap
           {t("consent.other")} <span className="font-mono text-sm">{step.other.join(", ")}</span>
         </p>
       )}
+      {step.resource && (
+        <p>
+          {t("consent.resource")}{" "}
+          <bdi dir="ltr" className="font-mono text-sm">
+            {step.resource}
+          </bdi>
+        </p>
+      )}
       <p className="text-muted-foreground">{t("consent.later")}</p>
     </div>
   );
@@ -225,6 +233,14 @@ function DynamicDetails({ step }: Pick<StepProps<"dynamic_consent">, "step">) {
           <div>
             <dt className="font-medium">{t("dynamicConsent.personal")}</dt>
             <dd className="font-mono text-sm">{step.piiScopes.join(", ")}</dd>
+          </div>
+        )}
+        {step.resource && (
+          <div>
+            <dt className="font-medium">{t("dynamicConsent.resource")}</dt>
+            <dd className="font-mono text-sm">
+              <bdi dir="ltr">{step.resource}</bdi>
+            </dd>
           </div>
         )}
       </dl>

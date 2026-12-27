@@ -392,6 +392,8 @@ kanidm system oauth2 add-resource mail imaps://mail.example.com:993
 kanidm system oauth2 get mail
 ```
 
+In the web interface, these are under **Advanced** on the page of the OAuth2 client.
+
 Each requested `resource` must match one configured absolute URI character for character, including
 its path, port, case, and any trailing slash. For a network endpoint, include the scheme and
 double slash. For example, use `imaps://mail.example.com:993`. The string `mail.example.com:993`

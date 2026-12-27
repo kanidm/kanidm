@@ -267,7 +267,14 @@ class MockAuthorise {
   denied = (client_name = "Forgejo") => this.#accountStep("denied", { client_name });
 
   /** Ask for consent, with a new token each time. */
-  consent(value: { client_name?: string; scopes?: string[]; email?: string | null } = {}): Handler {
+  consent(
+    value: {
+      client_name?: string;
+      scopes?: string[];
+      email?: string | null;
+      resource?: string;
+    } = {},
+  ): Handler {
     return (route) => {
       const scopes = value.scopes ?? ["email", "openid"];
       return this.#ask("consent", {
@@ -275,6 +282,7 @@ class MockAuthorise {
         scopes,
         pii_scopes: ["email", "email_verified"],
         email: scopes.includes("email") ? (EMAILS.get(this.account.uuid) ?? null) : null,
+        resource: null,
         ...value,
       })(route);
     };
@@ -286,6 +294,7 @@ class MockAuthorise {
       background_access?: boolean;
       scopes?: string[];
       pii_scopes?: string[];
+      resource?: string;
     } = {},
   ): Handler {
     return this.#ask("dynamic_consent", {
@@ -294,6 +303,7 @@ class MockAuthorise {
       scopes: ["email", "openid", "projects.read"],
       pii_scopes: ["email", "email_verified"],
       background_access: true,
+      resource: null,
       ...value,
     });
   }

@@ -105,6 +105,8 @@ pub enum AuthoriseStep {
         pii_scopes: BTreeSet<String>,
         /// The address that the application will receive, if it asked for one and there is one.
         email: Option<String>,
+        /// The only resource that the access will work at, if the application asked for one.
+        resource: Option<String>,
         consent_token: String,
     },
     /// Explicit consent for a self-registered application. Only service_name is administrator supplied.
@@ -116,6 +118,8 @@ pub enum AuthoriseStep {
         scopes: BTreeSet<String>,
         pii_scopes: BTreeSet<String>,
         background_access: bool,
+        /// The only resource that the access will work at, if the application asked for one.
+        resource: Option<String>,
         consent_token: String,
     },
     /// Return to the application. This is the only address that may be opened.
@@ -472,6 +476,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 client_name,
                 scopes,
                 pii_scopes,
+                resource,
                 consent_token,
             }) => Ok(AuthoriseStep::Consent {
                 client_name,
@@ -488,6 +493,7 @@ impl IdmServerProxyReadTransaction<'_> {
                     }),
                 scopes,
                 pii_scopes,
+                resource,
                 consent_token,
             }),
             Ok(AuthoriseResponse::DynamicConsentRequested {
@@ -498,6 +504,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 scopes,
                 pii_scopes,
                 background_access,
+                resource,
                 consent_token,
             }) => Ok(AuthoriseStep::DynamicConsent {
                 service_name,
@@ -507,6 +514,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 scopes,
                 pii_scopes,
                 background_access,
+                resource,
                 consent_token,
             }),
             Ok(AuthoriseResponse::AuthenticationRequired {
@@ -685,15 +693,15 @@ impl IdmServerProxyWriteTransaction<'_> {
                 .inner
                 .check_transaction_decision(consent_token, transaction, ct)?;
 
-        // The consent token is valid for several minutes, in which the access of the user could
-        // have been changed or removed.
+        // The consent token is valid for several minutes, in which the access of the user or the
+        // resource could have been changed or removed.
         let has_same_access = super::process_requested_scopes_for_identity(
             o2rs,
             ident,
             Some(&transaction.request.scope),
         )
         .is_ok_and(|(_, granted_scopes)| granted_scopes == consent_req.scopes);
-        if !has_same_access {
+        if !has_same_access || !o2rs.permits_resource(consent_req.resource.as_deref()) {
             security_info!("The access of the user has changed since they were asked for consent");
             return Err(OperationError::InvalidSessionState);
         }

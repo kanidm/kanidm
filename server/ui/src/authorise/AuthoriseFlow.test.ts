@@ -75,6 +75,15 @@ const dynamic = {
   background_access: false,
   consent_token: "first-token",
 };
+const consentTo = (resource: string | null | undefined) =>
+  respondAs({
+    step: "consent",
+    scopes: [],
+    pii_scopes: [],
+    email: null,
+    resource,
+    consent_token: "t",
+  });
 const redirect = respond({ step: "redirect", location: LOCATION });
 const denied = respondAs({ step: "denied" });
 const ended = respond("ui0003invalidoauth2resume", 400);
@@ -150,6 +159,7 @@ describe("the first step", () => {
     expect(flow.getState().step).toEqual({
       name: "consent",
       account: idOf(ALICE),
+      resource: null,
       seen: ["name", "email"],
       other: ["read"],
       email: "alice@mail.example",
@@ -164,6 +174,7 @@ describe("the first step", () => {
     expect(flow.getState().step).toEqual({
       name: "consent",
       account: idOf(BOB),
+      resource: null,
       seen: ["name", "groups"],
       other: [],
       email: null,
@@ -220,6 +231,7 @@ describe("the first step", () => {
     expect(flow.getState().step).toEqual({
       name: "consent",
       account: idOf(BOB),
+      resource: null,
       seen: ["name", "email", "groups"],
       other: [],
       email: "bob@mail.example",
@@ -296,6 +308,13 @@ describe("dynamic consent", () => {
     await flow.decide("permit");
     expect(sent()).toEqual([]);
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, null, "https://api.example/v1"])("the resource is %s", async (resource) => {
+    for (const step of [respondAs({ ...dynamic, resource }), consentTo(resource)]) {
+      const flow = await begin(step);
+      expect(flow.getState().step).toMatchObject({ resource: resource ?? null });
+    }
   });
 
   it("a decision for a previous step cannot approve a replacement", async () => {

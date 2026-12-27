@@ -75,6 +75,8 @@ const Step = v.variant("step", [
     scopes: v.array(v.string()),
     /** The address that the application gets, or null if absent or its scope wasn't requested. */
     email: v.nullable(v.string()),
+    /** The only place where the access will work, or null if the application didn't ask for one. */
+    resource: v.nullish(NonEmptyText),
     consent_token: NonEmptyText,
   }),
   v.object({
@@ -86,6 +88,7 @@ const Step = v.variant("step", [
     scopes: v.pipe(v.array(NonEmptyText), v.nonEmpty()),
     pii_scopes: v.array(NonEmptyText),
     background_access: v.boolean(),
+    resource: v.nullish(NonEmptyText),
     consent_token: NonEmptyText,
   }),
   RedirectStep,

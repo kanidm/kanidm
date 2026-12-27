@@ -412,6 +412,8 @@ pub enum AuthoriseResponse {
         pii_scopes: BTreeSet<String>,
         // The users displayname (?)
         // pub display_name: String,
+        // The only resource that the access will work at, if the client asked for one
+        resource: Option<String>,
         // The token we need to be given back to allow this to proceed
         consent_token: String,
     },
@@ -428,11 +430,21 @@ pub enum AuthoriseResponse {
         scopes: BTreeSet<String>,
         pii_scopes: BTreeSet<String>,
         background_access: bool,
+        // The only resource that the access will work at, if the client asked for one
+        resource: Option<String>,
         consent_token: String,
     },
     Permitted(AuthorisePermitSuccess),
 
     Reject(AuthoriseReject),
+}
+
+/// The name to show where consent can't show the resource on its own, so that the user still sees it.
+pub fn name_with_resource(name: String, resource: Option<&str>) -> String {
+    match resource {
+        Some(uri) => format!("{name} ({uri})"),
+        None => name,
+    }
 }
 
 #[derive(Debug)]
@@ -2858,13 +2870,6 @@ impl Oauth2RS {
         Ok(())
     }
 
-    fn consent_name(&self, resource: Option<&str>) -> String {
-        match resource {
-            Some(uri) => format!("{} ({uri})", self.displayname),
-            None => self.displayname.clone(),
-        }
-    }
-
     fn accepts_userinfo_audience(&self, resource: Option<&str>) -> bool {
         resource.is_none_or(|uri| {
             self.permits_resource(Some(uri)) && self.userinfo_endpoint.as_str() == uri
@@ -3302,9 +3307,10 @@ impl IdmServerProxyReadTransaction<'_> {
                 })?;
 
             Ok(AuthoriseResponse::ConsentRequested {
-                client_name: o2rs.consent_name(resource),
+                client_name: o2rs.displayname.clone(),
                 scopes: granted_scopes.into_iter().collect(),
                 pii_scopes,
+                resource: resource.map(str::to_string),
                 consent_token,
             })
         }

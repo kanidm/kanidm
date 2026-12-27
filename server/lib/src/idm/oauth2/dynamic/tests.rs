@@ -1126,7 +1126,7 @@ async fn browser_dynamic_consent(idms: &IdmServer, _delayed: &mut IdmServerDelay
             "unverified_label": "Mail app", "registration": registration_of(&client),
             "account": {"uuid": SAM, "spn": "sam@example.com"}, "scopes": ["email", "openid", "read"],
             "pii_scopes": ["email", "email_verified"], "background_access": true,
-            "consent_token": consent_token,
+            "resource": null, "consent_token": consent_token,
         })
     );
 
@@ -1186,6 +1186,86 @@ async fn browser_dynamic_consent(idms: &IdmServer, _delayed: &mut IdmServerDelay
             .len(),
         1
     );
+}
+
+/// The name stays what the administrator chose, so that a view can present the resource itself.
+#[idm_test(oauth2_dcr_test_fixture = true)]
+async fn browser_consent_has_the_resource(idms: &IdmServer, _delayed: &mut IdmServerDelayed) {
+    const RESOURCE: &str = "https://api.example.com/v1";
+    let ct = duration_from_epoch_now();
+    let logins = setup(idms, ct).await;
+    modify(
+        idms,
+        SERVICE,
+        Modify::Present(
+            Attribute::OAuth2RsResourceIndicators,
+            Value::new_utf8s(RESOURCE),
+        ),
+        ct,
+    )
+    .await;
+    enable(idms, &logins, SERVICE, [SAM], ct).await;
+    let sam = browser(idms, &logins.sam, ct).await;
+    let client = register(idms, ct).await;
+    let pkce = PkceS256Secret::default();
+    let manual = AuthorisationRequest {
+        redirect_uri: Url::parse("https://service.example.com/cb").unwrap(),
+        ..authorisation("service", "read", &pkce)
+    };
+    for requested in [None, Some(RESOURCE)] {
+        for request in [&manual, &authorisation(&client, "read", &pkce)] {
+            let mut request = request.clone();
+            if let Some(uri) = requested {
+                request
+                    .unknown_keys
+                    .insert("resource".to_string(), uri.into());
+            }
+            let tx = AuthoriseTransaction::new(request, ct);
+            let (name, resource) = match browser_step(idms, &sam, &tx, ct).await {
+                AuthoriseStep::Consent {
+                    client_name,
+                    resource,
+                    ..
+                } => (client_name, resource),
+                AuthoriseStep::DynamicConsent {
+                    service_name,
+                    resource,
+                    ..
+                } => (service_name, resource),
+                _ => panic!("expected consent"),
+            };
+            assert_eq!(name, "service");
+            assert_eq!(resource.as_deref(), requested);
+        }
+    }
+
+    // If the resource is removed meanwhile, the next step tells the application.
+    let mut request = manual;
+    request
+        .unknown_keys
+        .insert("resource".to_string(), RESOURCE.into());
+    let tx = AuthoriseTransaction::new(request, ct);
+    let AuthoriseStep::Consent { consent_token, .. } = browser_step(idms, &sam, &tx, ct).await
+    else {
+        panic!("expected manual consent")
+    };
+    modify(
+        idms,
+        SERVICE,
+        Modify::Purged(Attribute::OAuth2RsResourceIndicators),
+        ct,
+    )
+    .await;
+    assert!(matches!(
+        browser_permit(idms, &sam, &tx, &consent_token, ct).await,
+        Err(OperationError::InvalidSessionState)
+    ));
+    let AuthoriseStep::Redirect { location } = browser_step(idms, &sam, &tx, ct).await else {
+        panic!("expected a redirect")
+    };
+    assert!(location
+        .query_pairs()
+        .any(|(name, value)| name == "error" && value == "invalid_target"));
 }
 
 #[idm_test(oauth2_dcr_test_fixture = true)]

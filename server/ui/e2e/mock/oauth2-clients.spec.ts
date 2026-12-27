@@ -548,6 +548,71 @@ test.describe("advanced", () => {
     await expect(button(page, "Show secret")).toHaveCount(0);
   });
 
+  test("resources", async ({ page, api }) => {
+    await page.goto(PATH);
+    await tab(page, "Advanced");
+    const resources = items(page, "Resources");
+    await expect(main(page)).toContainText("No resources.");
+    await button(page, "Add resource").click();
+    await expect(field(page, "Address")).toBeFocused();
+    for (const [address, problem] of [
+      ["", "Enter a full address"],
+      ["mail.example.com:993", "Enter a full address"],
+      ["https://api.example.com/#a", "Leave out the #"],
+    ] as const) {
+      await field(page, "Address").fill(address);
+      await button(page, "Add").click();
+      await expect(alert(page)).toContainText(problem);
+      await expect(field(page, "Address")).toBeFocused();
+    }
+    expect(api.directory.changes).toEqual([]);
+    await field(page, "Address").fill("https://api.example.com/v1");
+    await button(page, "Add").click();
+    await expect(resources).toHaveText(["https://api.example.com/v1Remove"]);
+
+    // Applications have to send exactly the same text, so this is another one.
+    await button(page, "Add resource").click();
+    await field(page, "Address").fill("https://api.example.com/v1");
+    await button(page, "Add").click();
+    await expect(alert(page)).toHaveText("This address is already in the list.");
+    await field(page, "Address").fill("https://api.example.com/v1/");
+    await button(page, "Add").click();
+    await expect(resources).toHaveCount(2);
+
+    await button(page, "Remove https://api.example.com/v1").click();
+    await expect(dialog(page)).toContainText(
+      "The application can't use its access to https://api.example.com/v1 any more.",
+    );
+    await button(page, "Remove").click();
+    await expect(resources).toHaveText(["https://api.example.com/v1/Remove"]);
+    const path = `${API}/_attr/oauth2_rs_resource_indicators`;
+    expect(api.directory.changes).toEqual([
+      ["POST", path, ["https://api.example.com/v1"]],
+      ["POST", path, ["https://api.example.com/v1/"]],
+      ["DELETE", path, ["https://api.example.com/v1"]],
+    ]);
+  });
+
+  test("a resource that the user can't add after all", async ({ page, api }) => {
+    await page.goto(PATH);
+    await tab(page, "Advanced");
+    await button(page, "Add resource").click();
+    await field(page, "Address").fill("https://api.example.com/v1");
+    await page.route(`**${API}/_attr/oauth2_rs_resource_indicators`, json("accessdenied", 403));
+    await button(page, "Add").click();
+    await expect(alert(page)).toContainText("You don't have permission to change this client.");
+    await expect(field(page, "Address")).toHaveValue("https://api.example.com/v1");
+    expect(api.directory.changes).toEqual([]);
+  });
+
+  test("a server without resources", async ({ page, api }) => {
+    api.directory.readable = ["class", "name", "displayname", "key_internal_data"];
+    await page.goto(PATH);
+    await tab(page, "Advanced");
+    await expect(items(page, "Keys")).toHaveCount(2);
+    await expect(main(page)).not.toContainText("Resources");
+  });
+
   test("keys", async ({ page, api }) => {
     await page.goto(PATH);
     await tab(page, "Advanced");
@@ -656,6 +721,7 @@ for (const theme of ["light", "dark"] as const) {
       ["Access", "Allow group"],
       ["Access", "Add claim"],
       ["Advanced", "Replace keys"],
+      ["Advanced", "Add resource"],
     ] as const) {
       await tab(page, name);
       await checkAccessibility(page);

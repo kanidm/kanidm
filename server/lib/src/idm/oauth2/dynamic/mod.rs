@@ -1466,7 +1466,8 @@ impl DynamicClient {
 
         Ok(AuthoriseResponse::DynamicConsentRequested {
             background_access: client.registration.profile != Some(DynamicProfile::Interactive),
-            service_name: o2rs.consent_name(resource),
+            service_name: o2rs.displayname.clone(),
+            resource: resource.map(str::to_string),
             unverified_label: client.registration.label.clone(),
             registration: client.registration.registration,
             account,
