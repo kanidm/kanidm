@@ -336,9 +336,12 @@ The experimental API remains dormant at domain level 1.13.
 
 #### Assignment review and details
 
-Send `application/json` to `POST /v1/scim_outbound/{destination}/_query`. The following example previews a named
-rule with an existing group source and keeps the current loss threshold. Supply the latest revision and full
-replacement rule objects.
+Send `application/json` to `POST /v1/scim_outbound/{destination}/_query`. This
+example previews a named rule with an existing group source and a
+[managed alias](#managed-aliases-based-on-a-person-uuid) for every account
+holder. It keeps the current loss threshold. Supply the latest revision and
+full replacement rule objects. The destination must allow both domains in
+`managed_aliases` mode.
 
 ```json
 {
@@ -350,6 +353,13 @@ replacement rule objects.
         "sources": [{"Group": "00000000-0000-4000-8000-000000000005"}],
         "primary": {"Template": "{name|lowercase}@example.org"},
         "display_name": true,
+        "aliases": {
+          "00000000-0000-4000-8000-000000000006": {
+            "value": {"Template": "{uuid}@aliases.example.org"},
+            "required": false,
+            "sources": null
+          }
+        },
         "retired": false
       }
     },
@@ -502,6 +512,30 @@ For a destination in `managed_aliases` mode, the same template can instead suppl
 template to `{name|lowercase}@example.org`. The provider derives the primary from `userName`. Send only additional
 addresses in `emails`. The required flag belongs to Kanidm's mapping and stays out of the SCIM payload.
 
+### Managed aliases based on a person UUID
+
+In 1.14, open the rule under **Provisioning** for a destination that manages
+routing aliases. Under **Extra addresses**, choose **Add address** and enter
+`{uuid}@aliases.example.org`. Choose an eligible group if only some account
+holders should receive the alias. Use a literal domain from the destination's
+allowlist. To save, use an active editing session with rule and routing
+authority and access to the people and sources used by the rule. Kanidm
+rechecks the approval before exporting the address.
+
+`{uuid}` renders the person's built-in UUID in lowercase, hyphenated form. One
+example address is `74338d4f-821a-4765-93f1-fc4f510bc6c6@aliases.example.org`.
+Use the placeholder only in a managed alias template and write it without
+transformations. SCIM carries the alias in `emails`, the primary login in
+`userName`, and the [assignment UUID](#assignment-and-identity) in `externalId`.
+
+The address exposes the person's stable directory UUID to the provider and
+anyone who sees the address. They can correlate the same person across
+destinations that use this pattern. Each address can route to only one account.
+If a person qualifies for several accounts at a destination, grant the address
+to one account or use distinct patterns for those accounts. Kanidm holds
+competing claims. The provider controls later address reuse, including through
+direct administrative changes. See [address reuse](#address-reuse).
+
 ### Required and optional mappings
 
 **Decision.** The primary address of every mailbox is always required. Operators can mark each alias as required or
@@ -556,9 +590,12 @@ requirements for particular people without changing the directory schema.
 - Validate the mapping on the server when saving it. Reject malformed placeholders, unknown transformations, disallowed
   source attributes and incompatible target types. Reserve `id`, `externalId` and `active` for the provisioning
   lifecycle. A mapping cannot change assignment or authorisation.
-- At reconciliation, read only permitted attributes. Require a single string for each placeholder. Apply Rust's Unicode
-  case conversion and whitespace rules. Build typed SCIM values and serialise once. Never interpret attribute contents
-  as template syntax or insert them into raw JSON.
+- At reconciliation, read only permitted attributes. Require a single string
+  for each text attribute in a template. Render `{uuid}` from the person entry
+  UUID in managed alias templates. Apply Rust's Unicode case conversion and
+  whitespace rules to text attributes. Build typed SCIM values and serialise
+  once. Never interpret attribute contents as template syntax or insert them
+  into raw JSON.
 - Validate the rendered values against the destination policy before sending them. Check login uniqueness for every
   mode and address syntax and domain constraints for email logins and managed aliases. For example, `Sam Lee` and
   `SamLee` can generate the same alias. Report conflicts for review without changing ownership.

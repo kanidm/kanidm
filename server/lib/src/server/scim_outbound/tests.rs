@@ -40,7 +40,8 @@ use crypto_glue::traits::{EncodePem, LineEndingPem};
 use exporter::{ActivationError, ActivationStore, Hold, Report, Status, Stopped, Writer};
 use fixture::{Behaviour, Etags, Fixture, ListFault};
 use kanidm_proto::scim_outbound::{
-    AddressPolicy, Command, EmailMode, Mutation, Proposal, UsernameFormat,
+    AddressPolicy, AliasConfig, Command, EmailMode, Mutation, Proposal, Query, Reply,
+    UsernameFormat,
 };
 use proxy::{Fault, FaultProxy};
 use std::time::SystemTime;
@@ -1957,19 +1958,156 @@ async fn revalidate_replicated_delegation_change(server_a: &QueryServer, server_
     assert!(lab.row(STAFF_ID).await.is_none());
 }
 
-async fn set_staff_alias(server: &QueryServer, value: &str) {
-    let mut tx = write(server).await;
+fn staff_rule_with_alias(value: Mapping) -> RuleConfig {
     let mut staff = rule([Source::Person(SAM)], "@example.org");
     staff.aliases.insert(
         STAFF_GROUP,
-        kanidm_proto::scim_outbound::AliasConfig {
-            value: Mapping::Fixed(value.into()),
+        AliasConfig {
+            value,
             required: true,
             sources: Some(BTreeSet::from([Source::Group(STAFF_GROUP)])),
         },
     );
-    apply_rule(&mut tx, STAFF, staff);
+    staff
+}
+
+async fn set_staff_alias(server: &QueryServer, value: &str) {
+    let mut tx = write(server).await;
+    apply_rule(
+        &mut tx,
+        STAFF,
+        staff_rule_with_alias(Mapping::Fixed(value.into())),
+    );
     tx.commit().unwrap();
+}
+
+#[qs_test]
+async fn managed_uuid_alias_uses_the_person_uuid_and_survives_rename(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.only_staff().await;
+    let actor = lab.operator().await;
+    let (before, proposal, review) = {
+        let mut tx = server.read().await.unwrap();
+        let before = Config::read(&mut tx, DEST).unwrap();
+        let proposal = Proposal {
+            revision: before.revision,
+            rules: BTreeMap::from([(
+                STAFF,
+                staff_rule_with_alias(Mapping::Template("{uuid}@example.org".into())),
+            )]),
+            loss_threshold: None,
+        };
+        let reply = admin::query(
+            &mut tx,
+            &actor,
+            DEST,
+            Query::Preview(proposal.clone()),
+            duration_from_epoch_now(),
+        )
+        .unwrap();
+        let Reply::Impact {
+            review,
+            confirmation_required: false,
+        } = reply
+        else {
+            panic!("Expected a review with no assignment loss");
+        };
+        (before, proposal, review)
+    };
+    let apply = || Command::Apply {
+        proposal: proposal.clone(),
+        confirmation: Some(review.clone()),
+    };
+
+    // A preview does not keep the operator's routing permission alive.
+    let mut tx = write(server).await;
+    grant(&mut tx, READ, &WRITE.replace("scimoutboundrouting", ""));
+    tx.commit().unwrap();
+    assert!(matches!(
+        lab.administer(&actor, apply()).await,
+        Err(OperationError::AccessDenied)
+    ));
+    assert_eq!(
+        Config::read(&mut server.read().await.unwrap(), DEST).unwrap(),
+        before
+    );
+    assert!(lab.row(STAFF_ID).await.is_none());
+    assert!(lab.proxy.events().is_empty());
+
+    let mut tx = write(server).await;
+    grant(&mut tx, READ, WRITE);
+    tx.commit().unwrap();
+    assert!(matches!(
+        lab.administer(&actor, apply()).await,
+        Ok(Reply::Applied {
+            destination: DEST,
+            ..
+        })
+    ));
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let expected = "4ad544d0-46bb-4a62-82cb-1bc68bb9c27d@example.org";
+    let row = lab.row(STAFF_ID).await.unwrap();
+    assert_eq!(row.managed_aliases[&STAFF_GROUP], expected);
+    let provider = row.link().unwrap().provider_id.to_owned();
+    let direct =
+        client::ScimClient::new(lab.fixture.credential(), Some(&lab.ca.certificate_path()));
+    let user = direct.get(&provider).await.user.unwrap();
+    assert_eq!(user.external_id, Some(STAFF_ID.to_string()));
+    assert_eq!(user.aliases, BTreeSet::from([expected.into()]));
+
+    lab.modify(
+        SAM,
+        Modify::Set(Attribute::Name, ValueSetIname::new("samantha")),
+    )
+    .await;
+    lab.modify(
+        SAM,
+        Modify::Set(
+            Attribute::DisplayName,
+            ValueSetUtf8::new("Samantha Lee".into()),
+        ),
+    )
+    .await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let renamed = lab.row(STAFF_ID).await.unwrap();
+    assert_eq!(renamed.link().unwrap().provider_id, provider);
+    assert_eq!(renamed.managed_aliases, row.managed_aliases);
+    let renamed_user = direct.get(&provider).await.user.unwrap();
+    assert_eq!(renamed_user.external_id, user.external_id);
+    assert_eq!(renamed_user.display_name.as_deref(), Some("Samantha Lee"));
+    assert_eq!(renamed_user.aliases, user.aliases);
+
+    let requests = lab.proxy.events().len();
+    let mut tx = write(server).await;
+    grant(&mut tx, READ, &WRITE.replace("scimoutboundgroup", ""));
+    tx.commit().unwrap();
+    assert_eq!(lab.pass().await[&STAFF_ID], issue(Issue::UnapprovedRouting));
+    assert_eq!(lab.row(STAFF_ID).await, Some(renamed));
+    assert_eq!(lab.proxy.events().len(), requests);
+}
+
+#[qs_test]
+async fn managed_uuid_alias_respects_an_existing_provider_claim(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.only_staff().await;
+    let mut tx = write(server).await;
+    apply_rule(
+        &mut tx,
+        STAFF,
+        staff_rule_with_alias(Mapping::Template("{uuid}@example.org".into())),
+    );
+    tx.commit().unwrap();
+
+    let provider = lab.fixture.add_local_user("other@example.org", None);
+    let claimed = "4AD544D0-46BB-4A62-82CB-1BC68BB9C27D@example.org";
+    lab.fixture.add_local_alias(&provider, claimed);
+    assert_eq!(lab.pass().await[&STAFF_ID], issue(Issue::AliasConflict));
+    assert!(lab.row(STAFF_ID).await.is_none());
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (0, 0));
+    let direct =
+        client::ScimClient::new(lab.fixture.credential(), Some(&lab.ca.certificate_path()));
+    let other = direct.get(&provider).await.user.unwrap();
+    assert_eq!(other.aliases, BTreeSet::from([claimed.into()]));
 }
 
 #[qs_test]

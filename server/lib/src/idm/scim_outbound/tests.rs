@@ -820,11 +820,15 @@ fn invalid_confirmed_login_does_not_free_the_mailbox_domain() {
 #[test]
 fn mapping_language_preserves_literals_and_rejects_unapproved_fields() {
     let render = |template| {
-        mapping::render(Primary::Template(template), |attr| match attr {
-            Attribute::DisplayName => Ok("Straße\u{2003} {name}"),
-            Attribute::Name => Ok("Sam"),
-            _ => Err(Issue::InvalidMapping),
-        })
+        mapping::render(
+            Primary::Template(template),
+            mapping::MappingKind::Display,
+            |attr| match attr {
+                Attribute::DisplayName => Ok("Straße\u{2003} {name}"),
+                Attribute::Name => Ok("Sam"),
+                _ => Err(Issue::InvalidMapping),
+            },
+        )
     };
     assert_eq!(
         render("Staff-{displayname|remove_whitespace|uppercase|lowercase}-{name}").unwrap(),
@@ -854,6 +858,70 @@ fn alias(required: bool, value: &str) -> AliasConfig {
         value: Mapping::Template(value.into()),
         sources: None,
     }
+}
+
+#[test]
+fn uuid_placeholder_is_alias_only() {
+    let value = "staff-{uuid}-{name|lowercase}@example.org";
+    let uuid = "4ad544d0-46bb-4a62-82cb-1bc68bb9c27d";
+    let rendered = mapping::render(
+        Primary::Template(value),
+        mapping::MappingKind::Alias,
+        |attr| match attr {
+            Attribute::Uuid => Ok(uuid),
+            Attribute::Name => Ok("Sam"),
+            _ => Err(Issue::InvalidMapping),
+        },
+    );
+    assert_eq!(rendered.unwrap(), format!("staff-{uuid}-sam@example.org"));
+
+    for (kind, template) in [
+        (mapping::MappingKind::Primary, value),
+        (mapping::MappingKind::Display, value),
+        (mapping::MappingKind::Alias, "{uuid|uppercase}@example.org"),
+        (mapping::MappingKind::Alias, "{uuid|lowercase}@example.org"),
+        (
+            mapping::MappingKind::Alias,
+            "{uuid|remove_whitespace}@example.org",
+        ),
+        (mapping::MappingKind::Alias, "{UUID}@example.org"),
+    ] {
+        assert_eq!(
+            mapping::render(Primary::Template(template), kind, |_| Ok(uuid)),
+            Err(Issue::InvalidMapping),
+        );
+    }
+}
+
+#[test]
+fn uuid_alias_validation_requires_managed_aliases_and_counts_canonical_length() {
+    let mut rule = RuleConfig {
+        name: None,
+        sources: BTreeSet::new(),
+        primary: Mapping::Fixed("sam@example.org".into()),
+        display_name: true,
+        display_mapping: None,
+        display_ownership: DisplayOwnership::default(),
+        aliases: BTreeMap::from([(
+            STAFF_GROUP,
+            alias(true, &format!("{}{{uuid}}@example.org", "x".repeat(28))),
+        )]),
+        retired: false,
+    };
+    let mut dest = destination();
+    dest.policy.email_mode = EmailMode::Contacts;
+    assert_eq!(
+        mapping::validate(&rule, &dest.policy),
+        Err(Issue::InvalidAlias)
+    );
+    dest.policy.email_mode = EmailMode::ManagedAliases;
+    assert_eq!(mapping::validate(&rule, &dest.policy), Ok(()));
+    rule.aliases.get_mut(&STAFF_GROUP).unwrap().value =
+        Mapping::Template(format!("{}{{uuid}}@example.org", "x".repeat(29)));
+    assert_eq!(
+        mapping::validate(&rule, &dest.policy),
+        Err(Issue::InvalidAlias)
+    );
 }
 
 #[test]

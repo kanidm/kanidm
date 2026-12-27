@@ -14,6 +14,7 @@ import {
   serviceAddress,
   sortedRules,
   troubleOf,
+  uuidAddressExample,
   type Health,
 } from "./describe";
 
@@ -148,6 +149,18 @@ describe("patterns", () => {
     expect(fill("sam", {})).toBe("sam");
   });
 
+  it("shows an example of an address with a UUID that is nobody's", () => {
+    expect(uuidAddressExample("{name}.{uuid}@example.org", EMAIL)).toBe(
+      "sample.00000000-0000-0000-0000-000000000000@example.org",
+    );
+    expect(uuidAddressExample("{name|uppercase}.{uuid}@example.org", EMAIL)).toBe(
+      "SAMPLE.00000000-0000-0000-0000-000000000000@example.org",
+    );
+    expect(uuidAddressExample("{uuid}@example.net", EMAIL)).toBeNull();
+    expect(uuidAddressExample("{uuid|lowercase}@example.org", EMAIL)).toBeNull();
+    expect(uuidAddressExample("{name}@example.org", EMAIL)).toBeNull();
+  });
+
   it.each<[string, "username" | "displayName" | "address", AddressPolicy, string | null]>([
     ["{name}", "username", ANY, null],
     ["{ext_employee_number|lowercase}", "username", ANY, null],
@@ -166,6 +179,16 @@ describe("patterns", () => {
     ["{name}@EXAMPLE.org", "username", EMAIL, null],
     ["{name}@example.net", "username", EMAIL, "domain"],
     ["{name}@mail.example.com", "address", EMAIL, "domain"],
+    ["{uuid}@example.org", "address", EMAIL, null],
+    ["{uuid}@example.net", "address", EMAIL, "domain"],
+    [`${"x".repeat(28)}{uuid}@example.org`, "address", EMAIL, null],
+    [`${"x".repeat(29)}{uuid}@example.org`, "address", EMAIL, "long"],
+    [`${"x".repeat(250)}{uuid}@example.org`, "address", EMAIL, "long"],
+    [`${"x".repeat(65)}@example.org`, "username", EMAIL, "long"],
+    ["{uuid|lowercase}@example.org", "address", EMAIL, "uuidTransform"],
+    ["{uuid}@example.org", "address", { ...EMAIL, email_mode: "contacts" }, "uuidHere"],
+    ["{uuid}@example.org", "username", EMAIL, "uuidHere"],
+    ["{uuid}", "displayName", EMAIL, "uuidHere"],
     ["{name}@example.net", "username", { ...EMAIL, allowed_domains: [] }, "noDomain"],
     [
       "{name}@example.net",
