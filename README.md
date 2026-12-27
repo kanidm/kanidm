@@ -39,6 +39,8 @@ Kanidm supports:
 
 ## Documentation / Getting Started / Install
 
+Maintainers of this fork can [build development images and publish releases](.github/release/README.md) from GitHub Actions.
+
 If you want to read more about what Kanidm can do, you should read our documentation.
 
 - [Kanidm book (latest stable)](https://kanidm.github.io/kanidm/stable/)
