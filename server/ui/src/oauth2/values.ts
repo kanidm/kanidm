@@ -102,7 +102,8 @@ export function resourceProblem(
     authority === undefined
       ? // The server accepts `mail.example.com:993`, but takes the host for a scheme.
         !NEEDS_HOST.test(scheme) && !/^(?:\/\/.*|\d*)$/.test(rest)
-      : AUTHORITY.test(authority);
+      : // The server needs a host, which `file://localhost` doesn't have once it is parsed.
+        AUTHORITY.test(authority) && !!URL.parse(text)?.host;
   if (!isValid || !URL.canParse(text)) {
     return "invalid";
   }

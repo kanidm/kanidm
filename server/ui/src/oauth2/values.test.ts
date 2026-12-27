@@ -112,6 +112,7 @@ describe("resourceProblem", () => {
     "https://",
     "https:api.example.com",
     "imaps:///inbox",
+    "file://localhost/srv/mail",
     "https://user@api.example.com",
     "https://*.example.com",
     "https://api.example.com/a b",

@@ -272,7 +272,7 @@
     "removeImage": "Remove image",
     "removeImageText": "People see the first letter of the name instead.",
     "removeImageTitle": "Remove the image?",
-    "removeResourceText": "The application can't use its access to {{address}} any more. A service that doesn't check with this server can accept it until it expires. If you add the address again, access that hasn't expired works again.",
+    "removeResourceText": "The application loses its access to {{address}} once every server has this change. A service that doesn't check with this server can accept it until it expires. If you add the address again, access that hasn't expired or been disconnected works again.",
     "removeResourceTitle": "Remove this resource?",
     "removeTitle": "Remove {{name}}?",
     "removeValues": "Remove {{group}} from {{claim}}",
@@ -462,7 +462,7 @@
     "later": "If it asks for anything else later, you'll be asked again.",
     "name": "Your name and username",
     "other": "It also asked for:",
-    "resource": "This access only works at:",
+    "resource": "It will use this access at:",
     "seen": "{{app}} will be able to see:",
     "sshKeys": "Your SSH public keys",
     "title": "Continue to {{app}}?"
@@ -659,7 +659,7 @@
     "noBackground": "This request does not include background access.",
     "personal": "Personal information shared",
     "registration": "Registration ID",
-    "resource": "This access only works at",
+    "resource": "Where it will use this access",
     "scopes": "Permissions (scopes)",
     "title": "Allow an unverified app to access {{service}}?",
     "warning": "This app registered itself. Only allow access if you recognise and trust the app you opened."

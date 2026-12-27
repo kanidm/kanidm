@@ -412,7 +412,7 @@ pub enum AuthoriseResponse {
         pii_scopes: BTreeSet<String>,
         // The users displayname (?)
         // pub display_name: String,
-        // The only resource that the access will work at, if the client asked for one
+        // The only resource that the access token will be for, if the client asked for one
         resource: Option<String>,
         // The token we need to be given back to allow this to proceed
         consent_token: String,
@@ -430,7 +430,7 @@ pub enum AuthoriseResponse {
         scopes: BTreeSet<String>,
         pii_scopes: BTreeSet<String>,
         background_access: bool,
-        // The only resource that the access will work at, if the client asked for one
+        // The only resource that the access token will be for, if the client asked for one
         resource: Option<String>,
         consent_token: String,
     },

@@ -105,7 +105,7 @@ pub enum AuthoriseStep {
         pii_scopes: BTreeSet<String>,
         /// The address that the application will receive, if it asked for one and there is one.
         email: Option<String>,
-        /// The only resource that the access will work at, if the application asked for one.
+        /// The only resource that the access token will be for, if the application asked for one.
         resource: Option<String>,
         consent_token: String,
     },
@@ -118,7 +118,7 @@ pub enum AuthoriseStep {
         scopes: BTreeSet<String>,
         pii_scopes: BTreeSet<String>,
         background_access: bool,
-        /// The only resource that the access will work at, if the application asked for one.
+        /// The only resource that the access token will be for, if the application asked for one.
         resource: Option<String>,
         consent_token: String,
     },

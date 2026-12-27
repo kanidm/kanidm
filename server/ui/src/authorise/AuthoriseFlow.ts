@@ -32,7 +32,7 @@ export type Step =
       /** The names of scopes that this client does not know. */
       other: string[];
       email: string | null;
-      /** The only place where the access will work, or null if that isn't limited. */
+      /** The resource that the access token is for, or null if the application didn't name one. */
       resource: string | null;
     }
   | {

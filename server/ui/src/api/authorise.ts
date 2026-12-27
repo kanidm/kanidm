@@ -75,7 +75,7 @@ const Step = v.variant("step", [
     scopes: v.array(v.string()),
     /** The address that the application gets, or null if absent or its scope wasn't requested. */
     email: v.nullable(v.string()),
-    /** The only place where the access will work, or null if the application didn't ask for one. */
+    /** The resource that the access token is for, or null if the application didn't name one. */
     resource: v.nullish(NonEmptyText),
     consent_token: NonEmptyText,
   }),

@@ -581,7 +581,7 @@ test.describe("advanced", () => {
 
     await button(page, "Remove https://api.example.com/v1").click();
     await expect(dialog(page)).toContainText(
-      "The application can't use its access to https://api.example.com/v1 any more.",
+      "The application loses its access to https://api.example.com/v1 once every server has this change.",
     );
     await button(page, "Remove").click();
     await expect(resources).toHaveText(["https://api.example.com/v1/Remove"]);

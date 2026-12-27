@@ -205,10 +205,10 @@ test("interactive dynamic consent describes access without background permission
 });
 
 for (const [name, text] of [
-  ["consent", "This access only works at: "],
-  ["dynamicConsent", "This access only works at"],
+  ["consent", "It will use this access at: "],
+  ["dynamicConsent", "Where it will use this access"],
 ] as const) {
-  test(`the only place where the access works: ${name}`, async ({ page, api }) => {
+  test(`the resource that the access is for: ${name}`, async ({ page, api }) => {
     const resource = `https://api.example.test/teams/${"engineering".repeat(12)}?version=1`;
     api.authorise.next = api.authorise[name]({ resource });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -222,7 +222,7 @@ for (const [name, text] of [
     api.authorise.next = api.authorise[name]();
     await page.reload();
     await expect(heading(page)).toBeVisible();
-    await expect(main).not.toContainText("This access only works at");
+    await expect(main).not.toContainText(/will use this access/);
   });
 }
 
