@@ -1366,12 +1366,19 @@ async fn restore_backup(lab: &mut Lab, backup: &[u8]) {
     tx.restore(backup, BackupCompression::NoCompression)
         .unwrap();
     tx.commit().unwrap();
+
+    // Match offline restore: build the core indexes before opening the query server.
+    let mut tx = backend.write().unwrap();
+    tx.reindex(true).unwrap();
+    tx.commit().unwrap();
     let restored = QueryServer::new(backend, schema, "example.com".into(), Duration::ZERO).unwrap();
     restored
         .initialise_helper(duration_from_epoch_now(), DOMAIN_TGT_LEVEL)
         .await
         .unwrap();
     let mut tx = write(&restored).await;
+    // Startup loads the domain schema for the second pass.
+    tx.reindex(true).unwrap();
     install_schema(&mut tx);
     grant(&mut tx, READ, WRITE);
     // The server and designation are the same as before.

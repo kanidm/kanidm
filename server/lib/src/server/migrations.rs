@@ -1297,11 +1297,34 @@ mod tests {
         }
     }
 
-    /// This test is for ongoing/longterm checks over the previous to current version.
-    /// This is in contrast to the specific version checks below that are often to
-    /// test a version to version migration.
-    #[qs_test(domain_level=DOMAIN_PREVIOUS_TGT_LEVEL)]
+    #[qs_test(domain_level = DOMAIN_LEVEL_1_12)]
+    async fn test_migrations_dl_1_12_to_1_13_restores_builtin_admin(server: &QueryServer) {
+        assert_migration_preserves_customisations(
+            server,
+            DOMAIN_LEVEL_1_12,
+            DOMAIN_LEVEL_1_13,
+            true,
+        )
+        .await;
+    }
+
+    #[qs_test(domain_level = DOMAIN_LEVEL_1_13)]
     async fn test_migrations_dl_previous_to_dl_target(server: &QueryServer) {
+        assert_migration_preserves_customisations(
+            server,
+            DOMAIN_LEVEL_1_13,
+            DOMAIN_LEVEL_1_14,
+            false,
+        )
+        .await;
+    }
+
+    async fn assert_migration_preserves_customisations(
+        server: &QueryServer,
+        previous_level: DomainVersion,
+        target_level: DomainVersion,
+        restores_builtin_admin: bool,
+    ) {
         let mut write_txn = server.write(duration_from_epoch_now()).await.unwrap();
 
         let db_domain_version = write_txn
@@ -1310,12 +1333,11 @@ mod tests {
             .get_ava_single_uint32(Attribute::Version)
             .expect("Attribute Version not present");
 
-        assert_eq!(db_domain_version, DOMAIN_PREVIOUS_TGT_LEVEL);
+        assert_eq!(db_domain_version, previous_level);
 
         // == SETUP ==
 
-        // Add a member to a group - it should not be removed.
-        // Remove a default member from a group - it should be returned.
+        // Replace the default administrator with an added member.
         let modlist = ModifyList::new_set(
             Attribute::Member,
             // This achieves both because this removes IDM_ADMIN from the group
@@ -1324,7 +1346,7 @@ mod tests {
         );
         write_txn
             .internal_modify_uuid(UUID_IDM_ADMINS, &modlist)
-            .expect("Unable to modify CredentialTypeMinimum");
+            .expect("Unable to change idm_admins membership");
 
         // Remove a group from an object that is "create once".  It should not
         // be re-added.
@@ -1348,14 +1370,13 @@ mod tests {
 
         // == Increase the version ==
         write_txn
-            .internal_apply_domain_migration(DOMAIN_TGT_LEVEL)
+            .internal_apply_domain_migration(target_level)
             .expect("Unable to set domain level");
 
         // post migration verification.
-        // Check that our group is as we left it
         let idm_admins_entry = write_txn
             .internal_search_uuid(UUID_IDM_ADMINS)
-            .expect("Unable to retrieve all persons");
+            .expect("Unable to retrieve idm_admins");
 
         debug!(?idm_admins_entry);
 
@@ -1363,10 +1384,9 @@ mod tests {
             .get_ava_refer(Attribute::Member)
             .expect("No members present");
 
-        // Still present
         assert!(members.contains(&UUID_ANONYMOUS));
-        // Was reverted
-        assert!(members.contains(&UUID_IDM_ADMIN));
+        // 1.13 refreshed the built-in group. The 1.14 upgrade leaves it alone.
+        assert_eq!(members.contains(&UUID_IDM_ADMIN), restores_builtin_admin);
 
         // Check that self-write still doesn't have all persons.
         let idm_people_self_name_write_entry = write_txn
