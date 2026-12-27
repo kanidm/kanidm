@@ -6,9 +6,11 @@ import {
   CODE,
   OPERATION_ID,
   PASSWORD,
+  SITE,
   TX,
   ended,
   expect,
+  expectOtherUi,
   expectSignedIn,
   json,
   loginStep,
@@ -658,6 +660,32 @@ test.describe("a transaction that has ended", () => {
       await page.goto(`/ui/authorise?tx=${encodeURIComponent(tx)}`);
       await expectEnded(page);
       expect(api.authorise.requests).toEqual([]);
+    });
+  }
+});
+
+test.describe("links that another UI answers until cutover", () => {
+  test("home, from a transaction that has ended", async ({ page, api }) => {
+    api.authorise.next = ended;
+    await page.goto(PAGE);
+    await expectOtherUi(page, "Go to applications", "/ui");
+  });
+
+  test("home, from an invalid request", async ({ page }) => {
+    await page.goto(`/ui/authorise/failed?opid=${OPERATION_ID}`);
+    await expectOtherUi(page, "Go to applications", "/ui");
+  });
+
+  for (const [name, address] of [
+    ["Can't sign in?", "/ui/recover"],
+    ["Request an account", "/ui/signup"],
+  ] as const) {
+    test(`${address}, from the login`, async ({ page, api }) => {
+      api.session = ANONYMOUS;
+      api.site = json({ ...SITE, signup_enabled: true, recovery_enabled: true });
+      api.authorise.next = loginStep();
+      await page.goto(PAGE);
+      await expectOtherUi(page, name, address);
     });
   }
 });

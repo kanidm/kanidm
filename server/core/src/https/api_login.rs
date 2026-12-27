@@ -32,7 +32,7 @@ use std::time::Duration;
 use utoipa::IntoParams;
 
 /// The page of the web client for every failure of a login through an external provider.
-const EXTERNAL_FAILED_PATH: &str = "/ui/login/external-failed";
+pub(super) const EXTERNAL_FAILED_PATH: &str = "/ui/login/external-failed";
 
 /// How long to wait for a request to an external provider.
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);

@@ -324,6 +324,13 @@ certificates in `/tmp/kanidm`.
 
 You can now build and run the server with the commands below. It will use a database in `/tmp/kanidm/kanidm.db`.
 
+Build the web client, which needs [pnpm](https://pnpm.io/installation). Cargo does not do this, and the server does not
+start without it. Do it again after a change to `server/ui`:
+
+```bash
+make build/web-client
+```
+
 Start the server
 
 ```bash
@@ -354,8 +361,11 @@ administration locally.
 
 ### Web Client
 
-The browser client that will replace the current web UI is in `server/ui`. Its `README.md` explains how to run it with a
-disposable server. The design is in [Web Client and HTTP API](designs/web_client_api.md).
+The browser client that will replace the current web UI is in `server/ui`. Until then, `kanidmd` serves only the pages
+that dynamically registered OAuth2 clients need. Its `README.md` explains how to run all of it with a disposable server.
+The design is in [Web Client and HTTP API](designs/web_client_api.md).
+
+`cargo test` needs neither Node.js nor the built client.
 
 ### Raw actions
 
@@ -392,7 +402,8 @@ Build a container with the current branch using:
 make <TARGET>
 ```
 
-Check `make help` for a list of valid targets.
+Check `make help` for a list of valid targets. Those for `kanidmd` build the web client first, which needs
+[pnpm](https://pnpm.io/installation) outside of the container.
 
 The following environment variables control the build:
 

@@ -92,3 +92,9 @@ jobs:
         run: cargo build --locked -p daemon --bin kanidmd
       - name: Build and run browser tests
         run: pnpm run test:kanidmd
+      - name: Test the pages that kanidmd serves itself
+        run: pnpm run test:served
+      - name: Test the pages that a read-only replica serves itself
+        env:
+          SERVER_ROLE: ReadOnlyReplica
+        run: pnpm run test:served

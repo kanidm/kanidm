@@ -19,7 +19,14 @@
 git submodule update platform/debian/kanidm_ppa_automation
 ```
 
-3. Create a sacrificial deb builder container to avoid changing your own system:
+3. Build the web client, which needs [pnpm](https://pnpm.io/installation). The packaging scripts don't do this, and
+   `kanidmd` does not start without it. Do it before you create the container, which doesn't have pnpm:
+
+```shell
+make build/web-client
+```
+
+4. Create a sacrificial deb builder container to avoid changing your own system:
 
 ```shell
 docker run --rm -it -e VERBOSE=true -e CI=true \
@@ -28,26 +35,28 @@ docker run --rm -it -e VERBOSE=true -e CI=true \
   rust:bookworm
 ```
 
-4. In the container install dependencies with:
+5. In the container install dependencies with:
 
 ```shell
 platform/debian/kanidm_ppa_automation/scripts/install_ci_build_dependencies.sh
 ```
 
-5. Launch your desired target build:
+6. Launch your desired target build:
 
 ```shell
 platform/debian/kanidm_ppa_automation/scripts/build_native.sh aarch64-unknown-linux-gnu
 ```
 
-6. Go get a drink of your choice while the build completes.
-7. Launch the deb build:
+7. Go get a drink of your choice while the build completes.
+8. Launch the deb build:
 
 ```shell
 platform/debian/kanidm_ppa_automation/scripts/build_debs.sh aarch64-unknown-linux-gnu
 ```
 
-8. You can now exit the container, the package paths displayed at the end under `target` will persist.
+9. You can now exit the container, the package paths displayed at the end under `target` will persist.
+10. Check that the `kanidmd` package has the web client. `dpkg-deb --contents <path of the package>` must list
+    `usr/share/kanidmd/static/web-client/index.html`, and the `assets` and `licenses` directories beside it.
 
 ## Adding or amending a deb package
 

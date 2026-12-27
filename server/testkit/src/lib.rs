@@ -87,6 +87,7 @@ pub async fn setup_async_test(mut config: Configuration) -> AsyncTestEnvironment
         admin_password: ADMIN_TEST_PASSWORD.to_string(),
         idm_admin_user: IDM_ADMIN_TEST_USER.to_string(),
         idm_admin_password: IDM_ADMIN_TEST_PASSWORD.to_string(),
+        web_client_path: concat!(env!("CARGO_MANIFEST_DIR"), "/web-client").into(),
     });
 
     #[allow(clippy::expect_used)]

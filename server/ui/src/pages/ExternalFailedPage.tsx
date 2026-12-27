@@ -1,6 +1,7 @@
 import { Link, getRouteApi } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { buttonVariants } from "@/components/ui/button";
+import { HomeLink } from "@/layout/HomeLink";
 import { Message } from "@/layout/Message";
 import { PublicLayout } from "@/layout/PublicLayout";
 import { WithOperationId } from "@/layout/errorText";
@@ -25,11 +26,10 @@ export function ExternalFailedPage() {
             }
           >
             {state === "authenticated" ? (
-              <Link to="/" className={buttonVariants()}>
-                {t("notFound.home")}
-              </Link>
+              <HomeLink />
             ) : (
-              <Link to="/login" className={buttonVariants()}>
+              // Until cutover, kanidmd serves another UI at this address, as for `HomeLink`.
+              <Link to="/login" reloadDocument className={buttonVariants()}>
                 {t("actions.retry")}
               </Link>
             )}

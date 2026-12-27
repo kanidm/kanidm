@@ -43,7 +43,7 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 use tower::Service;
-use tower_http::{services::ServeDir, timeout::TimeoutLayer, trace::TraceLayer};
+use tower_http::{timeout::TimeoutLayer, trace::TraceLayer};
 use url::Url;
 use uuid::Uuid;
 
@@ -64,6 +64,7 @@ mod manifest;
 pub(crate) mod middleware;
 pub(crate) mod oauth2;
 mod oauth2_registration;
+mod pkg;
 pub(crate) mod trace;
 mod v1;
 mod v1_domain;
@@ -72,6 +73,7 @@ mod v1_scim;
 mod v1_scim_outbound;
 mod v1_session;
 mod views;
+mod web_client;
 
 struct ServerContext {
     trusted_tcp_info_ips: TcpAddressInfo,
@@ -282,6 +284,11 @@ pub async fn create_https_server(
 
     let trusted_tcp_info_ips = config.http_client_address_info.trusted_tcp_info();
 
+    let web_client_path = config.integration_test_config.as_ref().map_or_else(
+        || PathBuf::from(env!("KANIDM_SERVER_UI_PKG_PATH")).join(web_client::DIRECTORY),
+        |test_config| test_config.web_client_path.clone(),
+    );
+
     let logging_pipeline = if config.otel_grpc_endpoint.is_some() {
         LoggerType::OpenTelemetry
     } else {
@@ -329,6 +336,7 @@ pub async fn create_https_server(
                 )
                 .merge(api_account_request::route_setup())
                 .merge(api_authorise::route_setup())
+                .merge(web_client::router(&web_client_path)?)
                 .route("/", get(|| async { Redirect::to("/ui") }))
                 .nest("/ui", views::view_router(state.clone()))
             // Can't compress on anything that changes
@@ -361,12 +369,7 @@ pub async fn create_https_server(
                 );
                 std::process::exit(1);
             }
-            let pkg_router = Router::new()
-                .nest_service("/pkg", ServeDir::new(pkg_path))
-                // TODO: Add in the br precompress
-                .layer(from_fn(middleware::caching::cache_me_short));
-
-            app.merge(pkg_router)
+            app.merge(pkg::router(&pkg_path))
         }
     };
 

@@ -1,11 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, getRouteApi } from "@tanstack/react-router";
+import { getRouteApi } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import type { SeenItem } from "@/api/authorise";
 import type { AuthoriseFlow, AuthoriseState, LoginStep, Step } from "@/authorise/AuthoriseFlow";
 import { AccountCheck, useAuthorise } from "@/authorise/useAuthorise";
 import { Card } from "@/components/Card";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
+import { HomeLink } from "@/layout/HomeLink";
 import { Loading, StatusCard } from "@/layout/Loading";
 import { Message } from "@/layout/Message";
 import { ErrorNote, Note } from "@/layout/Note";
@@ -296,14 +297,5 @@ function Ended() {
     <Message title={t("authorise.endedTitle")} description={<p>{t("authorise.ended")}</p>}>
       <HomeLink />
     </Message>
-  );
-}
-
-function HomeLink() {
-  const { t } = useTranslation();
-  return (
-    <Link to="/" className={buttonVariants()}>
-      {t("notFound.home")}
-    </Link>
   );
 }

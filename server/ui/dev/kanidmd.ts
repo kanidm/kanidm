@@ -22,6 +22,7 @@ import {
   LOGINS_FILE,
   SERVER_ORIGIN,
   SERVER_PORT,
+  SERVER_ROLE,
   STATE_DIR,
   type Login,
   type Logins,
@@ -39,6 +40,7 @@ adminbindpath = "./admin.sock"
 domain = "localhost"
 origin = "${CLIENT_ORIGIN}"
 schema_manifest_publisher = "${CLIENT_ORIGIN}"
+role = "${SERVER_ROLE}"
 db_path = "${join(STATE_DIR, "kanidm.db")}"
 migration_path = "${join(STATE_DIR, "migrations.d")}"
 tls_chain = "${CERT_FILE}"

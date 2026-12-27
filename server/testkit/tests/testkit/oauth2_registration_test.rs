@@ -1,10 +1,19 @@
 //! Dynamic client registration on a normally initialised server, before and after administrator opt-in.
-use super::oauth2_test::get_reqwest_client;
+use super::{
+    https_middleware::WEB_CLIENT,
+    login::{location, navigate, query},
+    oauth2_test::get_reqwest_client,
+    session::{
+        assert_authorise_cookie, cookie_pair, create_person, find_cookie, recorded_sessions,
+        set_cookies, Browser, CROSS_SITE, SAME_ORIGIN,
+    },
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use compact_jwt::{jws::JwsBuilder, JwsEs256Signer, JwsSigner};
 use kanidm_client::{ClientError, KanidmClient, StatusCode};
 use kanidm_proto::{
     constants::uri::{OAUTH2_AUTHORISE, OAUTH2_AUTHORISE_PERMIT, OAUTH2_TOKEN_ENDPOINT},
+    internal::{COOKIE_AUTHORISE, COOKIE_OAUTH2_REQ},
     oauth2::{AccessTokenResponse, AuthorisationResponse, OidcDiscoveryResponse},
     oauth2_registration::{DynamicProfile, RegistrationRequest, RegistrationResponse},
 };
@@ -16,7 +25,10 @@ use kanidmd_testkit::{
     assert_no_cache, setup_async_test, ADMIN_TEST_PASSWORD, ADMIN_TEST_USER,
     NOT_ADMIN_TEST_PASSWORD, NOT_ADMIN_TEST_USERNAME,
 };
-use reqwest::header::{CONTENT_TYPE, LOCATION, RETRY_AFTER};
+use reqwest::{
+    header::{CONTENT_TYPE, LOCATION, RETRY_AFTER},
+    Method,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use url::Url;
@@ -296,6 +308,249 @@ async fn registration_enable_authorise_and_refresh() {
     env.core_handle.shutdown().await;
 }
 
+/// An application that only knows what discovery says can register, and a browser that it sends to
+/// the discovered address reaches the login and consent, and returns to the registered callback.
+async fn discovered_client_completes_in_a_browser(role: ServerRole) {
+    const LOOPBACK: &str = "http://127.0.0.1/callback";
+    const STATE: &str = "application state";
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Configuration::new_for_test();
+    config.role = role;
+    config.origin = "https://localhost".parse().unwrap();
+    config.tls_config = Some(TlsConfiguration {
+        chain: dir.path().join("chain.pem"),
+        key: dir.path().join("key.pem"),
+        client_ca: None,
+    });
+    kanidmd_core::cert_generate_core(&config);
+    let mut env = setup_async_test(config).await;
+    let rsclient = &env.rsclient;
+    setup(rsclient).await;
+    create_person(rsclient).await;
+    rsclient
+        .idm_oauth2_rs_update_scope_map(SERVICE, NAME_IDM_ALL_ACCOUNTS, vec!["read"])
+        .await
+        .unwrap();
+    let entry = rsclient
+        .idm_person_account_get(NOT_ADMIN_TEST_USERNAME)
+        .await
+        .unwrap()
+        .unwrap();
+    let person = entry.attrs["uuid"][0].parse::<Uuid>().unwrap();
+    rsclient
+        .idm_oauth2_registration_enable(
+            SERVICE,
+            BTreeSet::from([DynamicProfile::Interactive]),
+            BTreeSet::from(["read".to_string()]),
+            BTreeSet::from([person]),
+        )
+        .await
+        .unwrap();
+    let grants = async || {
+        rsclient
+            .idm_oauth2_registration_grants(SERVICE, None, None, true, None, 10)
+            .await
+            .unwrap()
+            .grants
+            .len()
+    };
+
+    // Both documents have the same address.
+    let browser = Browser::new(rsclient);
+    let mut documents = Vec::new();
+    for path in [
+        DISCOVERY,
+        "/.well-known/oauth-authorization-server/oauth2/openid/service",
+    ] {
+        let response = browser.bare(Method::GET, path, None).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let document: Value = response.json().await.unwrap();
+        assert_eq!(
+            document["authorization_response_iss_parameter_supported"],
+            true
+        );
+        documents.push(
+            [
+                "issuer",
+                "authorization_endpoint",
+                "registration_endpoint",
+                "token_endpoint",
+            ]
+            .map(|name| document[name].as_str().unwrap().to_string()),
+        );
+    }
+    assert_eq!(documents[0], documents[1]);
+    let [issuer, authorise, register, token] = &documents[0];
+    let authorise = Url::parse(authorise).unwrap();
+    assert_eq!(authorise.origin(), rsclient.make_url("/").origin());
+
+    let response = get_reqwest_client()
+        .post(register)
+        .json(&RegistrationRequest {
+            redirect_uris: vec![LOOPBACK.to_string()],
+            scope: Some("read".to_string()),
+            ..Default::default()
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let registration: RegistrationResponse = response.json().await.unwrap();
+
+    let pkce = PkceS256Secret::default();
+    let challenge = URL_SAFE_NO_PAD.encode(pkce.to_challenge());
+    let request = |client: &str, callback: &str| {
+        let mut url = authorise.clone();
+        url.query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", client)
+            .append_pair("redirect_uri", callback)
+            .append_pair("scope", "read")
+            .append_pair("state", STATE)
+            .append_pair("code_challenge", &challenge)
+            .append_pair("code_challenge_method", "S256");
+        format!("{}?{}", url.path(), url.query().unwrap())
+    };
+    // A page of the web client, which another site or the server sent the browser to.
+    let open = async |path: &str| {
+        let response = browser
+            .bare(Method::GET, path, None)
+            .header(CROSS_SITE.0, CROSS_SITE.1)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.text().await.unwrap(), WEB_CLIENT);
+    };
+    let post = async |tx: &str, action: &str, cookies: &str, body: Value| -> Value {
+        let path = format!("/v1/authorise/{tx}/{action}");
+        let response = browser
+            .bare(Method::POST, &path, Some(cookies))
+            .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.json().await.unwrap()
+    };
+
+    let mut bearer = String::new();
+    let mut code = String::new();
+    for action in ["_reject", "_permit"] {
+        // Another site sends the browser here.
+        let path = request(&registration.client_id, LOOPBACK);
+        let response = navigate(&browser, &path, &bearer).await;
+        let page = location(&response).to_string();
+        let tx = page.strip_prefix("/ui/authorise?tx=").unwrap();
+        let cookies = set_cookies(&response);
+        assert_eq!(cookies.len(), 1);
+        let cookie = find_cookie(&cookies, COOKIE_AUTHORISE);
+        assert_authorise_cookie(cookie);
+        let cookie = cookie_pair(cookie);
+        open(&page).await;
+
+        if bearer.is_empty() {
+            let step = post(tx, "_next", cookie, Value::Null).await;
+            assert_eq!(step["step"], "login");
+            bearer = browser
+                .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
+                .await;
+            recorded_sessions(&browser, &bearer, 1).await;
+        }
+        let cookies = format!("{cookie}; {bearer}");
+        let step = post(tx, "_next", &cookies, Value::Null).await;
+        assert_eq!(step["step"], "dynamic_consent");
+        assert_eq!(step["account"]["uuid"], person.to_string());
+        assert_eq!(grants().await, 0);
+
+        let decision = json!({ "consent_token": step["consent_token"] });
+        let step = post(tx, action, &cookies, decision).await;
+        assert_eq!(step["step"], "redirect");
+        let mut callback = Url::parse(step["location"].as_str().unwrap()).unwrap();
+        assert_eq!(query(&callback, "state"), STATE);
+        assert_eq!(&query(&callback, "iss"), issuer);
+        if action == "_reject" {
+            assert_eq!(query(&callback, "error"), "access_denied");
+            assert!(!callback.query_pairs().any(|(name, _)| name == "code"));
+            assert_eq!(grants().await, 0);
+        } else {
+            assert!(!callback.query_pairs().any(|(name, _)| name == "error"));
+            code = query(&callback, "code");
+        }
+        callback.set_query(None);
+        assert_eq!(callback.as_str(), LOOPBACK);
+    }
+
+    let response = get_reqwest_client()
+        .post(token)
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", &registration.client_id),
+            ("code", &code),
+            ("redirect_uri", LOOPBACK),
+            ("code_verifier", &pkce.to_verifier()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(grants().await, 1);
+
+    // Only the registered address is ever used, and an invalid request stays here.
+    let duplicate = format!(
+        "{}&client_id={SERVICE}",
+        request(&registration.client_id, LOOPBACK)
+    );
+    for path in [
+        request(&registration.client_id, "http://127.0.0.1/other"),
+        request(&registration.client_id, "https://service.example.com/cb"),
+        duplicate,
+    ] {
+        let response = navigate(&browser, &path, &bearer).await;
+        let page = location(&response);
+        assert!(page.starts_with("/ui/authorise/failed?opid="));
+        assert!(set_cookies(&response).is_empty());
+        open(page).await;
+    }
+
+    // The manual client of the same resource server still has the current pages.
+    let response = browser
+        .bare(
+            Method::GET,
+            &request(SERVICE, "https://service.example.com/cb"),
+            None,
+        )
+        .header(CROSS_SITE.0, CROSS_SITE.1)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookies = set_cookies(&response);
+    find_cookie(&cookies, COOKIE_OAUTH2_REQ);
+    assert!(!cookies
+        .iter()
+        .any(|cookie| cookie.starts_with(COOKIE_AUTHORISE)));
+    assert!(response
+        .text()
+        .await
+        .unwrap()
+        .contains(r#"action="/ui/login/begin""#));
+
+    env.core_handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn discovered_client_completes_on_write_replica() {
+    discovered_client_completes_in_a_browser(ServerRole::WriteReplica).await;
+}
+
+#[tokio::test]
+async fn discovered_client_completes_on_read_only_replica() {
+    discovered_client_completes_in_a_browser(ServerRole::ReadOnlyReplica).await;
+}
+
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn unresolved_dynamic_clients_are_refused(rsclient: &KanidmClient) {
     setup(rsclient).await;
@@ -328,17 +583,22 @@ async fn unresolved_dynamic_clients_are_refused(rsclient: &KanidmClient) {
         .starts_with("/ui/authorise/failed?opid="));
     assert!(!response.headers().contains_key("set-cookie"));
 
-    // The old web interface can't show who is asking, so it never redirects or asks for consent.
-    let response = client
-        .get(rsclient.make_url("/ui/oauth2"))
-        .bearer_auth(&token)
-        .query(&request)
-        .send()
-        .await
-        .unwrap();
-    assert!(!response.status().is_redirection());
-    let page = response.text().await.unwrap();
-    assert!(!page.contains("consent_token") && !page.contains("com.example.mail"));
+    // The same applies to the address in discovery documents, with or without a session. The old web
+    // interface can't show who is asking, so it never asks for consent.
+    let discovered = client.get(rsclient.make_url("/ui/oauth2")).query(&request);
+    for request in [
+        discovered.try_clone().unwrap(),
+        discovered.bearer_auth(&token),
+    ] {
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert!(response.headers()[LOCATION]
+            .to_str()
+            .unwrap()
+            .starts_with("/ui/authorise/failed?opid="));
+        assert!(!response.headers().contains_key("set-cookie"));
+        assert_no_cache!(&response);
+    }
 
     let response = client
         .get(rsclient.make_url(OAUTH2_AUTHORISE))

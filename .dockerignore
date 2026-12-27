@@ -5,6 +5,7 @@
 .vscode
 *.md
 **/__pycache__/**
+**/node_modules
 docs
 kanidmd/sampledata
 Makefile
