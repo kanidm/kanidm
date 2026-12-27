@@ -492,10 +492,10 @@ requirements for particular people without changing the directory schema.
 This section specifies the independent directory work. Its examples use provisioning to demonstrate the effect of
 activation.
 
-**Decision.** Support immediate application of complete direct profiles and persistent pending assignments. A person can
-complete their own permitted fields. An administrator can enable automatic activation separately for each
-approval-controlled group. This is a general directory capability. Outbound SCIM continues to evaluate committed
-assignments and validate its mappings.
+**Decision.** Apply a complete direct profile once its activation checks succeed. Persist assignments that still need
+review or activation evidence. A person can complete their own permitted fields. An administrator can enable automatic
+activation separately for each approval-controlled group. This is a general directory capability. Outbound SCIM
+continues to evaluate committed assignments and validate its mappings.
 
 ### Group membership policies
 
@@ -606,11 +606,11 @@ contributed each constraint. Removing a profile preserves stored values by defau
 
 1. **Prepare.** Preview the resulting requirements, existing values, proposed defaults and conflicts within the caller's
    permissions. A preview makes no changes.
-2. **Apply immediately or save as pending.** A direct profile assignment can commit immediately when all requirements
-   are met. Save a pending assignment if more input or review is needed. For an approval-controlled group, persist the
-   request even when all values and approvals are present. It stays pending through
-   [replication and revalidation](#activation-across-replicas). The pending record contributes nothing to `MemberOf`,
-   access, OAuth2 eligibility or SCIM selection. Independent existing assignments remain effective.
+2. **Apply or save as pending.** A direct profile assignment can commit once its requirements and
+   [activation checks](#activation-across-replicas) succeed. Save a pending assignment if more input, review or evidence
+   is needed. For an approval-controlled group, persist the request even when all values and approvals are present. It
+   stays pending through replication and revalidation. The pending record contributes nothing to `MemberOf`, access,
+   OAuth2 eligibility or SCIM selection. Independent existing assignments remain effective.
 3. **Complete.** A signed-in person can stage values for fields they are already permitted to edit on themselves. Other
    authorised contributors can stage the remaining values. Check each contributor's identity, target and attribute
    permissions on every write. Never rely on permissions from the requested group to complete its own prerequisites.
@@ -651,22 +651,26 @@ cannot detect a write that has yet to replicate from another server.
 
 ### Activation across replicas
 
-**Decision.** New admissions to approval-controlled groups remain pending until replication acknowledgement and conflict
-revalidation both succeed. This applies to automatic, manager and independent approval. Standard groups retain their
-existing direct, nested and dynamic membership behaviour. The additional checks do not delay removals or reopen
-memberships retained during group conversion.
+**Decision.** Apply the writer acknowledgement, ordering and final revalidation steps below from the first attempt to
+activate a direct profile assignment or an approval-controlled admission. This applies to automatic, manager and
+independent approval. Standard groups retain their existing direct, nested and dynamic membership behaviour. The
+additional checks do not delay removals or reopen memberships retained during group conversion.
+
+Apply the [membership evidence requirement](#membership-evidence-for-activation) to activation of direct profile
+assignments and approval-controlled admissions. Unproven dependencies keep the affected request pending.
 
 1. Once the request satisfies its approval mode, seek acknowledgement of that exact revision and its approval state from
-   the replicas that can accept relevant changes. Define evidence of receipt and ordering for approval activation
+   the replicas that can accept relevant changes. Define evidence of receipt and ordering for profile activation
    independently of SCIM. Include every replica that can edit a person or group. A standalone server has no peer to wait
    for.
 2. Account for relevant changes committed on those replicas before acknowledgement. Receiving the request on B does not
    prove that A has received B's edits. If evidence is incomplete, keep the request pending and show the reason to
    authorised reviewers. A timeout cannot grant membership.
-3. In the final activation transaction, recheck the exact revision, [attribute baselines](#staged-values-and-conflicts)
-   and [activation requirements](#activation-checks-and-existing-memberships). Stop for review on conflict. A revised
-   draft needs fresh acknowledgements and any required approvals. Commit membership, staged values and completion
-   together only once.
+3. In the final activation transaction, recheck the exact revision, [attribute baselines](#staged-values-and-conflicts),
+   [membership evidence](#membership-evidence-for-activation) and
+   [activation requirements](#activation-checks-and-existing-memberships). Stop for review on conflict. A revised draft
+   needs fresh acknowledgements and any required approvals. Commit membership or the profile assignment, staged values
+   and completion together only once.
 
 **Implementation constraint.** Acknowledgement alone cannot prevent a concurrent edit between a replica's response and
 the final commit. The first release must close that interval on every replica that can write an input. A successful
@@ -676,6 +680,44 @@ pending. Ordinary group changes continue under their existing rules.
 If a request's owner is permanently replaced, follow the
 [orphan cancellation procedure](https://github.com/andrewreid/kanidm/blob/60a8f5af773c21c74870a78dae4627ce6ebd3f3f/book/src/developers/designs/person_profiles_rollout.md#permanent-replacement-of-a-request-owner). A new request
 starts with the current values and requires fresh approvals. A temporarily unreachable owner retains its requests.
+
+### Membership evidence for activation
+
+**Decision.** Hold a profile activation when relevant membership inputs cannot be verified across the participating
+writers. Allow proven direct, nested static and dynamic paths under the same ordering and authorisation requirements. A
+dynamic rule over replicated entry attributes can qualify when its inputs and result are proven. Ordinary group rules,
+including rules that read derived membership, keep their existing behaviour. Independent outbound SCIM and DCR keep
+their own eligibility and release requirements.
+
+For each proposed activation, trace memberships used for assignment, approval and field authority, the applicable
+requirements and the proposed change's effects. Follow group edges and dynamic filters transitively through positive and
+negative dependencies. Consider groups and edges that could affect the decision even when the current view lacks them.
+For example, a missing dynamic edge can make a negated membership test pass. Require evidence of absence where it
+affects the decision. Matching replicated values and replication progress alone are insufficient evidence of derived
+membership such as `MemberOf` or `DirectMemberOf`. A rule whose result cannot change any relevant input leaves the
+activation eligible for normal checks.
+
+If a reviewer's authority depends on a dynamic rule that reads membership of another group, keep the request pending
+when the dependency lacks proof. A request whose reviewer qualifies through a dynamic department rule can proceed when
+the writers verify the replicated department input and the result. An authorised administrator can change the relevant
+rule through normal directory operations, or the writers can establish the missing evidence. Retry with the usual
+ordering and authority checks.
+
+Check the proof before taking exclusion where possible. Recheck it in the owning activation write transaction against
+the exact request, protected inputs and current policy at the ordered cut. If a relevant dependency remains unproven or
+changes, keep the request pending with its staged values and review history intact. The pending request changes no live
+values or memberships and grants no authority. Show a generic reason to authorised viewers using the existing visibility
+checks. Protect filter details, group identities and staged values.
+
+If the final recheck fails while exclusion is held, establish that the attempt has no prior outcome before durably
+recording non-admission. Use the normal terminal protocol to reconcile and release the exclusion while leaving the
+request pending. Treat an uncertain outcome as unresolved and recover it using the original attempt's evidence. An exact
+retry of a recorded outcome stays bound to that attempt. Resolve it before starting a new activation attempt.
+
+Every new activation attempt after a hold takes a fresh ordered cut and rechecks the current inputs. On replicated
+directories, obtain fresh acknowledgements from every relevant writer even if the request revision is unchanged. On a
+standalone server, use a fresh local transaction with no peer acknowledgement. A revised request also needs any fresh
+approvals required by the current mode.
 
 ### Activation checks and existing memberships
 
@@ -722,6 +764,22 @@ Verify that acknowledgement alone grants no membership, OAuth2 eligibility or ma
 acknowledgement and commit, with B unavailable and with automatic activation. Verify an old acknowledgement cannot
 activate a revised request. Resolve the conflict and confirm one activation. In parallel, verify standard group changes
 continue without waiting for these checks.
+
+#### Membership evidence release tests
+
+Exercise the owning activation transaction on multiple writers. Verify that direct profile assignments and
+approval-controlled admissions, including automatic activation, wait for writer evidence on their first attempt. Cover
+positive and negative transitive dependencies, including a currently absent path. With incomplete proof or a relevant
+filter change between preflight and commit, verify that the request stays pending with staged values and review history
+intact. Verify unchanged live values, membership and authority. Check that only authorised viewers see a generic reason
+and that it reveals no protected details. For a failed recheck under exclusion with no prior outcome, verify durable
+non-admission, reconciliation and release of the exclusion while the request stays pending.
+
+Show successful activation with proven direct, nested static and dynamic paths even when an unrelated unproven rule
+exists. Make a held request's inputs provable without changing its revision. Verify it stays pending when offered the
+prior cut or acknowledgements and activates once with fresh evidence. Separately verify that retry of an in-flight
+outcome resolves the original decision before a new activation attempt. Recheck ordinary group changes, revocations and
+independent SCIM and DCR while an affected request is pending.
 
 ## Provisioning architecture
 

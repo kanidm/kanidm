@@ -355,8 +355,9 @@ pausing, retaining links and reservations, reporting overdue suspensions and rec
 **Independent tracks.** Generic [DCR](https://github.com/andrewreid/kanidm/blob/60a8f5af773c21c74870a78dae4627ce6ebd3f3f/book/src/developers/designs/oauth2_dynamic_registration.md#pilot-acceptance-tests) can proceed without SCIM.
 Test registration, eligibility, consent, inventory and revocation with no destination configured. Separately verify the
 schema manifest, backfill, profiles and staged self-service. Prove
-[approval activation](scim_outbound.md#activation-across-replicas) orders concurrent edits safely before enabling that
-mode. Ordinary groups do not depend on profiles.
+[approval activation](scim_outbound.md#activation-across-replicas) orders concurrent edits safely and meets the
+[membership evidence requirement](scim_outbound.md#membership-evidence-for-activation) before enabling profile
+activation. Ordinary groups and optional manifest fields work independently.
 
 **Track D acceptance order.** Provisioning two independent Users remains an exporter test from the first demonstration.
 Record mail access separately, by Stalwart build, topology, configuration, protocol and client.
@@ -473,7 +474,7 @@ That rehearsal used an empty destination. Repeat it on independent hosts with ex
 provider requests, host boot checks and the delayed-create and loss cases in the handover matrix above. The 1.14 schema
 remains gated. The 1.13 release cannot enable a destination. The 1.14 migration includes the private profile
 definitions. Dynamic registration still uses a separate test schema. Keep replicated profile activation closed until
-ordering is proven as described in the [profile rollout](https://github.com/andrewreid/kanidm/blob/60a8f5af773c21c74870a78dae4627ce6ebd3f3f/book/src/developers/designs/person_profiles_rollout.md).
+ordering and [membership evidence](scim_outbound.md#membership-evidence-for-activation) are verified.
 
 ### Multi-master implementation checkpoint
 
@@ -606,6 +607,22 @@ grant revocation or unrelated directory work.
 Use authenticated server-to-server communication. Reconcile prior changes and durably exclude conflicting writes through
 the decision. Bind responses to the membership generation, operation and exact state. No timeout, restart or operator
 retry releases an uncertain promise. Keep network waits outside database transactions.
+
+Implement the [membership evidence requirement](scim_outbound.md#membership-evidence-for-activation) in the server
+activation path shared by every client. Inspect the dependencies before taking exclusion where possible and recheck them
+with current authority and the exact request in the activation transaction. Include transitive positive and negative
+dependencies and potential paths missing from the current view. Keep an affected request pending when proof is
+incomplete and show a generic reason only to authorised viewers. An unrelated rule leaves the normal activation checks
+available. Ordinary group evaluation and independent SCIM and DCR continue under their existing contracts.
+
+Use the same writer acknowledgement, ordering and revalidation steps for direct profile assignments and
+approval-controlled admissions from the first activation attempt. Take a fresh ordered cut and obtain fresh writer
+acknowledgements on each new attempt after a hold, even for an unchanged revision. Use a fresh local transaction on a
+standalone server. For a revised request, obtain any fresh approvals required by the current mode.
+
+For a failed final recheck under exclusion, establish that the attempt has no prior outcome before recording durable
+non-admission. Reconcile and release through the normal terminal protocol and leave the request pending. Recover any
+uncertain outcome before making a new decision. Exact recovery remains bound to the original attempt.
 
 **Enrollment implementation constraints.** Keep the operator's explicit complete roster separate from the sparse
 replication pull map. Bind its exact normalized contents and generation to a backend-owned local installation record.
@@ -810,6 +827,9 @@ deployments from the first release of each feature, including DCR and profile ac
 request owner is permanently retired, an authorised manager explicitly cancels outstanding requests. Require a new
 submission and new approvals. A full refresh never delegates that authority.
 
+Hold a profile activation when it depends on unproven derived membership. Support verifiable direct, nested static and
+dynamic paths. Preserve ordinary group semantics and keep independent SCIM and DCR on their own release tracks.
+
 ### Remaining release gates
 
 1. **SCIM and schema.** Review 1.14 identifiers, permissions, replication and downgrade limits. Keep the current target
@@ -823,10 +843,12 @@ submission and new approvals. A full refresh never delegates that authority.
    copies, concurrent revocation and eligibility changes. Verify single-use codes and replay protection for each
    supported client profile. Review DCR schema and compatibility separately. No DCR schema ships with the SCIM
    migration.
-3. **Profiles.** Review the source of retirement evidence, final request history and explicit
-   [cancellation](https://github.com/andrewreid/kanidm/blob/60a8f5af773c21c74870a78dae4627ce6ebd3f3f/book/src/developers/designs/person_profiles_rollout.md#permanent-replacement-of-a-request-owner). Demonstrate exclusion of the
-   retired writer and copies. Implement ordered admission across all replicas accepting relevant writes. A timeout or
-   disconnection cannot establish retirement or authorise admission. Complete the authorised administration,
+3. **Profiles.** Review the source of retirement evidence, final request history and
+   [explicit cancellation](scim_outbound.md#activation-across-replicas). Demonstrate exclusion of the retired writer and
+   copies. Complete ordered activation across all replicas accepting relevant writes, including durable delivery of the
+   outcome, reconciliation and release of exclusions. Pass the
+   [membership evidence release tests](scim_outbound.md#membership-evidence-release-tests) on that implementation. A
+   timeout or disconnection cannot establish retirement or authorise admission. Complete the authorised administration,
    self-service and review paths in the HTTP API and browser.
 4. **Stalwart.** Keep address-based grants disabled under the tested configuration. Verify reservation across all
    administrative paths before the one-account pilot. A provider-specific failure cannot prevent a generic SCIM release.
