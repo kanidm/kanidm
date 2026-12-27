@@ -9,7 +9,6 @@ use crate::{
     prelude::*,
     repl::cid::Cid,
     server::{identity::IdentityId, keys::KeyId},
-    utils::valid_resource_indicator,
     valueset::{image::ImageValueThings, uuid_to_proto_string},
 };
 use compact_jwt::{crypto::JwsRs256Signer, JwsEs256Signer};
@@ -2439,7 +2438,9 @@ impl Value {
         // data.
         match &self {
             // String security is required here
-            Value::Utf8(s)
+            // The value set checks the URI, after the access controls.
+            Value::ResourceIndicator(s)
+            | Value::Utf8(s)
             | Value::Iutf8(s)
             | Value::Iutf8N(s)
             | Value::Cred(s, _)
@@ -2485,7 +2486,6 @@ impl Value {
             Value::DateTime(odt) => odt.offset() == time::UtcOffset::UTC,
             Value::EmailAddress(mail, _) => VALIDATE_EMAIL_RE.is_match(mail.as_str()),
             Value::OauthScope(s) => OAUTHSCOPE_RE.is_match(s),
-            Value::ResourceIndicator(s) => valid_resource_indicator(s),
             Value::OauthScopeMap(_, m) => m.iter().all(|s| OAUTHSCOPE_RE.is_match(s)),
 
             Value::OauthClaimMap(name, _) => OAUTH_CLAIMNAME_RE.is_match(name),

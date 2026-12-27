@@ -26,6 +26,22 @@ impl ValueSetResourceIndicator {
             set: data.into_iter().collect(),
         }))
     }
+
+    /// Searches for a part of a value ignore case, as LDAP and similar expect.
+    fn any_insensitive(&self, pv: &PartialValue, matches: fn(&str, &str) -> bool) -> bool {
+        match pv {
+            PartialValue::Utf8(part) => {
+                let part = part.to_lowercase();
+                self.set
+                    .iter()
+                    .any(|uri| matches(&uri.to_lowercase(), &part))
+            }
+            _ => {
+                debug_assert!(false);
+                false
+            }
+        }
+    }
 }
 
 impl ValueSetScimPut for ValueSetResourceIndicator {
@@ -77,16 +93,16 @@ impl ValueSetT for ValueSetResourceIndicator {
         }
     }
 
-    fn substring(&self, _pv: &PartialValue) -> bool {
-        false
+    fn substring(&self, pv: &PartialValue) -> bool {
+        self.any_insensitive(pv, |uri, part| uri.contains(part))
     }
 
-    fn startswith(&self, _pv: &PartialValue) -> bool {
-        false
+    fn startswith(&self, pv: &PartialValue) -> bool {
+        self.any_insensitive(pv, |uri, part| uri.starts_with(part))
     }
 
-    fn endswith(&self, _pv: &PartialValue) -> bool {
-        false
+    fn endswith(&self, pv: &PartialValue) -> bool {
+        self.any_insensitive(pv, |uri, part| uri.ends_with(part))
     }
 
     fn lessthan(&self, _pv: &PartialValue) -> bool {
@@ -191,6 +207,15 @@ mod tests {
 
         assert!(vs.contains(&PartialValue::new_utf8s(ROOT)));
         assert!(!vs.contains(&PartialValue::new_utf8s("https://mail.example.test/")));
+        assert!(!vs.contains(&PartialValue::new_utf8s(&PATH.to_lowercase())));
+
+        // Only a search for a part ignores case.
+        assert!(vs.substring(&PartialValue::new_utf8s("/jmap")));
+        assert!(!vs.substring(&PartialValue::new_utf8s("/imap")));
+        assert!(vs.startswith(&PartialValue::new_utf8s("HTTPS://")));
+        assert!(!vs.startswith(&PartialValue::new_utf8s("mail")));
+        assert!(vs.endswith(&PartialValue::new_utf8s(":443")));
+        assert!(!vs.endswith(&PartialValue::new_utf8s("/jmap")));
     }
 
     #[test]
@@ -199,8 +224,6 @@ mod tests {
         for (uri, valid) in [(ROOT, true), ("mail.example.test", false), ("", false)] {
             let vs = ValueSetResourceIndicator::new(uri.to_string());
             assert_eq!(vs.validate(&schema_attr), valid, "{uri}");
-            let value = Value::ResourceIndicator(uri.to_string());
-            assert_eq!(value.validate(), valid, "{uri}");
         }
     }
 }

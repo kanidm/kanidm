@@ -499,6 +499,9 @@ async fn test_administration_of_oauth2_resource_indicators(rsclient: &KanidmClie
         .send(Method::DELETE, &resources, Some(json!([jmap])))
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    // The address is checked after the permission.
+    let (status, _) = user.post(&resources, json!(["mail.example.test"])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(
         user.get(api).await.1["attrs"][attribute],
         json!([jmap, imap])
