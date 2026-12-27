@@ -393,7 +393,10 @@ kanidm system oauth2 get mail
 ```
 
 Each requested `resource` must match one configured absolute URI character for character, including
-its path, port, case, and any trailing slash. Use fragment-free URIs without user information. A
+its path, port, case, and any trailing slash. For a network endpoint, include the scheme and
+double slash. For example, use `imaps://mail.example.com:993`. The string `mail.example.com:993`
+is a different, opaque URI whose scheme is `mail.example.com`. It has no host and will never
+match the IMAPS endpoint. Use fragment-free URIs without user information. A
 query is permitted when part of the resource identifier. Configure each additional endpoint
 identifier explicitly, including separate submission or other mail services when the client requests
 them. The setting is independent of redirect URLs and scope mappings.
@@ -436,9 +439,13 @@ offline can still accept it until expiry. Re-adding the same URI can make unexpi
 
 To revoke a manually configured client's OAuth2 session, send an unexpired access or refresh token from that session as
 a form field named `token` in a `POST` to the discovery document's `revocation_endpoint` (`/oauth2/token/revoke`).
-Repeat for each affected session and let the revocations replicate before re-adding the URI. If a session's tokens are
-unavailable, leave the URI removed until its tokens expire. Also let any pending consent requests and authorization
-codes for that resource expire before re-adding the URI.
+Send the request to a replica known to hold that session. Repeat for each affected session. Confirm the
+revocation on the person's session record and let it replicate before re-adding the URI. Neither a successful
+HTTP response nor inactive introspection while the URI is absent proves that the revocation was recorded.
+
+If you cannot verify revocation, keep the URI removed until all affected tokens expire, including refresh tokens
+with client-specific lifetimes. Start the wait once all issuing replicas have applied the removal. Also let any
+pending consent requests and authorization codes for that resource expire before re-adding the URI.
 
 The equivalent administrative API appends or removes a JSON array of URI strings using
 `POST` or `DELETE` on `/v1/oauth2/{name}/_attr/oauth2_rs_resource_indicators`.

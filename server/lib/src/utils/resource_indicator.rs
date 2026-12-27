@@ -61,6 +61,8 @@ mod tests {
             "imaps://mail.example.test:993",
             "https://[2001:db8::1]/",
             "urn:example:Mail",
+            // The dot is legal in a URI scheme. This opaque URI has no host.
+            "mail.example.test:993",
         ] {
             assert!(valid_resource_indicator(uri), "{uri}");
         }

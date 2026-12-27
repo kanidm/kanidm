@@ -728,19 +728,22 @@ async fn static_resource_indicator_restricts_access_token_audience(rsclient: &Ka
             .form(form)
             .send()
     };
-    let inspect = async |tokens: &AccessTokenResponse, signed_access_token: bool| {
-        let claims: AccessTokenIntrospectResponse = client
+    let introspect = async |access_token: &str| {
+        client
             .post(rsclient.make_url(OAUTH2_TOKEN_INTROSPECT_ENDPOINT))
             .basic_auth(TEST_INTEGRATION_RS_ID, Some(&secret))
-            .form(&[("token", tokens.access_token.as_str())])
+            .form(&[("token", access_token)])
             .send()
             .await
             .unwrap()
             .error_for_status()
             .unwrap()
-            .json()
+            .json::<AccessTokenIntrospectResponse>()
             .await
-            .unwrap();
+            .unwrap()
+    };
+    let inspect = async |tokens: &AccessTokenResponse, signed_access_token: bool| {
+        let claims = introspect(&tokens.access_token).await;
         assert!(claims.active);
         assert_eq!(claims.aud.as_deref(), Some(RESOURCE));
         assert_eq!(claims.client_id.as_deref(), Some(TEST_INTEGRATION_RS_ID));
@@ -867,6 +870,30 @@ async fn static_resource_indicator_restricts_access_token_audience(rsclient: &Ka
         let refreshed: AccessTokenResponse = response.json().await.unwrap();
         assert_eq!(refreshed.id_token.is_some(), with_openid);
         inspect(&refreshed, !with_openid).await;
+
+        if !with_openid {
+            let access_token = refreshed.access_token.as_str();
+            rsclient
+                .idm_oauth2_client_remove_resource(TEST_INTEGRATION_RS_ID, RESOURCE)
+                .await
+                .unwrap();
+            assert!(!introspect(access_token).await.active);
+
+            let response = client
+                .post(rsclient.make_url(OAUTH2_TOKEN_REVOKE_ENDPOINT))
+                .basic_auth(TEST_INTEGRATION_RS_ID, Some(&secret))
+                .form(&[("token", access_token)])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+
+            rsclient
+                .idm_oauth2_client_add_resource(TEST_INTEGRATION_RS_ID, RESOURCE)
+                .await
+                .unwrap();
+            assert!(!introspect(access_token).await.active);
+        }
     }
 
     let mut form = [
