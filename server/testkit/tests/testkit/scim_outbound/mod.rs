@@ -18,6 +18,7 @@ use client::{CreateOutcome, Credential, NewUser, Query, ScimClient};
 use decision::{decide, Decision, HoldReason};
 use fixture::{Behaviour, Etags, FilterSupport, Fixture, ListFault};
 use hyper::StatusCode;
+use kanidm_proto::scim_outbound::EmailMode;
 use proxy::{Fault, Phase};
 use std::{
     path::Path,
@@ -218,7 +219,7 @@ async fn minimal_provider_supports_contract() {
         harness,
     } = local_minimal().await;
     suite::check_suspension(&harness).await;
-    let report = suite::probe_provider(&harness).await;
+    let report = suite::probe_provider(&harness, EmailMode::Contacts).await;
     assert!(!report.create_returns_etag);
     assert!(!report.create_returns_user);
     assert!(report.create_returns_location);
@@ -288,7 +289,7 @@ async fn missing_external_id_support_is_held() {
     assert_eq!(decision, hold(HoldReason::LoginConflict));
 
     // The probe reports this instead of failing.
-    let report = suite::probe_provider(&harness).await;
+    let report = suite::probe_provider(&harness, EmailMode::ManagedAliases).await;
     assert!(!report.stores_external_id);
     assert_eq!(report.external_id_case_sensitive, None);
     assert!(matches!(
@@ -869,7 +870,7 @@ async fn probe_reports_provider_behaviour() {
         fixture: _fixture,
         harness,
     } = local(Behaviour::default()).await;
-    let report = suite::probe_provider(&harness).await;
+    let report = suite::probe_provider(&harness, EmailMode::ManagedAliases).await;
     assert_eq!(
         report,
         suite::ProviderReport {
@@ -903,7 +904,7 @@ async fn probe_reports_provider_behaviour() {
         ..Behaviour::default()
     })
     .await;
-    let report = suite::probe_provider(&harness).await;
+    let report = suite::probe_provider(&harness, EmailMode::ManagedAliases).await;
     assert!(!report.read_after_write);
     assert!(!report.reports_created);
     assert_eq!(report.external_id_case_sensitive, Some(true));
@@ -922,7 +923,7 @@ async fn probe_reports_provider_behaviour() {
         ..Behaviour::default()
     })
     .await;
-    let report = suite::probe_provider(&harness).await;
+    let report = suite::probe_provider(&harness, EmailMode::ManagedAliases).await;
     for conflict in [report.login_used_as_alias, report.alias_used_as_login] {
         assert!(matches!(
             conflict,
@@ -931,6 +932,62 @@ async fn probe_reports_provider_behaviour() {
                 ..
             })
         ));
+    }
+}
+
+#[tokio::test]
+async fn provider_probe_leaves_contacts_unmanaged_for_email_logins() {
+    let domains = [STAFF_DOMAIN, CONSULTING_DOMAIN];
+    let Local {
+        fixture: _fixture,
+        harness,
+    } = start(
+        Behaviour {
+            domains: domains.map(str::to_owned).into(),
+            ..Behaviour::default()
+        },
+        domains.map(|domain| format!("@{domain}")),
+    )
+    .await;
+
+    let report = suite::probe_provider(&harness, EmailMode::Contacts).await;
+    assert!(report.stores_external_id && report.inventory_complete);
+    assert_eq!(report.duplicate_login, not_unique());
+    assert_eq!(report.login_used_as_alias, None);
+    assert_eq!(report.alias_used_as_login, None);
+
+    let inventory = harness.direct.lookup(Query::All, 100).await;
+    assert!(inventory.complete && !inventory.matches.is_empty());
+    assert!(inventory.matches.iter().all(|user| {
+        user.user_name.contains('@') && user.aliases.is_empty() && !user.lists_primary
+    }));
+}
+
+#[tokio::test]
+async fn managed_alias_probe_refuses_invalid_login_before_create() {
+    for suffix in ["-staff", "@invalid_domain", ".@example.org"] {
+        let Local {
+            fixture: _fixture,
+            harness,
+        } = start(
+            Behaviour::default(),
+            [suffix.to_string(), "@example.org".to_string()],
+        )
+        .await;
+        let observer = harness.direct.clone();
+        let result = tokio::spawn(async move {
+            suite::probe_provider(&harness, EmailMode::ManagedAliases).await
+        })
+        .await;
+        let panic = result
+            .expect_err("The managed alias probe accepted an invalid login")
+            .try_into_panic()
+            .expect("The managed alias probe stopped without reporting invalid configuration");
+        assert!(panic
+            .downcast_ref::<&str>()
+            .is_some_and(|message| message.contains("SCIM_LIVE_STAFF_SUFFIX")));
+        let inventory = observer.lookup(Query::All, 100).await;
+        assert!(inventory.complete && inventory.matches.is_empty());
     }
 }
 

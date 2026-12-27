@@ -121,7 +121,7 @@ Answer these for each provider before enabling it.
 | Is Kanidm the only client in its provisioning domain?            | None                                               | How the provider separates clients, and which others can create Users                                           |
 | Is a new User in the next lookup?                                | `live_provider`                                    | `read_after_write`, repeated on every node of a cluster                                                         |
 | Is `externalId` stored, and is filtering exact?                  | `live_provider`                                    | `stores_external_id`, `external_id_case_sensitive` and `external_id_prefix_matches`. An empty value is unknown. |
-| Which duplicate logins, aliases and `externalId`s are refused?   | `live_provider`                                    | The four conflicts, with status and `scimType`. `Unknown` proves nothing.                                       |
+| Which duplicate logins, aliases and `externalId`s are refused?   | `live_provider`                                    | Duplicate login and external ID, plus two routing collisions in `managed_aliases`. Record status and `scimType`. `Unknown` proves nothing. |
 | Can a complete inventory be read?                                | `live_provider`                                    | `inventory_complete` with several pages, while nothing else changes Users. For managed routing, verify a complete `emails` array for every User, including local accounts. |
 | Does an inventory include accounts that SCIM didn't create?      | `live_local_account`                               | `in_inventory` and `has_external_id`                                                                            |
 | Does conditional PATCH work with a fresh `ETag`?                  | `live_generic_writer` for display, `live_alias_removal` and `live_alias_admin_edit` for managed aliases | Verify the display update and, for managed aliases, exact removal preserving other edits. The last test waits for an administrator edit. |
@@ -148,6 +148,7 @@ and never delete them.
 | `SCIM_LIVE_CA_FILE`           | Optional. The PEM certificate of the only CA to trust                                                    |
 | `SCIM_LIVE_STAFF_SUFFIX`      | How logins end for the first rule, such as `@example.org`. Include the `@` only if logins are addresses. |
 | `SCIM_LIVE_CONSULTING_SUFFIX` | The same for the second rule                                                                             |
+| `SCIM_LIVE_EMAIL_MODE`        | The destination's policy for `live_provider`. Defaults to `contacts`, including for email logins. Set `managed_aliases` to probe routing collisions. |
 | `SCIM_LIVE_PROVIDER`          | The product, version and relevant configuration, to include in the report                                |
 | `SCIM_LIVE_LOCAL_LOGIN`       | For `live_local_account`. An account that was created in the provider, without SCIM                      |
 | `SCIM_LIVE_HOLD_FILE`         | For the two hold tests. A path where the first one saves the suspended User                              |
@@ -161,7 +162,10 @@ cargo test --locked -p kanidmd_testkit --test integration_test scim_outbound::li
 Omit checks the provider cannot support using the following flags.
 
 - Without PATCH: `--skip live_suspension --skip live_alias_removal`
-- Without ETags, or if the provider treats emails as contacts: `--skip live_alias_removal`
+- Without ETags, or in `contacts` mode: `--skip live_alias_removal`.
+
+In `contacts` mode, `live_provider` leaves `emails` out of all its create requests. In `managed_aliases` mode,
+set `SCIM_LIVE_EMAIL_MODE=managed_aliases` and use real email-shaped synthetic logins under your disposable domains.
 
 If aliases can be changed, run this and add any alias to the User that it reports, within ten minutes:
 

@@ -14,6 +14,8 @@ use super::{
     tls::TestCa,
 };
 use hyper::StatusCode;
+use kanidm_proto::scim_outbound::EmailMode;
+use kanidmd_lib::value::VALIDATE_EMAIL_RE;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -432,7 +434,7 @@ pub struct ProviderReport {
     pub external_id_prefix_matches: Option<bool>,
     pub duplicate_login: Conflict,
     pub duplicate_external_id: Conflict,
-    /// These two are only for a destination that uses addresses as logins.
+    /// This and the next field apply only to `managed_aliases` destinations.
     pub login_used_as_alias: Option<Conflict>,
     pub alias_used_as_login: Option<Conflict>,
     pub unsupported_filter_status: u16,
@@ -444,14 +446,26 @@ pub struct ProviderReport {
 /// Report how the provider treats creation, lookups and duplicates.
 ///
 /// The duplicates use identifiers that belong to no assignment.
-pub async fn probe_provider(harness: &Harness) -> ProviderReport {
+pub async fn probe_provider(harness: &Harness, email_mode: EmailMode) -> ProviderReport {
     let direct = &harness.direct;
     // This has letters, for the check that ignores case.
     let external_id = format!("probe-{}", Uuid::new_v4());
     let mut first = harness.staff(&external_id);
-    let has_addresses = first.login.contains('@');
-    if has_addresses {
-        first.aliases = vec![format!("alias-{}", first.login)];
+    let manages_aliases = email_mode == EmailMode::ManagedAliases;
+    if manages_aliases {
+        let alias_prefix = "alias-";
+        assert!(
+            first.login.split_once('@').is_some_and(|(local, _)| {
+                VALIDATE_EMAIL_RE.is_match(&first.login)
+                    && !local.starts_with('.')
+                    && !local.ends_with('.')
+                    && !local.contains("..")
+                    && local.len() + alias_prefix.len() <= 64
+                    && first.login.len() + alias_prefix.len() <= 254
+            }),
+            "SCIM_LIVE_STAFF_SUFFIX must produce a valid email login and probe alias in managed_aliases mode"
+        );
+        first.aliases = vec![format!("{alias_prefix}{}", first.login)];
     }
 
     let reply = direct
@@ -542,7 +556,7 @@ pub async fn probe_provider(harness: &Harness) -> ProviderReport {
     )
     .await;
     let duplicate_external_id = conflict(harness.staff(&external_id), external_id.clone()).await;
-    let (login_used_as_alias, alias_used_as_login) = if has_addresses {
+    let (login_used_as_alias, alias_used_as_login) = if manages_aliases {
         let as_alias = conflict(
             NewUser {
                 aliases: vec![login.clone()],

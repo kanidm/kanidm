@@ -9,6 +9,7 @@ use super::{
     suite::{self, print_report, AddressUse, Harness, Reassignment, Snapshot},
     tls::TestCa,
 };
+use kanidm_proto::scim_outbound::EmailMode;
 use serde_json::json;
 use std::{env, path::PathBuf, time::Duration};
 use uuid::Uuid;
@@ -56,7 +57,14 @@ fn external_id() -> String {
 #[tokio::test]
 #[ignore = "requires a disposable SCIM provider"]
 async fn live_provider() {
-    suite::probe_provider(&harness().await).await;
+    let email_mode = match env::var("SCIM_LIVE_EMAIL_MODE") {
+        Ok(mode) if mode == "contacts" => EmailMode::Contacts,
+        Ok(mode) if mode == "managed_aliases" => EmailMode::ManagedAliases,
+        Err(env::VarError::NotPresent) => EmailMode::Contacts,
+        _ => panic!("SCIM_LIVE_EMAIL_MODE must be contacts or managed_aliases"),
+    };
+    print_report(&json!({ "email_mode": email_mode }));
+    suite::probe_provider(&harness().await, email_mode).await;
 }
 
 #[tokio::test]
