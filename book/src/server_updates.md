@@ -101,6 +101,10 @@ Earlier 1.13 development builds can't read these records. If you use one of thos
 A record is removed when its account changes more than 7 days after the revocation. If the account doesn't change, the
 record stays.
 
+OAuth2 tokens that a service account got in exchange for an API token now end when that API token is revoked or expires.
+Tokens from an exchange before the update have no record of their API token, so they are refused. The service account
+must exchange its API token again. No data is changed for this.
+
 ### Preserving the Previous Image
 
 You may wish to preserve the previous image before updating. This is useful if an issue is encountered in upgrades.

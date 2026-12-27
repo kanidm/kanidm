@@ -2,7 +2,8 @@
 //!
 //! An example of this is that oauth2 sessions are child of user auth sessions,
 //! such than when the user auth session is terminated, then the corresponding
-//! oauth2 session should also be terminated.
+//! oauth2 session should also be terminated. An oauth2 session that a service account
+//! got in exchange for an api token is a child of that api token in the same way.
 //!
 //! This plugin is also responsible for invaliding old sessions that are past
 //! their expiry.
@@ -21,27 +22,28 @@ impl Plugin for SessionConsistency {
     #[instrument(level = "debug", name = "session_consistency", skip_all)]
     fn pre_modify(
         qs: &mut QueryServerWriteTransaction,
-        _pre_cand: &[Arc<EntrySealedCommitted>],
+        pre_cand: &[Arc<EntrySealedCommitted>],
         cand: &mut Vec<Entry<EntryInvalid, EntryCommitted>>,
         _me: &ModifyEvent,
     ) -> Result<(), OperationError> {
-        Self::modify_inner(qs, cand)
+        Self::modify_inner(qs, pre_cand, cand)
     }
 
     #[instrument(level = "debug", name = "session_consistency", skip_all)]
     fn pre_batch_modify(
         qs: &mut QueryServerWriteTransaction,
-        _pre_cand: &[Arc<EntrySealedCommitted>],
+        pre_cand: &[Arc<EntrySealedCommitted>],
         cand: &mut Vec<Entry<EntryInvalid, EntryCommitted>>,
         _me: &BatchModifyEvent,
     ) -> Result<(), OperationError> {
-        Self::modify_inner(qs, cand)
+        Self::modify_inner(qs, pre_cand, cand)
     }
 }
 
 impl SessionConsistency {
     fn modify_inner<T: Clone + std::fmt::Debug>(
         qs: &mut QueryServerWriteTransaction,
+        pre_cand: &[Arc<EntrySealedCommitted>],
         cand: &mut [Entry<EntryInvalid, T>],
     ) -> Result<(), OperationError> {
         let curtime = qs.get_curtime();
@@ -49,7 +51,7 @@ impl SessionConsistency {
         trace!(%curtime_odt);
 
         // We need to assert a number of properties. We must do these *in order*.
-        cand.iter_mut().try_for_each(|entry| {
+        pre_cand.iter().zip(cand.iter_mut()).try_for_each(|(pre_entry, entry)| {
             // * If the session's credential is no longer on the account, we remove the session.
             let cred_ids: BTreeSet<Uuid> =
                 entry
@@ -118,10 +120,14 @@ impl SessionConsistency {
             }
 
             // * If an oauth2 session is past it's expiry, remove it.
+            // * If this change removes the api token that is the parent of an oauth2 session, remove it.
             // * If an oauth2 session is past the grace window, and no parent session exists, remove it.
             let oauth2_remove: Option<BTreeSet<_>> = entry.get_ava_as_oauth2session_map(Attribute::OAuth2Session).map(|oauth2_sessions| {
                 // If we have oauth2 sessions, we need to be able to lookup if sessions exist in the uat.
                 let sessions = entry.get_ava_as_session_map(Attribute::UserAuthTokenSession);
+                // The parent is an api token if a service account exchanged it.
+                let api_tokens = entry.get_ava_as_apitoken_map(Attribute::ApiTokenSession);
+                let pre_api_tokens = pre_entry.get_ava_as_apitoken_map(Attribute::ApiTokenSession);
 
                 oauth2_sessions.iter().filter_map(|(o2_session_id, session)| {
                     trace!(?o2_session_id, ?session);
@@ -136,8 +142,24 @@ impl SessionConsistency {
                             None
                         }
                         _ => {
+                            let parent_api_token = session.parent.as_ref()
+                                .and_then(|parent_id| api_tokens.and_then(|tokens| tokens.get(parent_id)));
+                            let api_token_removed = parent_api_token.is_none() &&
+                                session.parent.as_ref().is_some_and(|parent_id| {
+                                    pre_api_tokens.is_some_and(|tokens| tokens.contains_key(parent_id))
+                                });
+
+                            if api_token_removed {
+                                info!(%o2_session_id, parent_id = ?session.parent, "Removing oauth2 session whose api token was removed");
+                                return Some(PartialValue::Refer(*o2_session_id));
+                            }
+
+                            let api_token_valid = parent_api_token.is_some_and(|token| {
+                                token.expiry.is_none_or(|expiry| curtime_odt < expiry)
+                            });
+
                             // Okay, now check the issued / grace time for parent enforcement.
-                                if sessions.map(|session_map| {
+                                if api_token_valid || sessions.map(|session_map| {
                                     if let Some(parent_session_id) = session.parent.as_ref() {
                                         // A parent session id exists - validate it exists in the account.
                                         if let Some(parent_session) = session_map.get(parent_session_id) {

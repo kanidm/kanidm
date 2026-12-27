@@ -760,6 +760,56 @@ pub trait IdmServerTransaction<'a> {
 
         let grace_valid = ct < (Duration::from_secs(iat as u64) + AUTH_TOKEN_GRACE_WINDOW);
 
+        // Do we have a parent session? If yes, we need to enforce it's presence. This doesn't depend
+        // on the oauth2 session, as we may know that the parent is revoked before that session is
+        // replicated to us.
+        if let Some(parent_session_id) = parent_session_id {
+            let uat_session = entry
+                .get_ava_as_session_map(Attribute::UserAuthTokenSession)
+                .and_then(|sessions| sessions.get(&parent_session_id));
+
+            if let Some(uat_session) = uat_session {
+                let parent_session_valid = !matches!(uat_session.state, SessionState::RevokedAt(_));
+                if parent_session_valid {
+                    security_info!("A valid parent and oauth2 session value exists for this token");
+                } else {
+                    security_info!(
+                        "The parent oauth2 session associated to this token is revoked."
+                    );
+                    return Ok(None);
+                }
+            } else {
+                let api_session = entry
+                    .get_ava_as_apitoken_map(Attribute::ApiTokenSession)
+                    .and_then(|sessions| sessions.get(&parent_session_id));
+                if let Some(api_session) = api_session {
+                    let has_expired = api_session
+                        .expiry
+                        .is_some_and(|expiry| time::OffsetDateTime::UNIX_EPOCH + ct >= expiry);
+                    if has_expired {
+                        security_info!("The parent api token of this token has expired.");
+                        return Ok(None);
+                    }
+                    security_info!("A valid api token session value exists for this token");
+                } else if entry.is_revoked_id(Attribute::ApiTokenSession, &parent_session_id) {
+                    security_info!("The parent api token of this token is revoked.");
+                    return Ok(None);
+                } else if grace_valid {
+                    security_info!(
+                        "The token grace window is in effect. Assuming parent session valid."
+                    );
+                } else {
+                    security_info!("The token grace window has passed and no entry parent sessions exist. Assuming invalid.");
+                    return Ok(None);
+                }
+            }
+        } else if !entry.has_class(&EntryClass::OAuth2ResourceServer) {
+            // Only a client that acts for itself has no parent. Earlier versions didn't record the
+            // api token that a service account exchanged, so we can't tell if it's still valid.
+            security_info!("This token has no parent session. Assuming invalid.");
+            return Ok(None);
+        }
+
         let oauth2_session = entry
             .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
             .and_then(|sessions| sessions.get(&session_id));
@@ -772,46 +822,6 @@ pub trait IdmServerTransaction<'a> {
                 security_info!("The oauth2 session associated to this token is revoked.");
                 return Ok(None);
             }
-
-            // Do we have a parent session? If yes, we need to enforce it's presence.
-            if let Some(parent_session_id) = parent_session_id {
-                let uat_session = entry
-                    .get_ava_as_session_map(Attribute::UserAuthTokenSession)
-                    .and_then(|sessions| sessions.get(&parent_session_id));
-
-                if let Some(uat_session) = uat_session {
-                    let parent_session_valid =
-                        !matches!(uat_session.state, SessionState::RevokedAt(_));
-                    if parent_session_valid {
-                        security_info!(
-                            "A valid parent and oauth2 session value exists for this token"
-                        );
-                    } else {
-                        security_info!(
-                            "The parent oauth2 session associated to this token is revoked."
-                        );
-                        return Ok(None);
-                    }
-                } else {
-                    let api_session = entry
-                        .get_ava_as_apitoken_map(Attribute::ApiTokenSession)
-                        .and_then(|sessions| sessions.get(&parent_session_id));
-                    if api_session.is_some() {
-                        security_info!("A valid api token session value exists for this token");
-                    } else if entry.is_revoked_id(Attribute::ApiTokenSession, &parent_session_id) {
-                        security_info!("The parent api token of this token is revoked.");
-                        return Ok(None);
-                    } else if grace_valid {
-                        security_info!(
-                            "The token grace window is in effect. Assuming parent session valid."
-                        );
-                    } else {
-                        security_info!("The token grace window has passed and no entry parent sessions exist. Assuming invalid.");
-                        return Ok(None);
-                    }
-                }
-            }
-            // If we don't have a parent session id, we are good to proceed.
         } else if grace_valid {
             security_info!("The token grace window is in effect. Assuming valid.");
         } else {

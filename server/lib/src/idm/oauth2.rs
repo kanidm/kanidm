@@ -2218,7 +2218,8 @@ impl IdmServerProxyWriteTransaction<'_> {
             process_requested_scopes_for_identity(o2rs, &ident, req_scopes)?;
 
         let session_id = Uuid::new_v4();
-        let parent_session_id = None;
+        // The tokens are only valid while the api token is.
+        let parent_session_id = Some(apit.token_id);
         let session_ctx = OAuth2SessionContext {
             // Service accounts don't have an auth time
             auth_time: None,
@@ -3587,6 +3588,14 @@ impl IdmServerProxyReadTransaction<'_> {
                 })
             })?;
 
+        // A client that acts for itself has no parent session.
+        let parent_session_id = match &token {
+            Oauth2TokenType::Access {
+                parent_session_id, ..
+            } => *parent_session_id,
+            _ => None,
+        };
+
         match token {
             Oauth2TokenType::Access {
                 resource,
@@ -3623,7 +3632,7 @@ impl IdmServerProxyReadTransaction<'_> {
 
                 // We can't do the same validity check for the client as we do with an account
                 let valid = self
-                    .check_oauth2_account_uuid_valid(uuid, session_id, None, iat, ct)
+                    .check_oauth2_account_uuid_valid(uuid, session_id, parent_session_id, iat, ct)
                     .map_err(|_| admin_error!("Account is not valid"));
 
                 let Ok(Some(entry)) = valid else {
@@ -4498,8 +4507,8 @@ fn check_is_loopback(redirect_uri: &Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        AuthorisationRequestContext, CtSecret, Oauth2TokenType, PkceS256Secret,
-        TOKEN_EXCHANGE_SUBJECT_TOKEN_TYPE_ACCESS,
+        AuthorisationRequestContext, CtSecret, OAuth2SessionContext, Oauth2TokenType,
+        PkceS256Secret, TOKEN_EXCHANGE_SUBJECT_TOKEN_TYPE_ACCESS,
     };
     use crate::{
         credential::Credential,
@@ -4509,16 +4518,17 @@ mod tests {
                 host_is_local, parse_basic_authz, AuthoriseResponse, Oauth2Error, OauthRSType,
             },
             server::{IdmServer, IdmServerTransaction},
-            serviceaccount::GenerateApiTokenEvent,
+            serviceaccount::{DestroyApiTokenEvent, GenerateApiTokenEvent},
         },
         prelude::*,
-        value::{AuthType, OauthClaimMapJoin, SessionState},
+        repl::proto::ConsumerState,
+        value::{AuthType, OauthClaimMapJoin, Session, SessionState},
         valueset::{ValueSetOauthScopeMap, ValueSetSshKey, ValueSetUint32},
     };
     use base64::{engine::general_purpose, Engine as _};
     use compact_jwt::{
-        compact::JwkUse, crypto::JwsRs256Verifier, JwaAlg, JweCompact, Jwk, JwsEs256Verifier,
-        JwsVerifier, OidcSubject, OidcToken, OidcUnverified,
+        compact::JwkUse, crypto::JwsRs256Verifier, JwaAlg, JweCompact, Jwk, JwsCompact,
+        JwsEs256Verifier, JwsVerifier, OidcSubject, OidcToken, OidcUnverified,
     };
     use kanidm_lib_crypto::CryptoPolicy;
     use kanidm_proto::{
@@ -9002,6 +9012,515 @@ mod tests {
             intr_response.sub.as_deref(),
             Some(service_account_uuid.to_string().as_str())
         );
+    }
+
+    /// A service account that exchanges its API token for OAuth2 tokens.
+    struct ExchangeAccount {
+        client_authz: ClientAuthInfo,
+        account: Uuid,
+        api_token: JwsCompact,
+        api_token_id: Uuid,
+        /// Access tokens are encrypted with the openid scope. Without it they are signed, because
+        /// the client has RFC 9068 tokens enabled.
+        scope: &'static str,
+    }
+
+    impl ExchangeAccount {
+        async fn setup(idms: &IdmServer, expiry: Option<Duration>, ct: Duration) -> Self {
+            let (secret, _uat, _ident, rs_uuid) =
+                setup_oauth2_resource_server_basic(idms, ct, true, false).await;
+            let account = Uuid::new_v4();
+
+            let mut txn = idms.proxy_write(ct).await.unwrap();
+            txn.qs_write
+                .internal_modify_uuid(
+                    rs_uuid,
+                    &ModifyList::new_purge_and_set(
+                        Attribute::OAuth2RFC9068Tokens,
+                        Value::new_bool(true),
+                    ),
+                )
+                .unwrap();
+            txn.qs_write
+                .internal_create(vec![entry_init!(
+                    (Attribute::Class, EntryClass::Object.to_value()),
+                    (Attribute::Class, EntryClass::Account.to_value()),
+                    (Attribute::Class, EntryClass::ServiceAccount.to_value()),
+                    (Attribute::Name, Value::new_iname("test_sa_oauth2")),
+                    (Attribute::Uuid, Value::Uuid(account)),
+                    (Attribute::DisplayName, Value::new_utf8s("test_sa_oauth2"))
+                )])
+                .unwrap();
+            txn.qs_write
+                .internal_modify_uuid(
+                    UUID_TESTGROUP,
+                    &ModifyList::new_append(Attribute::Member, Value::ReferN(account)),
+                )
+                .unwrap();
+            let api_token = txn
+                .service_account_generate_api_token(
+                    &GenerateApiTokenEvent::new_internal(account, "token", expiry),
+                    ct,
+                )
+                .unwrap();
+            let api_token_id = txn
+                .validate_client_auth_info_to_ident(api_token.clone().into(), ct)
+                .unwrap()
+                .get_session_id();
+            txn.commit().unwrap();
+
+            ExchangeAccount {
+                client_authz: ClientAuthInfo::encode_basic("test_resource_server", &secret),
+                account,
+                api_token,
+                api_token_id,
+                scope: OAUTH2_SCOPE_OPENID,
+            }
+        }
+
+        /// Give the account a login session of its own, which is not related to its API token.
+        async fn add_login_session(&self, idms: &IdmServer, ct: Duration) {
+            let cred = Credential::new_password_only(
+                &CryptoPolicy::minimum(),
+                "test_password",
+                OffsetDateTime::UNIX_EPOCH,
+            )
+            .unwrap();
+            let session = Session {
+                label: "login".to_string(),
+                state: SessionState::NeverExpires,
+                issued_at: OffsetDateTime::UNIX_EPOCH + ct,
+                issued_by: IdentityId::User(self.account),
+                cred_id: cred.uuid,
+                scope: SessionScope::ReadOnly,
+                type_: AuthType::Password,
+                ext_metadata: Default::default(),
+            };
+            let mut txn = idms.proxy_write(ct).await.unwrap();
+            txn.qs_write
+                .internal_modify_uuid(
+                    self.account,
+                    &ModifyList::new_list(vec![
+                        Modify::Present(
+                            Attribute::PrimaryCredential,
+                            Value::Cred("primary".to_string(), cred),
+                        ),
+                        Modify::Present(
+                            Attribute::UserAuthTokenSession,
+                            Value::Session(Uuid::new_v4(), session),
+                        ),
+                    ]),
+                )
+                .unwrap();
+            txn.commit().unwrap();
+        }
+
+        async fn exchange(&self, idms: &IdmServer, ct: Duration) -> AccessTokenResponse {
+            let token_req = AccessTokenRequest {
+                grant_type: GrantTypeReq::TokenExchange {
+                    subject_token: self.api_token.to_string(),
+                    subject_token_type: TOKEN_EXCHANGE_SUBJECT_TOKEN_TYPE_ACCESS.into(),
+                    requested_token_type: None,
+                    audience: None,
+                    resource: None,
+                    actor_token: None,
+                    actor_token_type: None,
+                    scope: Some(btreeset![self.scope.into()]),
+                },
+                client_post_auth: ClientPostAuth {
+                    client_id: Some("test_resource_server".into()),
+                    client_secret: None,
+                },
+            };
+            let mut txn = idms.proxy_write(ct).await.unwrap();
+            let response = txn
+                .check_oauth2_token_exchange(&ClientAuthInfo::none(), &token_req, ct)
+                .expect("Failed to exchange the api token");
+            txn.commit().unwrap();
+            response
+        }
+
+        async fn refresh(
+            &self,
+            idms: &IdmServer,
+            tokens: &AccessTokenResponse,
+            ct: Duration,
+        ) -> Result<AccessTokenResponse, Oauth2Error> {
+            let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+                resource: Vec::new(),
+                refresh_token: tokens.refresh_token.clone().unwrap(),
+                scope: None,
+            }
+            .into();
+            let mut txn = idms.proxy_write(ct).await.unwrap();
+            let response = txn.check_oauth2_token_exchange(&self.client_authz, &token_req, ct)?;
+            txn.commit().unwrap();
+            Ok(response)
+        }
+
+        /// Whether introspection and the userinfo endpoint accept the access token.
+        async fn access(
+            &self,
+            idms: &IdmServer,
+            tokens: &AccessTokenResponse,
+            ct: Duration,
+        ) -> (bool, bool) {
+            let mut txn = idms.proxy_read().await.unwrap();
+            let introspect = txn
+                .check_oauth2_token_introspect(
+                    &AccessTokenIntrospectRequest {
+                        token: tokens.access_token.clone(),
+                        token_type_hint: None,
+                        client_post_auth: ClientPostAuth::default(),
+                    },
+                    ct,
+                )
+                .unwrap();
+            let bearer: ClientAuthInfo = if self.scope == OAUTH2_SCOPE_OPENID {
+                JweCompact::from_str(&tokens.access_token).unwrap().into()
+            } else {
+                JwsCompact::from_str(&tokens.access_token).unwrap().into()
+            };
+            let userinfo = txn.oauth2_openid_userinfo("test_resource_server", &bearer, ct);
+            (introspect.active, userinfo.is_ok())
+        }
+
+        async fn revoke_api_token(&self, idms: &IdmServer, ct: Duration) {
+            let mut txn = idms.proxy_write(ct).await.unwrap();
+            txn.service_account_destroy_api_token(&DestroyApiTokenEvent::new_internal(
+                self.account,
+                self.api_token_id,
+            ))
+            .unwrap();
+            txn.commit().unwrap();
+        }
+    }
+
+    impl ExchangeAccount {
+        async fn assert_allowed(
+            &self,
+            idms: &IdmServer,
+            tokens: &AccessTokenResponse,
+            ct: Duration,
+        ) {
+            assert_eq!(self.access(idms, tokens, ct).await, (true, true));
+        }
+
+        /// Neither the access token nor the refresh token can be used.
+        async fn assert_denied(
+            &self,
+            idms: &IdmServer,
+            tokens: &AccessTokenResponse,
+            ct: Duration,
+        ) {
+            let access = self.access(idms, tokens, ct).await;
+            let refresh = self.refresh(idms, tokens, ct).await.map(|_| ());
+            assert_eq!(
+                (access, refresh),
+                ((false, false), Err(Oauth2Error::InvalidGrant))
+            );
+        }
+    }
+
+    /// The tokens of an exchange must end with the API token, both during and after the grace
+    /// window of the OAuth2 session.
+    async fn check_exchange_api_token_revoked(
+        idms: &IdmServer,
+        scope: &'static str,
+        login_session: bool,
+        revoke_after: Duration,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let mut sa = ExchangeAccount::setup(idms, None, ct).await;
+        sa.scope = scope;
+        if login_session {
+            sa.add_login_session(idms, ct).await;
+        }
+        let tokens = sa.exchange(idms, ct).await;
+
+        let ct = ct + revoke_after;
+        sa.assert_allowed(idms, &tokens, ct).await;
+        sa.revoke_api_token(idms, ct).await;
+        sa.assert_denied(idms, &tokens, ct + Duration::from_secs(1))
+            .await;
+    }
+
+    #[idm_test]
+    async fn test_idm_oauth2_exchange_api_token_revoked_in_grace(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let after = Duration::from_secs(1);
+        check_exchange_api_token_revoked(idms, OAUTH2_SCOPE_OPENID, false, after).await;
+    }
+
+    #[idm_test]
+    async fn test_idm_oauth2_exchange_api_token_revoked_in_grace_signed(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let after = Duration::from_secs(1);
+        check_exchange_api_token_revoked(idms, OAUTH2_SCOPE_GROUPS, false, after).await;
+    }
+
+    #[idm_test]
+    async fn test_idm_oauth2_exchange_api_token_revoked_after_grace(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let after = AUTH_TOKEN_GRACE_WINDOW * 2;
+        check_exchange_api_token_revoked(idms, OAUTH2_SCOPE_OPENID, false, after).await;
+    }
+
+    #[idm_test]
+    async fn test_idm_oauth2_exchange_api_token_revoked_with_login_session(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let after = AUTH_TOKEN_GRACE_WINDOW * 2;
+        check_exchange_api_token_revoked(idms, OAUTH2_SCOPE_OPENID, true, after).await;
+    }
+
+    /// While the API token is valid, other changes to the account don't end the OAuth2 session.
+    #[idm_test]
+    async fn test_idm_oauth2_exchange_api_token_retained(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let sa = ExchangeAccount::setup(idms, None, ct).await;
+        let mut txn = idms.proxy_write(ct).await.unwrap();
+        let other = txn
+            .service_account_generate_api_token(
+                &GenerateApiTokenEvent::new_internal(sa.account, "other", None),
+                ct,
+            )
+            .unwrap();
+        let other = txn
+            .validate_client_auth_info_to_ident(other.into(), ct)
+            .unwrap()
+            .get_session_id();
+        txn.commit().unwrap();
+        let tokens = sa.exchange(idms, ct).await;
+
+        // Revoking another token, and another exchange, both change the account.
+        let ct = ct + AUTH_TOKEN_GRACE_WINDOW * 2;
+        let mut txn = idms.proxy_write(ct).await.unwrap();
+        txn.service_account_destroy_api_token(&DestroyApiTokenEvent::new_internal(
+            sa.account, other,
+        ))
+        .unwrap();
+        txn.commit().unwrap();
+        sa.exchange(idms, ct).await;
+        sa.assert_allowed(idms, &tokens, ct).await;
+
+        let refreshed = sa.refresh(idms, &tokens, ct).await.unwrap();
+        let ct = ct + AUTH_TOKEN_GRACE_WINDOW * 2;
+        sa.assert_allowed(idms, &refreshed, ct).await;
+
+        // A refresh keeps the link to the API token.
+        sa.revoke_api_token(idms, ct).await;
+        sa.assert_denied(idms, &refreshed, ct).await;
+    }
+
+    #[idm_test]
+    async fn test_idm_oauth2_exchange_api_token_expired(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let expiry = ct + AUTH_TOKEN_GRACE_WINDOW * 2;
+        let sa = ExchangeAccount::setup(idms, Some(expiry), ct).await;
+        let tokens = sa.exchange(idms, ct).await;
+
+        sa.assert_allowed(idms, &tokens, expiry - Duration::from_secs(1))
+            .await;
+        sa.assert_denied(idms, &tokens, expiry).await;
+    }
+
+    /// A person can't have API tokens, so nothing that came from one is valid.
+    #[idm_test]
+    async fn test_idm_oauth2_exchange_into_person(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let sa = ExchangeAccount::setup(idms, None, ct).await;
+        let tokens = sa.exchange(idms, ct).await;
+        sa.assert_allowed(idms, &tokens, ct).await;
+
+        let ct = ct + Duration::from_secs(1);
+        let mut txn = idms.proxy_write(ct).await.unwrap();
+        txn.service_account_into_person(&Identity::from_internal(), sa.account)
+            .unwrap();
+        txn.commit().unwrap();
+        sa.assert_denied(idms, &tokens, ct).await;
+    }
+
+    /// Earlier versions didn't record which API token was exchanged.
+    #[idm_test]
+    async fn test_idm_oauth2_exchange_without_parent(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let mut sa = ExchangeAccount::setup(idms, None, ct).await;
+        for scope in [OAUTH2_SCOPE_OPENID, OAUTH2_SCOPE_GROUPS] {
+            sa.scope = scope;
+            let mut txn = idms.proxy_write(ct).await.unwrap();
+            let o2rs = txn
+                .oauth2rs
+                .inner
+                .rs_set_get("test_resource_server")
+                .unwrap()
+                .clone();
+            let tokens = txn
+                .generate_access_token_response(
+                    &o2rs,
+                    ct,
+                    btreeset![scope.to_string()],
+                    None,
+                    Uuid::new_v4(),
+                    OAuth2SessionContext {
+                        auth_time: None,
+                        nonce: None,
+                        account_uuid: sa.account,
+                        dynamic: None,
+                        resource: None,
+                    },
+                )
+                .unwrap();
+            txn.commit().unwrap();
+            sa.assert_denied(idms, &tokens, ct).await;
+        }
+
+        // The account only has to exchange its API token again.
+        let tokens = sa.exchange(idms, ct).await;
+        sa.assert_allowed(idms, &tokens, ct).await;
+    }
+
+    /// Introspection follows the login session of a person too.
+    #[idm_test]
+    async fn test_idm_oauth2_introspect_login_session_revoked(
+        idms: &IdmServer,
+        idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let (tokens, _client_authz, _) = setup_refresh_token(idms, idms_delayed, ct).await;
+        let request = AccessTokenIntrospectRequest {
+            token: tokens.access_token,
+            token_type_hint: None,
+            client_post_auth: ClientPostAuth::default(),
+        };
+        let before = idms
+            .proxy_read()
+            .await
+            .unwrap()
+            .check_oauth2_token_introspect(&request, ct)
+            .unwrap();
+        assert!(before.active);
+
+        let mut txn = idms.proxy_write(ct).await.unwrap();
+        let sessions: Vec<_> = txn
+            .qs_write
+            .internal_search_uuid(UUID_TESTPERSON_1)
+            .unwrap()
+            .get_ava_as_session_map(Attribute::UserAuthTokenSession)
+            .unwrap()
+            .keys()
+            .map(|id| Modify::Removed(Attribute::UserAuthTokenSession, PartialValue::Refer(*id)))
+            .collect();
+
+        txn.qs_write
+            .internal_modify_uuid(UUID_TESTPERSON_1, &ModifyList::new_list(sessions))
+            .unwrap();
+        txn.commit().unwrap();
+        let after = idms
+            .proxy_read()
+            .await
+            .unwrap()
+            .check_oauth2_token_introspect(&request, ct)
+            .unwrap();
+        assert!(!after.active);
+    }
+
+    async fn replicate(from: &IdmServer, to: &IdmServer, ct: Duration) {
+        let mut to_txn = to.proxy_write(ct).await.unwrap();
+        let state = to_txn.qs_write.consumer_get_state().unwrap();
+        let mut from_txn = from.proxy_read().await.unwrap();
+        let changes = from_txn.qs_read.supplier_provide_changes(state).unwrap();
+        let result = to_txn.qs_write.consumer_apply_changes(changes).unwrap();
+        assert!(matches!(result, ConsumerState::Ok));
+        to_txn.commit().unwrap();
+    }
+
+    /// One server revokes the API token before it knows of the exchange, while the other server
+    /// still refreshes the tokens.
+    async fn check_repl_exchange_api_token_revoked(
+        server_a: &QueryServer,
+        server_b: &QueryServer,
+        a_supplies_first: bool,
+    ) {
+        let ct = duration_from_epoch_now();
+        let origin = Url::parse("https://idm.example.com").unwrap();
+        let (idms_a, _delayed_a, _audit_a) = IdmServer::new(server_a.clone(), &origin, true, ct)
+            .await
+            .unwrap();
+        let (idms_b, _delayed_b, _audit_b) = IdmServer::new(server_b.clone(), &origin, true, ct)
+            .await
+            .unwrap();
+        let sa = ExchangeAccount::setup(&idms_a, None, ct).await;
+        let refresh = idms_a
+            .proxy_read()
+            .await
+            .unwrap()
+            .qs_read
+            .supplier_provide_refresh()
+            .unwrap();
+        let mut txn = idms_b.proxy_write(ct).await.unwrap();
+        txn.qs_write.consumer_apply_refresh(refresh).unwrap();
+        txn.commit().unwrap();
+
+        // The grace window lets the other server accept a session that it doesn't have yet.
+        let ct = ct + Duration::from_secs(1);
+        let tokens = sa.exchange(&idms_a, ct).await;
+        sa.assert_allowed(&idms_b, &tokens, ct).await;
+
+        // It is not for a session whose parent is known to be revoked.
+        sa.revoke_api_token(&idms_b, ct).await;
+        sa.assert_denied(&idms_b, &tokens, ct).await;
+
+        let ct = ct + Duration::from_secs(1);
+        let refreshed = sa.refresh(&idms_a, &tokens, ct).await.unwrap();
+        sa.assert_allowed(&idms_a, &refreshed, ct).await;
+
+        let ct = ct + Duration::from_secs(1);
+        let (first, second) = if a_supplies_first {
+            (&idms_a, &idms_b)
+        } else {
+            (&idms_b, &idms_a)
+        };
+        replicate(first, second, ct).await;
+        replicate(second, first, ct).await;
+        for idms in [&idms_a, &idms_b] {
+            sa.assert_denied(idms, &refreshed, ct).await;
+        }
+    }
+
+    #[qs_pair_test]
+    async fn test_repl_oauth2_exchange_api_token_revoked(
+        server_a: &QueryServer,
+        server_b: &QueryServer,
+    ) {
+        check_repl_exchange_api_token_revoked(server_a, server_b, true).await;
+    }
+
+    #[qs_pair_test]
+    async fn test_repl_oauth2_exchange_api_token_revoked_reverse(
+        server_a: &QueryServer,
+        server_b: &QueryServer,
+    ) {
+        check_repl_exchange_api_token_revoked(server_a, server_b, false).await;
     }
 
     #[idm_test]

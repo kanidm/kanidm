@@ -105,6 +105,11 @@ curl -X POST https://idm.example.com/oauth2/token \
 Responses include an `access_token`, `id_token` when `openid` is requested, and a `refresh_token` when allowed. Scopes
 are still enforced against the service account’s group membership and the client’s scope map.
 
+The tokens from an exchange depend on the API token. When the API token is destroyed or expires, Kanidm refuses the
+refresh token, and introspection reports the access token as inactive. With more than one server, this applies on each
+server once it has the change. A client that verifies a signed token itself, without introspection, can accept it until
+the token expires, which is at most 15 minutes after it was issued.
+
 ### API Tokens with LDAP
 
 API tokens can also be used to gain extended search permissions with LDAP. To do this you can bind with a dn of
