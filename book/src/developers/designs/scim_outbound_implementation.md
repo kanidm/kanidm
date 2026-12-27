@@ -456,8 +456,9 @@ integration branch.
 The pages under **Provisioning** in `server/ui` have since replaced those operator screens. They list destinations by
 name, create them, edit one rule at a time and show who gains or loses an account before a change. The same command runs
 the current rehearsal, which `server/ui/README.md` describes. It passed on 27 December 2026 with one synthetic person
-and an address that refuses every connection. The default `idm_admin` account does all of it. The rehearsal has no provider that answers. States that depend on one, such
-as held and linked accounts, are only tested with a mock server.
+and an address that refuses every connection. At first `idm_admin` is refused. The `admin` account then adds
+`idm_admins` to `idm_scim_admins`, and `idm_admin` does all of it. The rehearsal has no provider that answers. States
+that depend on one, such as held and linked accounts, are only tested with a mock server.
 
 The following tests run with a local HTTPS provider and synthetic identities. Select them with
 `cargo test --locked -p kanidmd_lib scim_outbound`. The opt-in live writer tests have separate setup.

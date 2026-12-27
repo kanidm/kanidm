@@ -61,8 +61,9 @@ and change, and says what a change would do before anybody confirms it. The requ
 The development `kanidmd` has no schema for this, because outbound SCIM is not released yet. It therefore doesn't offer
 the link. `pnpm test:browser provisioning` runs every page with a mock server. To use the pages with `kanidmd`, set
 `DOMAIN_TGT_LEVEL` to `DOMAIN_LEVEL_1_14` in `server/lib/src/constants/mod.rs` in a checkout that you don't commit from,
-then run `SCIM_OUTBOUND_REHEARSAL=1 pnpm test:kanidmd provisioning` or `pnpm dev:server`. By default `admin`
-and `idm_admin` can manage destinations, but only `idm_admin` can see the people that rules need.
+then run `SCIM_OUTBOUND_REHEARSAL=1 pnpm test:kanidmd provisioning` or `pnpm dev:server`. Members of
+`idm_scim_admins` can manage destinations. By default that is only `admin`, who can't see the people that rules need.
+The test lets `idm_admin` do both. With `pnpm dev:server`, sign in as `admin` and add `idm_admins` to `idm_scim_admins`.
 
 ### Applications
 

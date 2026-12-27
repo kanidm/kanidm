@@ -70,9 +70,16 @@ actions or tasks within Kanidm as required by modifying the memberships of these
 | `idm_radius_service_admins`  | create and reset user radius secrets, and allow users to access radius       |
 | `idm_recycle_bin_admins`     | modify and restore entries from the recycle bin                              |
 | `idm_schema_admins`          | add and modify elements of schema                                            |
+| `idm_scim_admins`            | manage the accounts that Kanidm creates in other applications. See below     |
 | `idm_service_account_admins` | create and modify service accounts                                           |
 | `idm_unix_admins`            | enable posix attributes on accounts and groups                               |
 | `idm_application_admins`     | create and modify ldap applications which use per-user application passwords |
+
+`idm_scim_admins` exists from domain level 1.14. Its members can change where accounts are sent and the access token
+that is used there. By default only `system_admins` is a member, and only `system_admins` can change the members. A
+member also needs a role that can see people and groups, which `admin` does not have. Read
+[who can manage outbound SCIM](../developers/designs/scim_outbound.md#who-can-manage-outbound-scim) before you set up a
+rule.
 
 ## Default Roles
 

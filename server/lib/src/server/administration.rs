@@ -234,9 +234,12 @@ impl QueryServerWriteTransaction<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::idm::scim_outbound::admin::{mutate_without_writer, MutationResult};
+    use crate::idm::scim_outbound::{
+        admin::{mutate_without_writer, query, MutationResult},
+        storage::Config,
+    };
     use kanidm_proto::scim_outbound::{
-        Command, DisplayOwnership, Mapping, Mutation, Proposal, RuleConfig, Source,
+        Command, DisplayOwnership, Mapping, Mutation, Proposal, Query, RuleConfig, Source,
     };
 
     const UUID_PERSON: Uuid = uuid!("a0a1c1a3-3a0c-4b46-9d2a-8f0f8c1d0001");
@@ -552,36 +555,98 @@ mod tests {
                 .scim_outbound,
             NOTHING
         );
-        let idm_admin = Identity::from_impersonate_entry_readonly(
-            read.internal_search_uuid(UUID_IDM_ADMIN).unwrap(),
+        // The group is new in an existing domain, and is protected like its peers.
+        let group = read.internal_search_uuid(UUID_IDM_SCIM_ADMINS).unwrap();
+        assert_eq!(
+            group.get_ava_refer(Attribute::Member),
+            Some(&[UUID_SYSTEM_ADMINS].into())
         );
         assert_eq!(
-            read.administration_access(&idm_admin)
-                .unwrap()
-                .scim_outbound,
-            EVERYTHING
+            group.get_ava_single_refer(Attribute::EntryManagedBy),
+            Some(UUID_SYSTEM_ADMINS)
         );
+        assert!(group
+            .get_ava_refer(Attribute::MemberOf)
+            .is_some_and(|groups| groups.contains(&UUID_IDM_HIGH_PRIVILEGE)));
         drop(read);
 
-        // Only those who can see a person can give them an account.
+        // Running the migration again keeps the members that were added.
         let mut write = server.write(duration_from_epoch_now()).await.unwrap();
-        for (uuid, expected) in [
-            (UUID_ADMIN, Err(OperationError::AccessDenied)),
-            (UUID_IDM_ADMIN, Ok(())),
-        ] {
-            let actor = Identity::from_impersonate_entry_readwrite(
-                write.internal_search_uuid(uuid).unwrap(),
-            );
-            let MutationResult::Applied {
-                destination,
+        change_scim_admins(
+            &mut write,
+            UUID_ADMIN,
+            ModifyList::new_append(Attribute::Member, Value::ReferN(UUID_IDM_ADMINS)),
+        )
+        .unwrap();
+        write.migrate_domain_1_13_to_1_14().unwrap();
+        assert_eq!(
+            write
+                .internal_search_uuid(UUID_IDM_SCIM_ADMINS)
+                .unwrap()
+                .get_ava_refer(Attribute::Member),
+            Some(&[UUID_SYSTEM_ADMINS, UUID_IDM_ADMINS].into())
+        );
+    }
+
+    /// Let a user change the members of the group that manages outbound SCIM.
+    fn change_scim_admins(
+        write: &mut QueryServerWriteTransaction,
+        user: Uuid,
+        modlist: ModifyList<ModifyInvalid>,
+    ) -> Result<(), OperationError> {
+        let ident =
+            Identity::from_impersonate_entry_readwrite(write.internal_search_uuid(user).unwrap());
+        write.modify(&ModifyEvent::new_impersonate_identity(
+            ident,
+            filter!(f_eq(
+                Attribute::Uuid,
+                PartialValue::Uuid(UUID_IDM_SCIM_ADMINS)
+            )),
+            modlist,
+        ))
+    }
+
+    async fn scim_outbound_access(server: &QueryServer, user: Uuid) -> EntryTypeAccess {
+        let mut read = server.read().await.unwrap();
+        let ident =
+            Identity::from_impersonate_entry_readonly(read.internal_search_uuid(user).unwrap());
+        read.administration_access(&ident).unwrap().scim_outbound
+    }
+
+    #[qs_test(domain_level = DOMAIN_LEVEL_1_14)]
+    async fn test_scim_outbound_administrators(server: &QueryServer) {
+        let mut write = server.write(duration_from_epoch_now()).await.unwrap();
+        let ident = |write: &mut QueryServerWriteTransaction, uuid| {
+            Identity::from_impersonate_entry_readwrite(write.internal_search_uuid(uuid).unwrap())
+        };
+        let members = |write: &mut QueryServerWriteTransaction| {
+            write
+                .internal_search_uuid(UUID_IDM_SCIM_ADMINS)
+                .unwrap()
+                .get_ava_refer(Attribute::Member)
+                .cloned()
+                .unwrap()
+        };
+        let add = |uuid| ModifyList::new_append(Attribute::Member, Value::ReferN(uuid));
+        let create = || Mutation {
+            destination: None,
+            command: Command::Create {
+                name: None,
+                endpoint: Url::parse("https://scim.example.org/scim/v2").unwrap(),
+                policy: Default::default(),
+            },
+        };
+        let credential = |destination, revision| Mutation {
+            destination: Some(destination),
+            command: Command::SetCredential {
                 revision,
-            } = mutate_without_writer(&mut write, &actor, create()).unwrap()
-            else {
-                unreachable!()
-            };
+                token: "synthetic-only".into(),
+            },
+        };
+        let assign = |destination, revision, source| {
             let rule = RuleConfig {
                 name: None,
-                sources: [Source::Person(UUID_PERSON)].into(),
+                sources: [source].into(),
                 primary: Mapping::Fixed("person@example.org".into()),
                 aliases: Default::default(),
                 display_name: true,
@@ -589,7 +654,7 @@ mod tests {
                 display_ownership: DisplayOwnership::ReportOnly,
                 retired: false,
             };
-            let apply = Mutation {
+            Mutation {
                 destination: Some(destination),
                 command: Command::Apply {
                     proposal: Proposal {
@@ -599,11 +664,212 @@ mod tests {
                     },
                     confirmation: None,
                 },
-            };
-            assert_eq!(
-                mutate_without_writer(&mut write, &actor, apply).map(|_| ()),
-                expected
-            );
+            }
+        };
+        write
+            .internal_create(vec![
+                person("person", UUID_PERSON),
+                person("other_person", UUID_OTHER_PERSON),
+                entry_init!(
+                    (Attribute::Class, EntryClass::Object.to_value()),
+                    (Attribute::Class, EntryClass::Group.to_value()),
+                    (Attribute::Name, Value::new_iname("team")),
+                    (Attribute::Uuid, Value::Uuid(UUID_TEAM)),
+                    (Attribute::Member, Value::ReferN(UUID_PERSON))
+                ),
+            ])
+            .unwrap();
+
+        // `admin` can set up a destination, but can't see the person that a rule needs.
+        let admin = ident(&mut write, UUID_ADMIN);
+        let MutationResult::Applied {
+            destination,
+            revision,
+        } = mutate_without_writer(&mut write, &admin, create()).unwrap()
+        else {
+            unreachable!()
+        };
+        assert!(matches!(
+            mutate_without_writer(
+                &mut write,
+                &admin,
+                assign(destination, revision, Source::Person(UUID_PERSON))
+            ),
+            Err(OperationError::AccessDenied)
+        ));
+        let before = Config::read(&mut write, destination).unwrap();
+
+        write.commit().unwrap();
+
+        // `idm_admin` can see the person, but not the destination.
+        assert_eq!(scim_outbound_access(server, UUID_IDM_ADMIN).await, NOTHING);
+        let mut write = server.write(duration_from_epoch_now()).await.unwrap();
+        let idm_admin = ident(&mut write, UUID_IDM_ADMIN);
+        assert!(catalog::list(&mut write, &idm_admin)
+            .unwrap()
+            .destinations
+            .is_empty());
+        assert!(query(
+            &mut write,
+            &idm_admin,
+            destination,
+            Query::Status,
+            duration_from_epoch_now()
+        )
+        .is_err());
+        assert!(matches!(
+            mutate_without_writer(&mut write, &idm_admin, create()),
+            Err(OperationError::AccessDenied)
+        ));
+        for mutation in [
+            credential(destination, revision),
+            assign(destination, revision, Source::Person(UUID_PERSON)),
+        ] {
+            assert!(matches!(
+                mutate_without_writer(&mut write, &idm_admin, mutation),
+                Err(OperationError::NoMatchingEntries)
+            ));
+        }
+        assert_eq!(Config::read(&mut write, destination).unwrap(), before);
+        assert_eq!(
+            catalog::list(&mut write, &admin)
+                .unwrap()
+                .destinations
+                .len(),
+            1
+        );
+
+        // Neither those who manage people and groups, nor the members themselves, can add
+        // anybody or choose who manages the group. Only system administrators choose its members.
+        write
+            .internal_modify_uuid(UUID_IDM_GROUP_ADMINS, &add(UUID_PERSON))
+            .unwrap();
+        write
+            .internal_modify_uuid(UUID_IDM_SCIM_ADMINS, &add(UUID_OTHER_PERSON))
+            .unwrap();
+        let unchanged = members(&mut write);
+        for user in [UUID_IDM_ADMIN, UUID_PERSON, UUID_OTHER_PERSON] {
+            for modlist in [
+                add(UUID_IDM_ADMINS),
+                ModifyList::new_remove(Attribute::Member, PartialValue::Refer(UUID_SYSTEM_ADMINS)),
+                ModifyList::new_purge_and_set(
+                    Attribute::EntryManagedBy,
+                    Value::Refer(UUID_IDM_ADMINS),
+                ),
+            ] {
+                assert!(matches!(
+                    change_scim_admins(&mut write, user, modlist),
+                    Err(OperationError::AccessDenied | OperationError::NoMatchingEntries)
+                ));
+            }
+        }
+        assert_eq!(members(&mut write), unchanged);
+        change_scim_admins(
+            &mut write,
+            UUID_ADMIN,
+            ModifyList::new_remove(Attribute::Member, PartialValue::Refer(UUID_OTHER_PERSON)),
+        )
+        .unwrap();
+        write
+            .internal_modify_uuid(
+                UUID_IDM_GROUP_ADMINS,
+                &ModifyList::new_remove(Attribute::Member, PartialValue::Refer(UUID_PERSON)),
+            )
+            .unwrap();
+        change_scim_admins(&mut write, UUID_ADMIN, add(UUID_IDM_ADMINS)).unwrap();
+        assert_eq!(
+            members(&mut write),
+            [UUID_SYSTEM_ADMINS, UUID_IDM_ADMINS].into()
+        );
+
+        write.commit().unwrap();
+
+        // Then `idm_admin` can do all of it, but still can't choose the members.
+        assert_eq!(
+            scim_outbound_access(server, UUID_IDM_ADMIN).await,
+            EVERYTHING
+        );
+        let mut write = server.write(duration_from_epoch_now()).await.unwrap();
+        let idm_admin = ident(&mut write, UUID_IDM_ADMIN);
+        let MutationResult::Applied {
+            destination,
+            revision,
+        } = mutate_without_writer(&mut write, &idm_admin, create()).unwrap()
+        else {
+            unreachable!()
+        };
+        let MutationResult::Applied { revision, .. } =
+            mutate_without_writer(&mut write, &idm_admin, credential(destination, revision))
+                .unwrap()
+        else {
+            unreachable!()
+        };
+        mutate_without_writer(
+            &mut write,
+            &idm_admin,
+            assign(destination, revision, Source::Person(UUID_PERSON)),
+        )
+        .unwrap();
+        let before = Config::read(&mut write, destination).unwrap();
+        assert_eq!(before.rules.len(), 1);
+        assert!(change_scim_admins(&mut write, UUID_IDM_ADMIN, add(UUID_OTHER_PERSON)).is_err());
+
+        // Taking the group away ends it at once.
+        change_scim_admins(
+            &mut write,
+            UUID_ADMIN,
+            ModifyList::new_remove(Attribute::Member, PartialValue::Refer(UUID_IDM_ADMINS)),
+        )
+        .unwrap();
+        write.commit().unwrap();
+        assert_eq!(scim_outbound_access(server, UUID_IDM_ADMIN).await, NOTHING);
+
+        let mut write = server.write(duration_from_epoch_now()).await.unwrap();
+        let idm_admin = ident(&mut write, UUID_IDM_ADMIN);
+        assert!(matches!(
+            mutate_without_writer(
+                &mut write,
+                &idm_admin,
+                credential(destination, before.revision)
+            ),
+            Err(OperationError::NoMatchingEntries)
+        ));
+        assert_eq!(Config::read(&mut write, destination).unwrap(), before);
+
+        // Any other member needs the roles that can see the people and groups of a rule.
+        change_scim_admins(&mut write, UUID_ADMIN, add(UUID_OTHER_PERSON)).unwrap();
+        for (role, person, team) in [
+            (UUID_IDM_SCIM_ADMINS, false, false),
+            (UUID_IDM_GROUP_ADMINS, false, false),
+            (UUID_IDM_PEOPLE_ADMINS, true, true),
+        ] {
+            // These add up.
+            write
+                .internal_modify_uuid(role, &add(UUID_OTHER_PERSON))
+                .unwrap();
+            let member = ident(&mut write, UUID_OTHER_PERSON);
+            for (source, allowed) in [
+                (Source::Person(UUID_PERSON), person),
+                (Source::Group(UUID_TEAM), team),
+            ] {
+                let MutationResult::Applied {
+                    destination,
+                    revision,
+                } = mutate_without_writer(&mut write, &member, create()).unwrap()
+                else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    mutate_without_writer(
+                        &mut write,
+                        &member,
+                        assign(destination, revision, source)
+                    )
+                    .is_ok(),
+                    allowed,
+                    "{role} {source:?}"
+                );
+            }
         }
     }
 }

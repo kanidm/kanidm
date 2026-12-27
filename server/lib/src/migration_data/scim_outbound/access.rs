@@ -14,6 +14,23 @@ pub(crate) const GROUP: &str = "scimoutboundgroup";
 pub(crate) const ROUTING: &str = "scimoutboundrouting";
 pub(crate) const DISPLAY: &str = "scimoutbounddisplay";
 
+/// The only receiver of these permissions. System administrators choose its members, so
+/// that `idm_admins` can't add themselves.
+pub(crate) fn administrators() -> EntryInitNew {
+    entry_init_fn([
+        (Attribute::Class, EntryClass::Object.to_value()),
+        (Attribute::Class, EntryClass::Group.to_value()),
+        (Attribute::Uuid, Value::Uuid(UUID_IDM_SCIM_ADMINS)),
+        (Attribute::Name, Value::new_iname("idm_scim_admins")),
+        (
+            Attribute::Description,
+            Value::new_utf8s("Builtin Outbound SCIM Administration Group."),
+        ),
+        (Attribute::EntryManagedBy, Value::Refer(UUID_SYSTEM_ADMINS)),
+        (Attribute::Member, Value::ReferN(UUID_SYSTEM_ADMINS)),
+    ])
+}
+
 fn search_profile(
     uuid: Uuid,
     name: &str,
@@ -52,11 +69,8 @@ fn search_profile(
         (Attribute::Description, Value::new_utf8s(description)),
         (
             Attribute::AcpReceiverGroup,
-            Value::ReferN(UUID_SYSTEM_ADMINS),
+            Value::ReferN(UUID_IDM_SCIM_ADMINS),
         ),
-        // As for OAuth2 clients and applications. They can see the people and groups that a
-        // rule needs, which system administrators can't by default.
-        (Attribute::AcpReceiverGroup, Value::ReferN(UUID_IDM_ADMINS)),
         (Attribute::AcpTargetScope, Value::JsonFilt(scope)),
     ]);
     for right in rights {

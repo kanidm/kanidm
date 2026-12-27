@@ -175,8 +175,8 @@ export class Accounts {
     await this.#send("POST", "/v1/group", { attrs: { name: [name], member: members } });
   }
 
-  /** Add an account to a group, such as one that lets it administer others. */
-  async addToGroup({ username }: Login, group: string): Promise<void> {
+  /** Add an account or a group to a group, such as one that lets it administer others. */
+  async addToGroup({ username }: Pick<Login, "username">, group: string): Promise<void> {
     await this.#send("POST", `/v1/group/${group}/_attr/member`, [username]);
   }
 

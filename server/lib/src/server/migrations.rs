@@ -1104,6 +1104,11 @@ impl QueryServerWriteTransaction<'_> {
         }
         self.migrate_schema_1_14()?;
         self.reload()?;
+        self.internal_migrate_or_create(migration_data::scim_outbound::access::administrators())?;
+        self.internal_modify_uuid(
+            UUID_IDM_HIGH_PRIVILEGE,
+            &ModifyList::new_append(Attribute::Member, Value::ReferN(UUID_IDM_SCIM_ADMINS)),
+        )?;
         for profile in migration_data::scim_outbound::access::profiles().into_iter() {
             self.internal_migrate_or_create(profile)?;
         }

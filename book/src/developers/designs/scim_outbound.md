@@ -131,11 +131,56 @@ routing or disclosure of directory data to that destination.
 | Manage membership or edit a person                                  | Preserve existing group delegation, approval requirements and attribute permissions. These grant no permission to configure provisioning.    |
 | View status, explain or reconcile                                   | Check status and source visibility for explanations. Require separate retry authority for reconciliation.                                    |
 
-At domain level 1.14, `system_admins` and `idm_admins` hold every destination permission, as they do for OAuth2
-clients. The permissions make no person or group visible. A rule still accepts only sources that the caller can see, so
-the default `admin` account can configure a destination but cannot add a person. `idm_admin` can do both. To separate
-these duties, change the receivers of the outbound SCIM access control profiles. As with other built-in profiles, a
-migration that sets them again also restores these defaults, so check them after an upgrade.
+#### Who can manage outbound SCIM
+
+At domain level 1.14, the built-in group `idm_scim_admins` holds every destination permission. No other group has any of
+them. Its members can:
+
+- create, rename and pause destinations, and turn on or recover those with rules whose people and groups they can see
+- change the address and the access token of a destination, and choose the server that sends the changes
+- create, change, approve and retire rules, which decide who gets an account and which data leaves the directory
+- see the status of destinations, and of the accounts of people whom they can see, but never a saved token
+
+Treat membership as a high privilege. A member who changes the address of a destination decides where the data of its
+people goes. The group is in `idm_high_privilege`, like other groups for administrators.
+
+`system_admins` is the only member by default, so the `admin` account can manage destinations. By default only
+`system_admins` can add or remove members. `idm_admins` is not a member and can't add itself. To let `idm_admins` manage
+outbound SCIM, add it as `admin`:
+
+```bash
+kanidm group add-members idm_scim_admins idm_admins --name admin
+```
+
+Other groups and single accounts are added in the same way. Everybody in an added group gets these rights, so whoever
+can change that group's members then also decides who has them.
+
+Don't add a group that a rule uses. Everybody and every group in `idm_scim_admins` has high privilege, and a rule can't
+use people or groups with high privilege. New accounts and updates from that rule would be held. Use a separate group
+for the administrators.
+
+**A member also needs a role that can see people and groups.** Membership of `idm_scim_admins` makes none of them
+visible, and a rule only accepts people and groups that the member can see. The default `admin` account can't see
+people. It can set up a destination, but can't add a person to a rule. Before setting up rules, do one of the following:
+
+- Add `idm_admins` to `idm_scim_admins`. The `idm_admin` account can then do all of it.
+- Add a person or group that already has a role such as `idm_people_admins` or `idm_group_admins`. The first can see
+  people, and the second can see groups. A rule for the members of a group needs both.
+
+Rules depend on the continued access of those who approved them. If they leave `idm_scim_admins`, new accounts and
+updates that need their approval are held until another member approves the rules again, or until they are a member
+again.
+
+To separate these duties further, change the receivers of the outbound SCIM access control profiles. As with other
+built-in groups and profiles, a migration that sets them again restores the default receivers and adds `system_admins`
+to the group again. It keeps the members that were added. Check both after an upgrade.
+
+Two points matter when a domain is raised to level 1.14:
+
+- An existing entry with the name `idm_scim_admins` prevents it. Nothing changes, and it works once that entry has
+  another name.
+- With several replicas, wait until all of them have the new level and have replicated before you change the members.
+  Each replica creates the group, and only the members of the one that was created first are kept.
 
 ### Destination policy API handoff
 

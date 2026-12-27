@@ -88,6 +88,9 @@ pub const UUID_ACCOUNT_SIGNUP_FEATURE: Uuid = uuid!("00000000-0000-0000-0000-000
 pub const UUID_IDM_PEOPLE_SELF_DISPLAY_NAME_WRITE: Uuid =
     uuid!("00000000-0000-0000-0000-000000000061");
 
+// Beside the outbound SCIM access controls, so that it can't collide with a later upstream group.
+pub const UUID_IDM_SCIM_ADMINS: Uuid = uuid!("00000000-0000-0000-0000-9a2542639613");
+
 //
 pub const UUID_IDM_HIGH_PRIVILEGE: Uuid = uuid!("00000000-0000-0000-0000-000000001000");
 

@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { CLIENT_ORIGIN, LOCK_PORT } from "../../dev/settings.ts";
 import type { Status, Summary } from "../../src/api/scimOutbound.ts";
-import { expect, logins, test } from "./accounts.ts";
+import { expect, logins, test, uniqueName } from "./accounts.ts";
 import { button, field, heading, signIn, unlock } from "./pages.ts";
 
 // Run only with a kanidmd that has the schema for outbound SCIM, which is not released. The README
@@ -38,8 +38,10 @@ async function signOut(page: Page) {
   await expect(page.getByRole("heading", { name: "You're signed out" })).toBeVisible();
 }
 
-test("somebody with permission can manage a destination, and an unlocked person cannot", async ({
+test("members of idm_scim_admins can manage a destination, and others cannot", async ({
   page,
+  accounts,
+  administrator: domainAdministrator,
 }) => {
   const { administrator, person } = logins();
   const dialog = page.getByRole("dialog");
@@ -50,8 +52,23 @@ test("somebody with permission can manage a destination, and an unlocked person 
   // The harness holds this loopback port and closes every incoming connection.
   const endpoint = `https://127.0.0.1:${LOCK_PORT}/scim/v2`;
 
+  // By default this administrator is not a member, and can't join.
+  await signIn(page, administrator);
+  await expect(page.getByRole("link", { name: "People", exact: true }).first()).toBeVisible();
+  await expect(link).toHaveCount(0);
+  expect(await readList(page)).toEqual([]);
+  const post = async (url: string, data: unknown) =>
+    (await page.request.post(url, { headers, data: JSON.stringify(data) })).status();
+  const creation = { destination: null, command: { create: { endpoint, policy: POLICY } } };
+  expect(await post(api, creation)).toBe(403);
+  const members = "/v1/group/idm_scim_admins/_attr/member";
+  expect(await post(members, ["idm_admins"])).toBe(403);
+  await signOut(page);
+  await domainAdministrator.addToGroup({ username: "idm_admins" }, "idm_scim_admins");
+
   await signIn(page, administrator);
   await link.click();
+  await expect(main).toContainText("No destinations yet");
   await button(page, "New destination").click();
   await field(page, "Name").fill("Rehearsal");
   await field(page, "SCIM address").fill(endpoint);
@@ -135,7 +152,9 @@ test("somebody with permission can manage a destination, and an unlocked person 
     enable: { revision: before.revision, generation: before.designation!.generation },
   };
   await signOut(page);
-  await signIn(page, person);
+  // Other tests enter wrong passwords for Alice, which lock that account for a moment.
+  const outsider = await accounts.createWithPassword(uniqueName(), "Synthetic Person");
+  await signIn(page, outsider);
   await expect(link).toHaveCount(0);
   await page.goto(path);
   await expect(heading(page)).toHaveText("Destination not found");
@@ -159,7 +178,7 @@ test("somebody with permission can manage a destination, and an unlocked person 
     );
   expect(await attempt()).toBe(403);
   await button(page, "Unlock editing").click();
-  await unlock(page, person);
+  await unlock(page, outsider);
   await expect(heading(page)).toHaveText("Destination not found");
   expect(await attempt()).toBe(404);
 
