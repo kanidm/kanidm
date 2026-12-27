@@ -873,6 +873,18 @@ async fn static_resource_indicator_restricts_access_token_audience(rsclient: &Ka
 
         if !with_openid {
             let access_token = refreshed.access_token.as_str();
+            // Removing the URI alone only blocks this session until the URI returns.
+            rsclient
+                .idm_oauth2_client_remove_resource(TEST_INTEGRATION_RS_ID, RESOURCE)
+                .await
+                .unwrap();
+            assert!(!introspect(access_token).await.active);
+            rsclient
+                .idm_oauth2_client_add_resource(TEST_INTEGRATION_RS_ID, RESOURCE)
+                .await
+                .unwrap();
+            assert!(introspect(access_token).await.active);
+
             rsclient
                 .idm_oauth2_client_remove_resource(TEST_INTEGRATION_RS_ID, RESOURCE)
                 .await

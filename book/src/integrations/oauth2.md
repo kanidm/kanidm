@@ -439,8 +439,10 @@ offline can still accept it until expiry. Re-adding the same URI can make unexpi
 
 To revoke a manually configured client's OAuth2 session, send an unexpired access or refresh token from that session as
 a form field named `token` in a `POST` to the discovery document's `revocation_endpoint` (`/oauth2/token/revoke`).
-Send the request to a replica known to hold that session. Repeat for each affected session. Confirm the
-revocation on the person's session record and let it replicate before re-adding the URI. Neither a successful
+Send the request to a replica known to hold that session. Repeat for each affected session. With permission to
+read the person's OAuth2 sessions, use `GET /v1/person/{id}/_oauth2_sessions?include_inactive=true`
+and check the matching session's `revoked` timestamp. Let the change replicate before re-adding the URI.
+Manual sessions do not list the resource URI, so use the session ID to identify the record. Neither a successful
 HTTP response nor inactive introspection while the URI is absent proves that the revocation was recorded.
 
 If you cannot verify revocation, keep the URI removed until all affected tokens expire, including refresh tokens
