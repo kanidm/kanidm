@@ -814,14 +814,10 @@ async fn oauth2_fixture_router_with_state(
     };
     let router = oauth2::route_setup(state.clone(), ServerRole::WriteReplica)
         .merge(api_authorise::route_setup())
-        .route(
-            "/v1/oauth2/{rs_name}/_registration",
-            axum::routing::post(oauth2_registration::mutate),
-        )
-        .route(
-            "/v1/oauth2/{rs_name}/_registration/_query",
-            axum::routing::post(oauth2_registration::query),
-        )
+        .merge(v1::route_setup(state.clone()).layer(from_fn_with_state(
+            state.origin.clone(),
+            middleware::origin_check::origin_check_layer,
+        )))
         .with_state(state.clone())
         .layer(axum::Extension(middleware::KOpId {
             eventid: Uuid::new_v4(),

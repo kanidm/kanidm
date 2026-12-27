@@ -2943,12 +2943,12 @@ pub async fn applinks_get(
         (status=200, body=AdministrationAccess, content_type=APPLICATION_JSON),
         ApiResponseWithout200,
     ),
-    security(("token_jwt" = [])),
+    security(("token_jwt" = []), ("bearer_cookie" = [])),
     tag = "self",
     operation_id = "self_administration_get",
 )]
-/// Which types of entries you can see and create. This only tells a client what to offer, and
-/// every operation is checked by itself.
+/// Discover administrative access and whether dynamic registration administration is installed.
+/// Each administration operation checks access independently.
 pub async fn administration_get(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,

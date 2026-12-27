@@ -2231,6 +2231,7 @@ async fn administration_needs_authority(idms: &IdmServer, _delayed: &mut IdmServ
     assert!(!is_active(idms, &tokens, ct).await);
     let page = list(idms, &logins.admin, None, true, None, 10, ct).await;
     assert_eq!(page.grants.first().unwrap().state, GrantState::Blocked);
+    assert!(page.registrations.first().unwrap().can_revoke);
 
     // Say that there is more, without naming what the caller can't see.
     change_eligible(idms, &logins, generation, [STAFF], [], ct).await;
@@ -2244,6 +2245,16 @@ async fn administration_needs_authority(idms: &IdmServer, _delayed: &mut IdmServ
 async fn grants_can_be_reviewed_and_revoked(idms: &IdmServer, _delayed: &mut IdmServerDelayed) {
     let ct = duration_from_epoch_now();
     let logins = setup(idms, ct).await;
+    let admin = ident(idms, &logins.admin, ct).await;
+    assert!(
+        idms.proxy_read()
+            .await
+            .unwrap()
+            .qs_read
+            .administration_access(&admin)
+            .unwrap()
+            .dynamic_registration_available
+    );
     enable(idms, &logins, SERVICE, [SAM, ROBIN], ct).await;
     let (a, b) = (register(idms, ct).await, register(idms, ct).await);
     let a_id = registration_of(&a);
@@ -2258,8 +2269,10 @@ async fn grants_can_be_reviewed_and_revoked(idms: &IdmServer, _delayed: &mut Idm
     assert_eq!(first.grants.len(), 2);
     let summary = first.registrations.first().unwrap();
     assert_eq!((summary.people, summary.grants), (2, 3));
+    assert!(summary.can_revoke);
     let second = list(idms, &logins.admin, Some(a_id), false, first.next, 2, ct).await;
     assert_eq!(second.grants.len(), 1);
+    assert_eq!(second.registrations, first.registrations);
     assert!(second.next.is_none() && !second.partial);
     let reviewed: BTreeSet<Uuid> = first
         .grants
@@ -2286,7 +2299,38 @@ async fn grants_can_be_reviewed_and_revoked(idms: &IdmServer, _delayed: &mut Idm
         Err(OperationError::AccessDenied)
     ));
     assert!(is_active(idms, &sam_a, ct).await && is_active(idms, &robin_a, ct).await);
+    modify(idms, UUID_IDM_PEOPLE_PII_READ, join(ADMIN), ct).await;
+    let read_only_access = list(idms, &logins.admin, Some(a_id), false, None, 2, ct).await;
+    let summary = read_only_access.registrations.first().unwrap();
+    assert_eq!((summary.people, summary.grants), (2, 3));
+    assert!(!summary.can_revoke);
+    assert!(matches!(
+        mutate(idms, &logins.admin, SERVICE, revoke(&reviewed), ct).await,
+        Err(OperationError::AccessDenied)
+    ));
+    assert!(is_active(idms, &sam_a, ct).await && is_active(idms, &robin_a, ct).await);
+    modify(idms, UUID_IDM_PEOPLE_PII_READ, leave(ADMIN), ct).await;
     modify(idms, UUID_IDM_PEOPLE_ADMINS, join(ADMIN), ct).await;
+
+    let filtered = Query::Grants {
+        registration: Some(a_id),
+        person: Some(SAM),
+        include_inactive: false,
+        after: None,
+        limit: 1,
+    };
+    let locked = ident(idms, &logins.admin, ct)
+        .await
+        .project_with_scope(AccessScope::ReadOnly);
+    let mut tx = idms.proxy_read().await.unwrap();
+    let Reply::Grants(locked_page) = tx
+        .oauth2_registration_query(&locked, SERVICE, &filtered, ct)
+        .unwrap()
+    else {
+        panic!("Expected a grant page");
+    };
+    assert!(!locked_page.registrations.first().unwrap().can_revoke);
+    drop(tx);
 
     // People see their own grants next to the manual sessions, and can end one.
     let sessions = own_sessions(idms, &logins.sam, ct).await;
@@ -2327,6 +2371,7 @@ async fn grants_can_be_reviewed_and_revoked(idms: &IdmServer, _delayed: &mut Idm
     assert!(is_active(idms, &sam_b, ct).await && is_active(idms, &manual, ct).await);
     let history = list(idms, &logins.admin, Some(a_id), true, None, 10, ct).await;
     assert_eq!(history.grants.len(), 3);
+    assert!(!history.registrations.first().unwrap().can_revoke);
     assert!(history
         .grants
         .iter()
@@ -2338,6 +2383,44 @@ async fn grants_can_be_reviewed_and_revoked(idms: &IdmServer, _delayed: &mut Idm
         .await
         .is_err());
     assert!(is_active(idms, &fresh, ct).await);
+
+    // The visible filter and count remain the same when another holder's grants are hidden.
+    let fresh_robin = connect(idms, &logins.robin, &a, ct).await;
+    let Ok(Reply::Grants(visible)) = query(idms, &logins.admin, &filtered, ct).await else {
+        panic!("Expected a grant page");
+    };
+    assert!(visible.registrations.first().unwrap().can_revoke);
+    let mut tx = idms.proxy_write(ct).await.unwrap();
+    tx.qs_write
+        .internal_modify_uuid(
+            UUID_IDM_ACP_PEOPLE_READ_V1,
+            &ModifyList::new_purge_and_set(
+                Attribute::AcpTargetScope,
+                Value::JsonFilt(kanidm_proto::internal::Filter::Eq(
+                    Attribute::Uuid.to_string(),
+                    SAM.to_string(),
+                )),
+            ),
+        )
+        .unwrap();
+    tx.commit().unwrap();
+    let Ok(Reply::Grants(hidden)) = query(idms, &logins.admin, &filtered, ct).await else {
+        panic!("Expected a grant page");
+    };
+    assert!(hidden.partial);
+    let summary = hidden.registrations.first().unwrap();
+    assert_eq!((summary.people, summary.grants), (1, 1));
+    assert!(!summary.can_revoke);
+    assert_eq!(hidden.grants[0].person, SAM);
+    assert!(!serde_json::to_string(&hidden)
+        .unwrap()
+        .contains(&ROBIN.to_string()));
+    let reviewed = set([introspect(idms, &fresh, ct).await.jti]);
+    assert!(matches!(
+        mutate(idms, &logins.admin, SERVICE, revoke(&reviewed), ct).await,
+        Err(OperationError::AccessDenied)
+    ));
+    assert!(is_active(idms, &fresh, ct).await && is_active(idms, &fresh_robin, ct).await);
 }
 
 #[idm_test(oauth2_dcr_test_fixture = true)]

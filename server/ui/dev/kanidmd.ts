@@ -16,6 +16,7 @@ import {
   CA_FILE,
   CERT_FILE,
   CLIENT_ORIGIN,
+  CLIENT_PORT,
   KEY_FILE,
   LOCK_PORT,
   LOGINS_FILE,
@@ -28,6 +29,7 @@ import {
 
 const REPOSITORY = join(import.meta.dirname, "..", "..", "..");
 const CONFIG_FILE = join(STATE_DIR, "server.toml");
+const MANIFEST = ["--manifest-path", join(REPOSITORY, "Cargo.toml")];
 
 const CONFIG = `
 version = "2"
@@ -51,36 +53,117 @@ const env = Object.fromEntries(
 let isStopping = false;
 let running: ChildProcess[] = [];
 
-function cargo(args: string[], stdout: "inherit" | "pipe"): ChildProcess {
+function startProcess(
+  command: string,
+  args: string[],
+  stdout: "inherit" | "pipe",
+  {
+    stdin = "ignore",
+    overrides = {},
+  }: { stdin?: "ignore" | "pipe"; overrides?: NodeJS.ProcessEnv } = {},
+): ChildProcess {
   if (isStopping) {
     throw new Error("Stopped");
   }
-  const manifest = ["--manifest-path", join(REPOSITORY, "Cargo.toml")];
-  const child = spawn(
-    "cargo",
-    ["run", "--quiet", "--locked", ...manifest, "-p", "daemon", "--bin", "kanidmd", "--", ...args],
-    { cwd: STATE_DIR, env, stdio: ["ignore", stdout, "inherit"] },
-  );
+  const child = spawn(command, args, {
+    cwd: STATE_DIR,
+    env: { ...env, ...overrides },
+    stdio: [stdin, stdout, "inherit"],
+  });
   running.push(child);
   child.once("close", () => (running = running.filter((other) => other !== child)));
   return child;
 }
 
-function stop(): void {
-  isStopping = true;
-  running.forEach((child) => child.kill("SIGTERM"));
+function stopChild(child: ChildProcess): void {
+  if (child.stdin) {
+    child.stdin.destroy();
+  } else {
+    child.kill("SIGTERM");
+  }
 }
 
-/** Run a kanidmd command to completion, and return its output. */
-async function kanidmd(...args: string[]): Promise<string> {
-  const child = cargo([...args, "-c", CONFIG_FILE], "pipe");
+function stop(): void {
+  isStopping = true;
+  running.forEach(stopChild);
+}
+
+function daemon(args: string[], stdout: "inherit" | "pipe"): ChildProcess {
+  return startProcess(
+    "cargo",
+    ["run", "--quiet", "--locked", ...MANIFEST, "-p", "daemon", "--bin", "kanidmd", "--", ...args],
+    stdout,
+  );
+}
+
+interface CargoArtifact {
+  reason?: string;
+  profile?: { test?: boolean };
+  target?: { name?: string };
+  executable?: string | null;
+}
+
+async function startServer(): Promise<ChildProcess> {
+  if (process.env["DCR_REHEARSAL"] !== "1") {
+    return daemon(["server", "-c", CONFIG_FILE], "inherit");
+  }
+  // Compile first so SIGTERM can cancel Cargo independently of the fixture's stdin.
+  const build = startProcess(
+    "cargo",
+    [
+      "test",
+      "--quiet",
+      "--locked",
+      ...MANIFEST,
+      "-p",
+      "kanidmd_core",
+      "--lib",
+      "--no-run",
+      "--message-format=json-render-diagnostics",
+    ],
+    "pipe",
+  );
+  const output = await readOutput(build, "Building the DCR browser fixture");
+  for (const line of output.trim().split("\n")) {
+    const artifact: CargoArtifact = JSON.parse(line);
+    if (
+      artifact.reason === "compiler-artifact" &&
+      artifact.target?.name === "kanidmd_core" &&
+      artifact.profile?.test &&
+      artifact.executable
+    ) {
+      // This exact ignored test runs in its own process. Closing stdin stops the fixture.
+      return startProcess(
+        artifact.executable,
+        ["--ignored", "--exact", "dcr_browser_rehearsal::serve"],
+        "inherit",
+        {
+          stdin: "pipe",
+          overrides: {
+            DCR_BROWSER_SERVER_PORT: String(SERVER_PORT),
+            DCR_BROWSER_CLIENT_PORT: String(CLIENT_PORT),
+          },
+        },
+      );
+    }
+  }
+  throw new Error("Cargo did not report a DCR browser fixture executable");
+}
+
+async function readOutput(child: ChildProcess, action: string): Promise<string> {
   let output = "";
   child.stdout?.setEncoding("utf8").on("data", (data: string) => (output += data));
   const [code] = await once(child, "close");
   if (code !== 0) {
-    throw new Error(`"kanidmd ${args.join(" ")}" failed`);
+    throw new Error(`${action} failed`);
   }
   return output;
+}
+
+/** Run a kanidmd command to completion, and return its output. */
+function kanidmd(...args: string[]): Promise<string> {
+  const child = daemon([...args, "-c", CONFIG_FILE], "pipe");
+  return readOutput(child, `"kanidmd ${args.join(" ")}"`);
 }
 
 async function isRunning(ca: string): Promise<boolean> {
@@ -122,7 +205,7 @@ async function run(): Promise<void> {
   await kanidmd("cert-generate");
   const ca = await readFile(CA_FILE, "utf8");
 
-  const server = cargo(["server", "-c", CONFIG_FILE], "inherit");
+  const server = await startServer();
   const stopped = once(server, "close");
 
   try {
@@ -149,7 +232,7 @@ async function run(): Promise<void> {
     await writeFile(LOGINS_FILE, JSON.stringify(logins, null, 2), { mode: 0o600 });
     console.log(`Ready. The names and passwords of the accounts are in ${LOGINS_FILE}`);
   } catch (error) {
-    server.kill("SIGTERM");
+    stopChild(server);
     throw error;
   } finally {
     await stopped;

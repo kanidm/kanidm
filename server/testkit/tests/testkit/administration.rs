@@ -129,7 +129,8 @@ fn access(
         "oauth2_client": { "view": oauth2_client.0, "create": oauth2_client.1 },
         "service_account": { "view": service_account.0, "create": service_account.1 },
         "custom_field": { "view": false, "create": false },
-        "scim_outbound": { "view": false, "create": false }
+        "scim_outbound": { "view": false, "create": false },
+        "dynamic_registration_available": false
     })
 }
 

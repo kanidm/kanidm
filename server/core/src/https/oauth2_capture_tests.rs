@@ -3,7 +3,9 @@ use super::*;
 use kanidm_proto::{
     internal::{COOKIE_AUTHORISE, COOKIE_BEARER_TOKEN},
     oauth2::{AuthorisationRequest, DpopJktCapture},
-    oauth2_registration::{Command, DynamicProfile, RegistrationResponse},
+    oauth2_registration::{
+        Command, Cursor, DynamicProfile, GrantPage, GrantState, Query, RegistrationResponse, Reply,
+    },
 };
 use kanidmd_lib::{
     idm::oauth2::{
@@ -256,6 +258,176 @@ impl HttpFixture {
         };
         request.send().await.unwrap()
     }
+}
+
+#[tokio::test]
+async fn dynamic_registration_administration_reviews_all_grants() {
+    let http = HttpFixture::new().await;
+    let now = duration_from_epoch_now();
+    let parent = "20b251c4-f496-4b05-9429-71296e73ce05";
+    let administration = format!("{}/v1/oauth2/{parent}/_registration", http.url);
+    let admin_cookie = format!("{COOKIE_BEARER_TOKEN}={}", http.admin);
+    let same_origin = "https://idm.example.com";
+
+    let access = http
+        .client
+        .get(format!("{}/v1/self/_administration", http.url))
+        .header("cookie", &admin_cookie)
+        .header("origin", same_origin)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(access.status(), 200);
+    let access: JsonValue = access.json().await.unwrap();
+    assert_eq!(access["dynamic_registration_available"], true);
+
+    let client = http.fixture.enable_and_register(&http.server, now).await;
+    for _ in 0..100 {
+        http.fixture.bound_request(&http.server, &client, now).await;
+    }
+    http.fixture
+        .bound_request_with_scopes(&http.server, &client, "email", now)
+        .await;
+    let sessions = http.fixture.sessions(&http.server).await;
+    assert_eq!(sessions.len(), 101);
+    let grant = sessions
+        .values()
+        .find_map(|row| row.dynamic.as_ref())
+        .unwrap();
+    let registration = grant.registration;
+    let set_scopes = Command::SetScopes {
+        generation: grant.generation,
+        scopes: BTreeSet::from(["read".to_string()]),
+    };
+
+    let post_query = |cookie: &str, origin: &str, after: Option<Cursor>, include_inactive| {
+        http.client
+            .post(format!("{administration}/_query"))
+            .header("cookie", cookie)
+            .header("origin", origin)
+            .json(&Query::Grants {
+                registration: Some(registration),
+                person: None,
+                include_inactive,
+                after,
+                limit: 100,
+            })
+    };
+    let post_command = |cookie: &str, origin: &str, command: &Command| {
+        http.client
+            .post(&administration)
+            .header("cookie", cookie)
+            .header("origin", origin)
+            .json(command)
+    };
+    async fn send(request: reqwest::RequestBuilder, status: u16) -> Response {
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), status);
+        response
+    }
+    async fn page(request: reqwest::RequestBuilder) -> GrantPage {
+        let response = send(request, 200).await;
+        assert_eq!(
+            response.headers()["cache-control"],
+            "no-store, no-cache, max-age=0"
+        );
+        let Reply::Grants(page) = response.json().await.unwrap() else {
+            panic!("Expected a grants response");
+        };
+        page
+    }
+
+    let query =
+        |after, include_inactive| post_query(&admin_cookie, same_origin, after, include_inactive);
+    let command = |command: &Command| post_command(&admin_cookie, same_origin, command);
+    let cross_origin = "https://other.example.com";
+    send(post_query(&admin_cookie, cross_origin, None, true), 403).await;
+    send(post_command(&admin_cookie, cross_origin, &set_scopes), 403).await;
+    let before = page(query(None, false)).await;
+    assert_eq!(before.registrations[0].grants, 101);
+    send(command(&set_scopes), 200).await;
+    let current = page(query(None, false)).await;
+    assert_eq!(current.registrations[0].grants, 100);
+    assert!(current.registrations[0].can_revoke);
+    assert!(current.next.is_none());
+
+    let first = page(query(None, true)).await;
+    let second = page(query(first.next, true)).await;
+    assert_eq!((first.grants.len(), second.grants.len()), (100, 1));
+    assert_eq!(first.registrations, second.registrations);
+    assert_eq!(first.registrations[0].grants, 101);
+    assert!(first.registrations[0].can_revoke && second.next.is_none());
+    let all = first.grants.iter().chain(&second.grants);
+    assert_eq!(
+        all.clone()
+            .filter(|row| row.state == GrantState::Blocked)
+            .count(),
+        1
+    );
+    let reviewed: BTreeSet<_> = all.map(|row| row.grant).collect();
+    let revoke = |reviewed| Command::RevokeRegistration {
+        registration,
+        reviewed,
+    };
+
+    let locked = http
+        .fixture
+        .http_expired_admin_privileges(&http.server, now)
+        .await;
+    let locked_cookie = format!("{COOKIE_BEARER_TOKEN}={locked}");
+    let locked_page = page(post_query(&locked_cookie, same_origin, None, true)).await;
+    assert!(!locked_page.registrations[0].can_revoke);
+    send(
+        post_command(&locked_cookie, same_origin, &revoke(reviewed.clone())),
+        403,
+    )
+    .await;
+    assert!(http
+        .fixture
+        .sessions(&http.server)
+        .await
+        .values()
+        .all(|session| session.state.revoked_odt().is_none()));
+
+    http.fixture
+        .bound_request(&http.server, &client, duration_from_epoch_now())
+        .await;
+    send(command(&revoke(reviewed)), 409).await;
+    let current = http.fixture.sessions(&http.server).await;
+    assert_eq!(current.len(), 102);
+    assert!(current
+        .values()
+        .all(|session| session.state.revoked_odt().is_none()));
+
+    let first = page(query(None, true)).await;
+    let second = page(query(first.next, true)).await;
+    let reviewed: BTreeSet<_> = first
+        .grants
+        .iter()
+        .chain(&second.grants)
+        .map(|row| row.grant)
+        .collect();
+    assert_eq!(reviewed.len(), 102);
+    let revoke = revoke(reviewed);
+    let committed = send(command(&revoke), 200).await;
+    assert!(matches!(
+        committed.json::<Reply>().await.unwrap(),
+        Reply::Revoked { grants: 102, .. }
+    ));
+    let history = page(query(None, true)).await;
+    assert!(!history.registrations[0].can_revoke);
+    assert!(history
+        .grants
+        .iter()
+        .all(|row| row.state == GrantState::Revoked));
+
+    http.fixture
+        .bound_request(&http.server, &client, duration_from_epoch_now())
+        .await;
+    send(command(&revoke), 409).await;
+    let fresh = page(query(None, false)).await;
+    assert_eq!(fresh.grants.len(), 1);
+    assert_eq!(fresh.grants[0].state, GrantState::Pending);
 }
 
 #[tokio::test]

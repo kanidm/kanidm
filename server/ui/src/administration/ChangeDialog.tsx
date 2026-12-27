@@ -69,7 +69,7 @@ export function ChangeDialog({
   }
   return (
     <PageDialog title={title} description={description} onClose={close}>
-      {isLocked ? <LockedNote>{t("entries.locked")}</LockedNote> : note}
+      {isLocked && isReady !== "never" ? <LockedNote>{t("entries.locked")}</LockedNote> : note}
       <form noValidate onSubmit={submit} className="flex flex-col gap-4">
         {children}
         <DialogActions>

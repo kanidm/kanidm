@@ -31,6 +31,8 @@ mod actors;
 pub mod admin;
 pub mod config;
 mod crypto;
+#[cfg(test)]
+mod dcr_browser_rehearsal;
 mod https;
 mod interval;
 mod ldaps;
@@ -117,6 +119,7 @@ async fn setup_qs_idms(
     be: Backend,
     schema: Schema,
     config: &Configuration,
+    #[cfg(test)] dcr_browser_fixture: bool,
 ) -> Result<
     (
         QueryServer,
@@ -128,6 +131,15 @@ async fn setup_qs_idms(
     OperationError,
 > {
     let curtime = duration_from_epoch_now();
+    #[cfg(test)]
+    let (query_server, activation) = if dcr_browser_fixture {
+        let fixture =
+            dcr_browser_rehearsal::initialise_fixture(be, schema, config, curtime).await?;
+        (fixture, None)
+    } else {
+        initialise_query_server(be, schema, config, curtime).await?
+    };
+    #[cfg(not(test))]
     let (query_server, activation) = initialise_query_server(be, schema, config, curtime).await?;
 
     // We generate a SINGLE idms only!
@@ -1041,7 +1053,15 @@ async fn reindex_inner(be: Backend, schema: Schema, config: &Configuration) {
 
     debug!("Attempting to init query server ...");
 
-    let (qs, _idms, _idms_delayed, _idms_audit, _) = match setup_qs_idms(be, schema, config).await {
+    let (qs, _idms, _idms_delayed, _idms_audit, _) = match setup_qs_idms(
+        be,
+        schema,
+        config,
+        #[cfg(test)]
+        false,
+    )
+    .await
+    {
         Ok(t) => t,
         Err(e) => {
             error!("Unable to setup query server or idm server -> {:?}", e);
@@ -1538,8 +1558,22 @@ impl Drop for CoreHandle {
 
 #[allow(clippy::result_unit_err)]
 pub async fn create_server_core(
+    config: Configuration,
+    config_test: bool,
+) -> Result<CoreHandle, ()> {
+    create_server_core_inner(
+        config,
+        config_test,
+        #[cfg(test)]
+        false,
+    )
+    .await
+}
+
+async fn create_server_core_inner(
     mut config: Configuration,
     config_test: bool,
+    #[cfg(test)] dcr_browser_fixture: bool,
 ) -> Result<CoreHandle, ()> {
     config.validate_oauth2_relay().map_err(|reason| {
         error!(%reason, "Invalid oauth2_relay configuration");
@@ -1593,14 +1627,21 @@ pub async fn create_server_core(
         }
     };
     // Start the IDM server.
-    let (qs, idms, idms_delayed, idms_audit, activation) =
-        match setup_qs_idms(be, schema, &config).await {
-            Ok(t) => t,
-            Err(e) => {
-                error!("Unable to setup query server or idm server -> {:?}", e);
-                return Err(());
-            }
-        };
+    let (qs, idms, idms_delayed, idms_audit, activation) = match setup_qs_idms(
+        be,
+        schema,
+        &config,
+        #[cfg(test)]
+        dcr_browser_fixture,
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            error!("Unable to setup query server or idm server -> {:?}", e);
+            return Err(());
+        }
+    };
 
     // Any pre-start tasks here.
     if let Some(itc) = &config.integration_test_config {

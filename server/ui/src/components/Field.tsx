@@ -109,15 +109,21 @@ export function FieldTexts({
   hint,
   error,
   describedBy,
+  isLabelHidden = false,
   children,
-}: Texts & { describedBy: string | undefined; children: (props: ControlProps) => ReactNode }) {
+}: Texts & {
+  describedBy: string | undefined;
+  /** Whether only screen readers have the label. */
+  isLabelHidden?: boolean;
+  children: (props: ControlProps) => ReactNode;
+}) {
   const id = useId();
   const hintId = `${id}-hint`;
   const errorId = `${id}-error`;
   const descriptions = [error ? errorId : describedBy, hint && hintId].filter(Boolean).join(" ");
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor={id} className="font-medium">
+      <label htmlFor={id} className={isLabelHidden ? "sr-only" : "font-medium"}>
         {label}
       </label>
       {children({

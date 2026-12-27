@@ -275,7 +275,9 @@ export class MockDirectory {
         : null;
     }
     if (method === "GET" && type) {
-      return key ? this.#get(type, key, isUnlocked) : this.#search(type, url, isUnlocked);
+      return key
+        ? this.#get(type, decodeURIComponent(key), isUnlocked)
+        : this.#search(type, url, isUnlocked);
     }
     // Only the request for an image has a form.
     const body: unknown = path === "_image" ? request.postData() : request.postDataJSON();
@@ -334,7 +336,9 @@ export class MockDirectory {
   }
 
   #find(key: unknown): MockEntry | undefined {
-    return this.entries.find((entry) => entry.id === key || entry.name === key);
+    return this.entries.find((entry) =>
+      [entry.id, entry.name, `${entry.name}@example.com`].includes(String(key)),
+    );
   }
 
   #get(type: string, key: string, isUnlocked: boolean): Handler {
@@ -349,6 +353,9 @@ export class MockDirectory {
     this.filters.push(filter);
     if (this.list) {
       return this.list;
+    }
+    if (/\bspn (eq|co|sw)\b/.test(filter)) {
+      return this.#json({ invalidattribute: "spn" }, 400);
     }
     const matches = parseFilter(filter);
     const found = this.entries

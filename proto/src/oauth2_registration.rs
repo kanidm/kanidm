@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{formats::SpaceSeparator, serde_as, skip_serializing_none, StringWithSeparator};
 use std::collections::BTreeSet;
 use url::Url;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 /// The metadata of <https://www.rfc-editor.org/rfc/rfc7591.html#section-2> that affects
@@ -40,7 +41,7 @@ pub struct RegistrationResponse {
     pub application_type: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
     Status,
@@ -55,7 +56,7 @@ pub enum Query {
 }
 
 /// The position of the last grant of a page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Cursor {
     pub registration: Uuid,
@@ -64,7 +65,7 @@ pub struct Cursor {
 }
 
 /// Trusted capabilities allowed by one immutable policy generation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DynamicProfile {
     Interactive,
@@ -93,7 +94,7 @@ pub fn default_allowed_profiles() -> BTreeSet<DynamicProfile> {
 }
 
 /// Every command on an enabled policy names the generation that the caller has seen.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// Nobody is eligible until `eligible` lists a person or group.
@@ -150,7 +151,7 @@ pub enum Command {
     AllowAnonymousIntrospection,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
     Applied {
@@ -170,7 +171,7 @@ pub enum Reply {
     Grants(GrantPage),
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct Status {
     pub policy: Option<PolicyStatus>,
     /// Several replicas each enabled registration before they converged, so none of these is in
@@ -180,7 +181,7 @@ pub struct Status {
     pub introspection_credential_configured: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct PolicyStatus {
     /// Absence identifies a historical prototype policy, not a default permission.
     pub allowed_profiles: Option<BTreeSet<DynamicProfile>>,
@@ -193,7 +194,7 @@ pub struct PolicyStatus {
     pub keys: Vec<Key>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct Key {
     pub id: String,
     pub status: String,
@@ -201,7 +202,7 @@ pub struct Key {
     pub valid_from: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GrantState {
     /// Approved, but the application hasn't collected its tokens yet.
@@ -215,7 +216,7 @@ pub enum GrantState {
 
 /// Times are in seconds since the epoch.
 #[skip_serializing_none]
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct Grant {
     pub grant: Uuid,
     pub registration: Uuid,
@@ -232,14 +233,19 @@ pub struct Grant {
     pub revoked_at: Option<i64>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RegistrationSummary {
     pub registration: Uuid,
     pub people: usize,
     pub grants: usize,
+    /// The caller can revoke every still-open grant of this registration. The command checks this
+    /// again at write time, along with the complete reviewed grant set.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub can_revoke: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct GrantPage {
     /// The replica that answered. Others may not have the same grants yet.
     pub replica: Uuid,
@@ -279,6 +285,37 @@ mod tests {
         assert!(
             matches!(command, Command::Enable { allowed_profiles, .. } if allowed_profiles == BTreeSet::from([DynamicProfile::BackgroundDpop]))
         );
+    }
+
+    #[test]
+    fn administration_metadata_defaults_to_false_in_earlier_responses() {
+        use crate::internal::AdministrationAccess;
+        use serde_json::json;
+
+        let access: AdministrationAccess = serde_json::from_value(json!({
+            "person": { "view": true, "create": false },
+            "group": { "view": false, "create": false },
+            "oauth2_client": { "view": true, "create": true },
+            "service_account": { "view": false, "create": false },
+            "custom_field": { "view": false, "create": false }
+        }))
+        .unwrap();
+        assert!(access.oauth2_client.create);
+        assert!(!access.dynamic_registration_available);
+        assert_eq!(
+            serde_json::to_value(access).unwrap()["dynamic_registration_available"],
+            false
+        );
+
+        let summary: RegistrationSummary = serde_json::from_value(json!({
+            "registration": Uuid::nil(),
+            "people": 1,
+            "grants": 2
+        }))
+        .unwrap();
+        assert_eq!(summary.grants, 2);
+        assert!(!summary.can_revoke);
+        assert_eq!(serde_json::to_value(summary).unwrap()["can_revoke"], false);
     }
 
     #[test]

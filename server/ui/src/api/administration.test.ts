@@ -3,12 +3,13 @@ import {
   addMember,
   contains,
   deleteEntry,
+  getAdministration,
   isPastEnd,
   isTooMany,
   isUnknownName,
   listEntries,
 } from "./administration";
-import { ApiError } from "./request";
+import { ApiError, InvalidResponseError } from "./request";
 
 const { signal } = new AbortController();
 
@@ -22,6 +23,43 @@ function answerWith(body: unknown, status = 200) {
 const errorOf = (promise: Promise<unknown>) => promise.catch((error: unknown) => error);
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("getAdministration", () => {
+  const access = { view: true, create: false };
+  const permissions = {
+    person: access,
+    group: access,
+    oauth2_client: access,
+    service_account: access,
+    custom_field: access,
+  };
+
+  it("defaults absent registration availability to false", async () => {
+    answerWith(permissions);
+    await expect(getAdministration(signal)).resolves.toEqual({
+      ...permissions,
+      dynamic_registration_available: false,
+    });
+  });
+
+  it("reads registration availability and outbound SCIM access from the server", async () => {
+    const administration = {
+      ...permissions,
+      scim_outbound: { view: true, create: true },
+      dynamic_registration_available: true,
+    };
+    answerWith(administration);
+    await expect(getAdministration(signal)).resolves.toEqual(administration);
+  });
+
+  it.each([null, "false", 0])(
+    "rejects malformed registration availability %j",
+    async (available) => {
+      answerWith({ ...permissions, dynamic_registration_available: available });
+      await expect(getAdministration(signal)).rejects.toBeInstanceOf(InvalidResponseError);
+    },
+  );
+});
 
 describe("listEntries", () => {
   it("asks for a page by name", async () => {

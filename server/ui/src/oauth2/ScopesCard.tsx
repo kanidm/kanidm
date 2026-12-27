@@ -7,11 +7,11 @@ import { ReferenceLink } from "@/administration/ReferenceLink";
 import { AddButton, Row, RowsCard, code } from "@/administration/RowsCard";
 import { isUnknown } from "@/administration/membership";
 import type { DialogState } from "@/administration/useDialog";
-import { Field } from "@/components/Field";
 import { Button } from "@/components/ui/button";
 import { titleOf } from "@/entry/describe";
 import { GroupField, useGroupCheck } from "./GroupField";
-import { isScope, listOf, valuesIn } from "./values";
+import { ScopeFields, USUAL_SCOPES, useScopes } from "./ScopeFields";
+import { listOf } from "./values";
 
 export type ScopesDialog = { action: "add" } | { action: "change" | "remove"; scopes: GroupScopes };
 
@@ -116,26 +116,12 @@ function SetScopesDialog({
 }) {
   const { t } = useTranslation();
   const isSignIn = map === "_scopemap";
-  const standard = useStandardScopes();
   const [group, setGroup] = useState("");
   const checkGroup = useGroupCheck(used);
-  // Someone who only signs in to an application usually needs these.
-  const before = current?.scopes ?? (isSignIn ? ["openid", "profile", "email"] : []);
-  const isStandard = (scope: string) => isSignIn && standard.some(({ value }) => value === scope);
-  const [checked, setChecked] = useState(() => before.filter(isStandard));
-  const [text, setText] = useState(() => listOf(before.filter((scope) => !isStandard(scope))));
-  const others = valuesIn(text);
-  const scopes = [...new Set([...checked, ...others])];
-
-  const checkScopes = () => {
-    if (!others.every(isScope)) {
-      return t("clients.invalidScope");
-    }
-    if (scopes.length > 0) {
-      return null;
-    }
-    return isSignIn ? t("clients.chooseScope") : t("clients.enterScope");
-  };
+  const { scopes, check, fields } = useScopes(
+    current?.scopes ?? (isSignIn ? USUAL_SCOPES : []),
+    isSignIn,
+  );
   const name = titleOf(client);
   const texts = isSignIn
     ? {
@@ -160,7 +146,7 @@ function SetScopesDialog({
       change={() => setScopes(client.uuid, map, current?.group.uuid ?? group.trim(), scopes)}
       done={current ? t("profile.saved") : t("entries.added")}
       refused={t("clients.refused")}
-      check={() => ({ group: current ? null : checkGroup(group.trim()), scopes: checkScopes() })}
+      check={() => ({ group: current ? null : checkGroup(group.trim()), scopes: check() })}
       problemsOf={(error) => ({
         group: !current && isUnknown(error) ? t("groups.unknown") : null,
       })}
@@ -177,56 +163,16 @@ function SetScopesDialog({
               onValueChange={setGroup}
             />
           )}
-          {isSignIn && (
-            <fieldset disabled={isPending} className="flex flex-col">
-              <legend className="pb-1 font-medium">{t("clients.standardScopes")}</legend>
-              {standard.map(({ value, label }) => (
-                <label key={value} className="flex min-h-9 items-center gap-2.5 max-md:min-h-11">
-                  <input
-                    type="checkbox"
-                    className="size-4.5 accent-primary"
-                    checked={checked.includes(value)}
-                    onChange={({ target }) =>
-                      setChecked(
-                        target.checked
-                          ? [...checked, value]
-                          : checked.filter((scope) => scope !== value),
-                      )
-                    }
-                  />
-                  {label}{" "}
-                  <span className="ml-auto font-mono text-sm text-muted-foreground">{value}</span>
-                </label>
-              ))}
-              <p className="text-sm text-muted-foreground">{t("clients.standardScopesHint")}</p>
-            </fieldset>
-          )}
-          <Field
-            label={isSignIn ? t("clients.otherScopes") : t("clients.scopes")}
-            hint={isSignIn ? t("clients.otherScopesHint") : t("clients.scopesHint")}
+          <ScopeFields
+            fields={fields}
+            legend={t("clients.standardScopes")}
+            hint={t("clients.standardScopesHint")}
+            otherHint={isSignIn ? t("clients.otherScopesHint") : t("clients.scopesHint")}
             error={problems["scopes"]}
-            name="scopes"
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            readOnly={isPending}
-            value={text}
-            onChange={(event) => setText(event.target.value)}
+            isPending={isPending}
           />
         </>
       )}
     </ActionDialog>
   );
-}
-
-/** The scopes that the server itself has a meaning for. */
-function useStandardScopes() {
-  const { t } = useTranslation();
-  return [
-    { value: "openid", label: t("clients.scopeOpenid") },
-    { value: "profile", label: t("clients.scopeProfile") },
-    { value: "email", label: t("clients.scopeEmail") },
-    { value: "groups", label: t("clients.scopeGroups") },
-    { value: "ssh_publickeys", label: t("clients.scopeSshKeys") },
-  ];
 }

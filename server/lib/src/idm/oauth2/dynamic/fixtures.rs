@@ -360,14 +360,27 @@ impl Fixture {
     /// Signed logins for the fixed synthetic person and administrator. HTTP
     /// tests still pass through the ordinary identity and access checks.
     pub async fn http_tokens(&self, server: &IdmServer, ct: Duration) -> (String, String) {
+        (
+            Self::http_token(server, &self.logins.sam, ct).await,
+            Self::http_token(server, &self.logins.admin, ct).await,
+        )
+    }
+
+    /// A valid login whose elevated privileges have expired.
+    pub async fn http_expired_admin_privileges(&self, server: &IdmServer, ct: Duration) -> String {
+        let mut admin = self.logins.admin.clone();
+        admin.purpose = UatPurpose::ReadWrite {
+            expiry: Some(OffsetDateTime::UNIX_EPOCH + ct),
+        };
+        Self::http_token(server, &admin, ct).await
+    }
+
+    async fn http_token(server: &IdmServer, uat: &UserAuthToken, ct: Duration) -> String {
         let tx = server.proxy_read().await.unwrap();
         assert!(tx.qs_read.oauth2_dcr_test_fixture());
         let key = tx.qs_read.get_domain_key_object_handle().unwrap();
-        let sign = |uat: &UserAuthToken| {
-            let jws = compact_jwt::Jws::into_json(uat).unwrap();
-            key.jws_es256_sign(&jws, ct).unwrap().to_string()
-        };
-        (sign(&self.logins.sam), sign(&self.logins.admin))
+        let jws = compact_jwt::Jws::into_json(uat).unwrap();
+        key.jws_es256_sign(&jws, ct).unwrap().to_string()
     }
     pub async fn enable_and_register(&self, server: &IdmServer, ct: Duration) -> String {
         enable(server, &self.logins, SERVICE, [SAM], ct).await;

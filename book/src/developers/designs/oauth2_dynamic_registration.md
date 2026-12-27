@@ -4,11 +4,11 @@
 Ordinary constructors cannot enable DCR: installation still requires an immutable synthetic fixture capability and the
 exact draft schema. No production domain level or migration installs it. The current code supports trusted interactive
 (no refresh) and DPoP background profiles, stateless registration, typed administrative actors, signed browser consent,
-replicated grants, an explicit authenticated relay and local restore containment. Browser consent uses `server/ui`;
-there is no DCR administration page in this component.
+replicated grants, an explicit authenticated relay and local restore containment. Browser consent and administration
+use `server/ui`. The **Connected apps** tab appears on an OAuth2 client when the installation exposes the DCR API.
 
 **Separate release work.** Production installation/migration, independent host and load-balancer recovery rehearsals,
-real native/mail client compatibility, resource/audience policy, administration UI and maximum-observed last-use
+real native/mail client compatibility, resource/audience policy and maximum-observed last-use
 telemetry remain required follow-ups. Historical fixture evidence below is not production or client compatibility
 proof. Generic DCR requires no SCIM destination or mailbox. Mailbox selection, address ownership and reuse protection
 belong to the separate mail/provisioning program; registration cannot select an inbox or establish account ownership.
@@ -286,7 +286,7 @@ caller's permissions. Preserve stable identifiers across renames.
 | Action                                     | Effect                                                                                                                    |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
 | User disconnects one grant                 | Revoke that OAuth2 session. Other grants for the registration survive.                                                    |
-| Administrator revokes associated grants    | Revoke the matching active grants in the operation's snapshot. The registration remains eligible for fresh authorisation. |
+| Administrator revokes associated grants    | Revoke the reviewed open grants, including blocked grants. The registration remains eligible for fresh authorisation.      |
 | Operator revokes a compromised signing key | Reject registrations and grants tied to that key. Other DCR keys remain usable.                                           |
 | Administrator disables DCR                 | Retire all dynamic access under that parent. Keep manual clients and other parents working.                               |
 
@@ -513,12 +513,14 @@ schema or change discovery addresses.
 
 ### Disposable browser rehearsal
 
-On 26 December 2026, `server/ui/e2e/kanidmd/dynamic-consent.spec.ts` ran twice in Chromium with a single disposable
-daemon. The local debug harness loaded the validated draft schema in memory at 1.13, as in the `dynamic/tests.rs` setup.
-This required a temporary test build. No release installs the schema. In `server/ui`,
-`DCR_REHEARSAL=1 pnpm test:kanidmd dynamic-consent --trace=off` selects the test only.
+In `server/ui`, run `DCR_REHEARSAL=1 pnpm test:kanidmd dynamic-consent --trace=off`. The development launcher starts
+the core's isolated test process with the validated draft schema in memory. The test process serves the normal HTTPS
+API, and the built React client uses the same HTTPS proxy and origin as the ordinary development server. The 1.13
+release builds leave the draft schema uninstalled.
 
-The administrator created a public application, scope group and eligible person through HTTP. The daemon generated the
+Before this launcher existed, `server/ui/e2e/kanidmd/dynamic-consent.spec.ts` ran twice in Chromium on 26 December 2026.
+Those runs used a temporary debug build that loaded the validated draft schema in memory, as in the `dynamic/tests.rs`
+setup. The administrator created a public application, scope group and eligible person through HTTP. The daemon generated the
 registration keys. The browser approved one installation, denied a second with the same label, then approved the second.
 The two registration IDs differed. Remembered manual consent survived the denial. After code exchanges with PKCE, the
 administrator revoked one grant. The inventory showed one revoked and one active dynamic grant. Both the remaining

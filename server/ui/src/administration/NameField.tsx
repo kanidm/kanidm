@@ -66,9 +66,12 @@ export function NameField({
   hint,
   error,
   onValueChange,
+  placeholder,
   ...props
 }: InputProps & {
   type: Type;
+  /** Shown in the field in place of the label above it. */
+  placeholder?: string;
   /** Entries that it makes no sense to choose. */
   exclude?: Pick<Reference, "uuid">[];
   /** Whether to suggest groups whose members only the server can change. */
@@ -97,7 +100,7 @@ export function NameField({
     <Autocomplete.Root
       items={suggestions}
       mode="none"
-      itemToStringValue={(entry: Entry) => entry.texts.name ?? ""}
+      itemToStringValue={(entry: Entry) => entry.texts.name ?? entry.uuid}
       onValueChange={(value, { reason }) => {
         setChosen(reason === "item-press" ? value : null);
         onValueChange(value);
@@ -107,7 +110,13 @@ export function NameField({
       openOnInputClick
       {...props}
     >
-      <FieldTexts label={label} {...(hint && { hint })} error={error} describedBy={undefined}>
+      <FieldTexts
+        label={label}
+        {...(hint && { hint })}
+        error={error}
+        describedBy={undefined}
+        isLabelHidden={Boolean(placeholder)}
+      >
         {(control) => (
           <Autocomplete.InputGroup className="relative">
             <Autocomplete.Input
@@ -117,6 +126,7 @@ export function NameField({
               autoComplete="off"
               autoCapitalize="none"
               spellCheck={false}
+              placeholder={placeholder}
               className={cn(inputStyle, "pr-11")}
             />
             {first.data?.some(canChoose) && (

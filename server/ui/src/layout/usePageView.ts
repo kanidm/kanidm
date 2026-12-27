@@ -9,6 +9,7 @@ export interface PageView {
   page?: number;
   hasBuiltIn?: boolean;
   tab?: string;
+  hasEnded?: boolean;
 }
 
 /** Another account can continue in the same tab. What the user searched for is not for them. */

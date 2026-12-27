@@ -4,7 +4,7 @@ import { expect, test, uniqueName } from "./accounts.ts";
 import { button, heading, signIn } from "./pages.ts";
 
 // DCR_REHEARSAL=1 pnpm test:kanidmd dynamic-consent
-// The flag selects this test. A separately prepared disposable daemon must have the draft schema.
+// The flag selects this test and starts the isolated server with the draft schema.
 test.skip(process.env["DCR_REHEARSAL"] !== "1", "Requires the draft registration schema");
 test.use({ trace: "off" });
 

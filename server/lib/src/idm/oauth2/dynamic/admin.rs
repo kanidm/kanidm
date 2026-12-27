@@ -52,6 +52,10 @@ fn can_view_grants(access: &AccessEffectivePermission) -> bool {
     permits(&access.search, &Attribute::OAuth2Session) && permits(&access.search, &Attribute::Uuid)
 }
 
+fn can_revoke_grants(access: &AccessEffectivePermission) -> bool {
+    can_view_grants(access) && permits(&access.modify_rem, &Attribute::OAuth2Session)
+}
+
 struct Target {
     parent: Uuid,
     name: String,
@@ -85,8 +89,12 @@ impl Target {
         })
     }
 
+    fn can_modify(&self, attr: &Attribute) -> bool {
+        permits(&self.access.modify_pres, attr) && permits(&self.access.modify_rem, attr)
+    }
+
     fn require_modify(&self, attr: &Attribute) -> Result<()> {
-        require(permits(&self.access.modify_pres, attr) && permits(&self.access.modify_rem, attr))
+        require(self.can_modify(attr))
     }
 
     fn policy<'a>(
@@ -337,23 +345,36 @@ impl IdmServerProxyReadTransaction<'_> {
                     Err(err) => return Err(err),
                 };
 
+                let can_modify_parent = ident.access_scope() == AccessScope::ReadWrite
+                    && target.can_modify(&Attribute::OAuth2RsScopeMap);
+                let mut revocable_registrations = BTreeMap::new();
                 let mut partial = false;
                 let mut grants = Vec::new();
                 for holder in holders(&mut self.qs_read, parent)? {
-                    // Check access before anything about the person can affect the result.
                     let access = effective(&self.qs_read, ident, &holder)?;
-                    if !can_view_grants(&access) {
-                        partial = true;
+                    let can_view = can_view_grants(&access);
+                    partial |= !can_view;
+                    let show_holder = can_view && person.is_none_or(|id| id == holder.get_uuid());
+                    if !show_holder && !can_modify_parent {
                         continue;
                     }
-                    if person.is_some_and(|person| person != holder.get_uuid()) {
-                        continue;
-                    }
-                    let person_name = permits(&access.search, &Attribute::Spn)
+                    let can_revoke = can_revoke_grants(&access);
+                    let person_name = (show_holder && permits(&access.search, &Attribute::Spn))
                         .then(|| holder.get_ava_single_proto_string(Attribute::Spn))
                         .flatten();
                     for row in rows(&holder, parent) {
                         if registration.is_some_and(|id| id != row.grant.registration) {
+                            continue;
+                        }
+                        // Check every still-open grant, including blocked or hidden ones and
+                        // holders excluded by the person filter. Only visible rows make summaries.
+                        if can_modify_parent && row.is_open(ct) {
+                            revocable_registrations
+                                .entry(row.grant.registration)
+                                .and_modify(|permitted| *permitted &= can_revoke)
+                                .or_insert(can_revoke);
+                        }
+                        if !show_holder {
                             continue;
                         }
                         let state = row.state(&self.qs_read, &o2rs, policy.as_ref(), ct)?;
@@ -389,6 +410,7 @@ impl IdmServerProxyReadTransaction<'_> {
                     after.as_ref(),
                     *limit,
                     partial,
+                    &revocable_registrations,
                     self.qs_read.s_uuid,
                     ct,
                 )))
@@ -451,6 +473,7 @@ fn page(
     after: Option<&Cursor>,
     limit: usize,
     partial: bool,
+    revocable_registrations: &BTreeMap<Uuid, bool>,
     replica: Uuid,
     ct: Duration,
 ) -> GrantPage {
@@ -484,6 +507,10 @@ fn page(
                 registration,
                 people: people.len(),
                 grants,
+                can_revoke: revocable_registrations
+                    .get(&registration)
+                    .copied()
+                    .unwrap_or(false),
             })
             .collect(),
         grants,
@@ -733,10 +760,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                     if !grants.is_empty() {
                         // Without authority over everyone, change nothing and don't say why.
                         let access = effective(tx, ident, &holder)?;
-                        require(
-                            can_view_grants(&access)
-                                && permits(&access.modify_rem, &Attribute::OAuth2Session),
-                        )?;
+                        require(can_revoke_grants(&access))?;
                         affected.push((holder.get_uuid(), grants));
                     }
                 }
@@ -856,9 +880,7 @@ fn revoke_grant(
     } else {
         let holder = tx.impersonate_search_uuid(person, ident)?;
         let access = effective(tx, ident, &holder)?;
-        require(
-            can_view_grants(&access) && permits(&access.modify_rem, &Attribute::OAuth2Session),
-        )?;
+        require(can_revoke_grants(&access))?;
         holder
     };
     let row = rows(&holder, parent)

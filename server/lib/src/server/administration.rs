@@ -5,7 +5,8 @@ use super::{
     QueryServerTransactionPublic, QueryServerWriteTransaction,
 };
 use crate::{
-    be::BackendTransaction, entry::entry_init_fn, idm::scim_outbound::admin::catalog, prelude::*,
+    be::BackendTransaction, entry::entry_init_fn, idm::oauth2::dynamic,
+    idm::scim_outbound::admin::catalog, prelude::*,
 };
 use kanidm_proto::internal::{AdministrationAccess, EntryTypeAccess};
 
@@ -90,6 +91,7 @@ impl QueryServerReadTransaction<'_> {
             },
             custom_field: self.person_field_permissions(ident)?.into(),
             scim_outbound: catalog::access(self, ident),
+            dynamic_registration_available: dynamic::installed(self),
         })
     }
 
@@ -422,6 +424,7 @@ mod tests {
                     service_account,
                     custom_field: NOTHING,
                     scim_outbound: NOTHING,
+                    dynamic_registration_available: false,
                 },
                 "{groups:?}"
             );
@@ -458,6 +461,7 @@ mod tests {
                     service_account: expected,
                     custom_field: NOTHING,
                     scim_outbound: NOTHING,
+                    dynamic_registration_available: false,
                 },
                 "{manager}"
             );

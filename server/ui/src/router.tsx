@@ -13,6 +13,7 @@ import type { StoredPageView } from "@/layout/usePageView";
 import { PublicLayout } from "@/layout/PublicLayout";
 import { ApplicationsPage } from "@/pages/ApplicationsPage";
 import { AuthoriseFailedPage, AuthorisePage } from "@/pages/AuthorisePage";
+import { ConnectedAppPage, ConnectedAppParentLink } from "@/pages/ConnectedAppPage";
 import { CredentialsPage } from "@/pages/CredentialsPage";
 import { CustomFieldPage } from "@/pages/CustomFieldPage";
 import { CustomFieldsPage } from "@/pages/CustomFieldsPage";
@@ -118,6 +119,16 @@ const clientRoute = createRoute({
     return <OAuth2ClientPage key={id} id={id} />;
   },
   staticData: { parent: { to: "/oauth2-clients", title: (t) => t("clients.title") } },
+});
+
+const connectedAppRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/oauth2-clients/$id/apps/$app",
+  component: () => {
+    const { id, app } = connectedAppRoute.useParams();
+    return <ConnectedAppPage key={`${id} ${app}`} id={id} app={app} />;
+  },
+  staticData: { ParentLink: ConnectedAppParentLink },
 });
 
 const provisioningRoute = createRoute({
@@ -262,6 +273,7 @@ export function createAppRouter() {
         groupRoute,
         clientsRoute,
         clientRoute,
+        connectedAppRoute,
         provisioningRoute,
         destinationRoute,
         ruleRoute,

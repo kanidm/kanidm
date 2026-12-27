@@ -16,6 +16,7 @@ use axum::{
     Extension, Json, Router,
 };
 use kanidm_proto::{
+    constants::APPLICATION_JSON,
     internal::OperationError,
     oauth2::ErrorResponse,
     oauth2_registration::{Command, Query, RegistrationRequest, Reply},
@@ -185,6 +186,24 @@ fn admin_error(err: OperationError) -> Response {
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/oauth2/{rs_name}/_registration/_query",
+    params(("rs_name" = String, Path, description = "Resource server UUID or name")),
+    request_body(content = Query, content_type = APPLICATION_JSON),
+    responses(
+        (status = 200, body = Reply, content_type = APPLICATION_JSON, description = "Policy status or a page of grant observations"),
+        (status = 400, body = OperationError, description = "Page limit outside 1 to 100"),
+        (status = 401, description = "Authentication required"),
+        (status = 403, description = "Access denied"),
+        (status = 404, description = "Administration unavailable or resource server not visible"),
+        (status = 422, description = "Invalid request body"),
+    ),
+    security(("token_jwt" = []), ("bearer_cookie" = [])),
+    tag = "oauth2",
+    operation_id = "oauth2_registration_query",
+)]
+/// Read dynamic registration policy or grants on this replica.
 pub(super) async fn query(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
@@ -200,6 +219,25 @@ pub(super) async fn query(
         .map_err(admin_error)
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/oauth2/{rs_name}/_registration",
+    params(("rs_name" = String, Path, description = "Resource server UUID or name")),
+    request_body(content = Command, content_type = APPLICATION_JSON),
+    responses(
+        (status = 200, body = Reply, content_type = APPLICATION_JSON, description = "Committed command result"),
+        (status = 400, body = OperationError, description = "Invalid command values"),
+        (status = 401, description = "Authentication required"),
+        (status = 403, description = "Access denied or current session lacks write privileges"),
+        (status = 404, description = "Administration unavailable or target not visible"),
+        (status = 409, body = OperationError, description = "Conflict with current policy or grant state"),
+        (status = 422, description = "Invalid request body"),
+    ),
+    security(("token_jwt" = []), ("bearer_cookie" = [])),
+    tag = "oauth2",
+    operation_id = "oauth2_registration_mutate",
+)]
+/// Change dynamic registration policy or revoke grants after rechecking access.
 pub(super) async fn mutate(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
