@@ -1267,15 +1267,18 @@ mod tests {
     // use super::{ProtoDomainUpgradeCheckItem, ProtoDomainUpgradeCheckStatus};
     use crate::{
         be::{Backend, BackendConfig},
-        idm::oauth2::dynamic::installed,
+        idm::oauth2::dynamic::{installed, is_dynamic, RegistrationError},
         migration_data::oauth2_dcr::ELIGIBILITY_STATE,
         prelude::*,
         schema::{Schema, SchemaTransaction},
         value::CredentialType,
         valueset::ValueSetCredentialType,
     };
-    use kanidm_proto::internal::FsType;
-    use std::path::Path;
+    use kanidm_proto::{
+        internal::FsType,
+        oauth2_registration::{Command, DynamicProfile, RegistrationRequest, Reply},
+    };
+    use std::{collections::BTreeSet, path::Path};
 
     #[qs_test]
     async fn test_init_idempotent_schema_core(server: &QueryServer) {
@@ -1327,6 +1330,11 @@ mod tests {
             Attribute::AcpModifyPresentAttr,
             PartialValue::new_iutf8(ATTR_OAUTH2_RS_RESOURCE_INDICATORS),
         );
+        let registration_request = RegistrationRequest {
+            redirect_uris: vec!["com.example.client:/callback".to_string()],
+            ..Default::default()
+        };
+        let scopes = BTreeSet::from(["read".to_string()]);
 
         for initial_level in [DOMAIN_LEVEL_1_13, DOMAIN_LEVEL_1_14] {
             let dir = tempfile::tempdir().unwrap();
@@ -1357,19 +1365,46 @@ mod tests {
                 has_resource_access(&server).await,
                 initial_level == DOMAIN_LEVEL_1_14
             );
-            if initial_level == DOMAIN_LEVEL_1_14 {
-                // Simulate a 1.14 database from before the resource indicator patch.
+            let service_uuid = Uuid::new_v4();
+            {
                 let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
-                tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_resource_access)
-                    .unwrap();
-                tx.internal_modify_uuid(
-                    UUID_DOMAIN_INFO,
-                    &ModifyList::new_purge_and_set(
-                        Attribute::PatchLevel,
-                        Value::Uint32(PATCH_LEVEL_3),
+                tx.internal_create(vec![entry_init!(
+                    (Attribute::Class, EntryClass::Object.to_value()),
+                    (Attribute::Class, EntryClass::Account.to_value()),
+                    (
+                        Attribute::Class,
+                        EntryClass::OAuth2ResourceServer.to_value()
                     ),
-                )
+                    (
+                        Attribute::Class,
+                        EntryClass::OAuth2ResourceServerPublic.to_value()
+                    ),
+                    (Attribute::Name, Value::new_iname("service")),
+                    (Attribute::DisplayName, Value::new_utf8s("Service")),
+                    (Attribute::Uuid, Value::Uuid(service_uuid)),
+                    (
+                        Attribute::OAuth2RsOriginLanding,
+                        Value::new_url_s("https://service.example.com/cb").unwrap()
+                    ),
+                    (
+                        Attribute::OAuth2RsScopeMap,
+                        Value::new_oauthscopemap(UUID_IDM_ALL_PERSONS, scopes.clone()).unwrap()
+                    )
+                )])
                 .unwrap();
+                if initial_level == DOMAIN_LEVEL_1_14 {
+                    // Simulate a 1.14 database from before the resource indicator patch.
+                    tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_resource_access)
+                        .unwrap();
+                    tx.internal_modify_uuid(
+                        UUID_DOMAIN_INFO,
+                        &ModifyList::new_purge_and_set(
+                            Attribute::PatchLevel,
+                            Value::Uint32(PATCH_LEVEL_3),
+                        ),
+                    )
+                    .unwrap();
+                }
                 tx.commit().unwrap();
             }
             drop(server);
@@ -1388,12 +1423,58 @@ mod tests {
             }
             assert!(has_resource_access(&server).await);
 
+            // The existing resource server can issue client IDs after administrator opt-in.
+            let ct = duration_from_epoch_now();
+            let origin = Url::parse("https://example.com").unwrap();
+            let (idms, _delayed, _audit) =
+                IdmServer::new(server, &origin, false, ct).await.unwrap();
+            assert!(matches!(
+                idms.proxy_read().await.unwrap().oauth2_register(
+                    "service",
+                    &registration_request,
+                    ct
+                ),
+                Err(RegistrationError::Unavailable)
+            ));
+            let mut tx = idms.proxy_write(ct).await.unwrap();
+            let admin = Identity::from_impersonate_entry_readwrite(
+                tx.qs_write.internal_search_uuid(UUID_IDM_ADMIN).unwrap(),
+            );
+            let reply = tx
+                .oauth2_registration_mutate(
+                    &admin,
+                    service_uuid,
+                    Command::Enable {
+                        allowed_profiles: [DynamicProfile::Interactive].into(),
+                        scopes: scopes.clone(),
+                        eligible: [UUID_IDM_ALL_PERSONS].into(),
+                    },
+                    ct,
+                )
+                .unwrap();
+            assert!(matches!(
+                reply,
+                Reply::Applied {
+                    generation: Some(_)
+                }
+            ));
+            tx.commit().unwrap();
+            let registration = idms
+                .proxy_read()
+                .await
+                .unwrap()
+                .oauth2_register("service", &registration_request, ct)
+                .unwrap();
+            assert!(is_dynamic(&registration.client_id));
+            assert_eq!(registration.scope, scopes);
+
             // Subsequent starts preserve an operator's narrower permissions.
-            let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
-            tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_resource_access)
+            let mut tx = idms.proxy_write(duration_from_epoch_now()).await.unwrap();
+            tx.qs_write
+                .internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_resource_access)
                 .unwrap();
             tx.commit().unwrap();
-            drop(server);
+            drop(idms);
             let server = open(&database);
             server
                 .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)

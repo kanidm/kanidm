@@ -325,6 +325,7 @@
     "allowText": "They can then connect apps to {{name}}, if they can also sign in to it.",
     "allowTitle": "Allow a person or group",
     "approvedOn": "Approved on {{date}}",
+    "approvedResource": "Approved resource",
     "asOf": "As of {{time}}.",
     "asOfLabel": "As of",
     "blocked": "Blocked",

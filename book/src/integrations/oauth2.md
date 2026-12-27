@@ -398,8 +398,9 @@ query is permitted when part of the resource identifier. Configure each addition
 identifier explicitly, including separate submission or other mail services when the client requests
 them. The setting is independent of redirect URLs and scope mappings.
 
-An explicit resource indicator that a manually configured client previously sent without effect now
-requires an allowlist entry.
+An explicit resource indicator that a manually configured client previously sent without effect now requires an
+allowlist entry. Follow the [1.14 pilot upgrade steps](../server_updates.md#114-pilot-patch-level-4) before reopening
+client traffic.
 
 For the authorization-code flow, send one resource indicator in the authorization request. The
 code and refresh token retain the selected resource. Token requests can repeat that same value.
@@ -429,20 +430,18 @@ Remove a resource using its configured spelling.
 kanidm system oauth2 remove-resource mail imaps://mail.example.com:993
 ```
 
-After the change reaches an issuing replica, that replica rejects code redemption and refresh for
-the removed resource and reports its issued access tokens as inactive on introspection. A resource
-server that validates a JWT access token offline can still accept it until expiry. Re-adding the
-same URI can restore a grant that is still valid. Revoke the underlying grant or session for lasting
-withdrawal.
+After the change reaches an issuing replica, that replica rejects code redemption and refresh for the removed resource
+and reports its issued access tokens as inactive on introspection. A resource server that validates a JWT access token
+offline can still accept it until expiry. Re-adding the same URI can make unexpired grants usable again.
+
+To revoke a manually configured client's OAuth2 session, send an unexpired access or refresh token from that session as
+a form field named `token` in a `POST` to the discovery document's `revocation_endpoint` (`/oauth2/token/revoke`).
+Repeat for each affected session and let the revocations replicate before re-adding the URI. If a session's tokens are
+unavailable, leave the URI removed until its tokens expire. Also let any pending consent requests and authorization
+codes for that resource expire before re-adding the URI.
 
 The equivalent administrative API appends or removes a JSON array of URI strings using
 `POST` or `DELETE` on `/v1/oauth2/{name}/_attr/oauth2_rs_resource_indicators`.
-
-For the 1.14 pilot, back up each replica before upgrading. Keep client traffic and replication
-paused until every node runs the same build and has migrated its local database to patch level 4.
-This also applies when upgrading from an earlier build with the same RC version string. Avoid
-replication refresh between builds. Older binaries lack the resource schema and audience checks.
-To roll back, restore the corresponding pre-upgrade backups with the previous build.
 
 An explicit remigration that reapplies the built-in OAuth2 administration profiles restores their
 resource indicator permissions.

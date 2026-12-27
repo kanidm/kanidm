@@ -218,7 +218,7 @@ pub enum GrantState {
     /// Approved, but the application hasn't collected its tokens yet.
     Pending,
     Active,
-    /// The current policy, key or eligibility doesn't permit using this grant.
+    /// The current policy, key, eligibility or allowed resources block this grant.
     Blocked,
     Expired,
     Revoked,
@@ -235,6 +235,8 @@ pub struct Grant {
     /// The name that the application chose for itself.
     pub unverified_label: Option<String>,
     pub scopes: BTreeSet<String>,
+    /// The resource URI authorised for this grant. Absent for the default audience.
+    pub resource: Option<String>,
     pub state: GrantState,
     pub authorised_at: i64,
     /// When tokens were last issued. This doesn't show when they were used.

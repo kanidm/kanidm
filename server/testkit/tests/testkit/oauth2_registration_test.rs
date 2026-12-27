@@ -22,7 +22,7 @@ use kanidm_proto::{
         OidcDiscoveryResponse,
     },
     oauth2_registration::{
-        Command, DynamicProfile, RegistrationRequest, RegistrationResponse, Reply,
+        Command, DynamicProfile, GrantState, RegistrationRequest, RegistrationResponse, Reply,
     },
 };
 use kanidmd_core::config::{Configuration, ServerRole, TlsConfiguration};
@@ -363,6 +363,20 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
             request.send()
         }
     };
+    let inventory = async |include_inactive| {
+        rsclient
+            .idm_oauth2_registration_grants(
+                SERVICE,
+                None,
+                Some(eligible),
+                include_inactive,
+                None,
+                10,
+            )
+            .await
+            .unwrap()
+            .grants
+    };
     let grant_resources: &[(Option<&str>, Option<&str>)] = if configure_resources {
         &[
             (Some(MAIL_RESOURCE), Some(MAIL_RESOURCE)),
@@ -445,7 +459,7 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
             );
         }
         let response = introspect(&tokens.access_token).await.unwrap();
-        assert_introspection(
+        let grant_id = assert_introspection(
             response,
             audience,
             &registration.client_id,
@@ -488,13 +502,18 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
         assert!(!refreshed.access_token.is_empty());
         assert_eq!(refreshed.scope, refreshed_scopes);
         let response = introspect(&refreshed.access_token).await.unwrap();
-        assert_introspection(
+        let refreshed_grant_id = assert_introspection(
             response,
             audience,
             &registration.client_id,
             &refreshed_scopes,
         )
         .await;
+        assert_eq!(refreshed_grant_id, grant_id);
+        let current = inventory(false).await;
+        let grant = current.iter().find(|row| row.grant == grant_id).unwrap();
+        assert_eq!(grant.resource.as_deref(), authorised_resource);
+        assert_eq!(grant.state, GrantState::Active);
 
         if authorised_resource.is_some() && exchange_resource.is_none() {
             rsclient
@@ -514,6 +533,34 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
                     .await
                     .unwrap();
                 assert_oauth_error(response, "invalid_target").await;
+            }
+
+            let current = inventory(false).await;
+            assert!(
+                matches!(current.as_slice(), [row] if row.resource.is_none() && row.state == GrantState::Active)
+            );
+            let all = inventory(true).await;
+            let blocked: Vec<_> = all
+                .iter()
+                .filter(|row| row.state == GrantState::Blocked)
+                .collect();
+            assert_eq!(all.len(), 3);
+            assert_eq!(blocked.len(), 2);
+            assert!(blocked.iter().any(|row| row.grant == grant_id));
+            assert!(blocked
+                .iter()
+                .all(|row| row.resource.as_deref() == Some(MAIL_RESOURCE)));
+
+            rsclient
+                .idm_oauth2_client_add_resource(SERVICE, MAIL_RESOURCE)
+                .await
+                .unwrap();
+            let restored = inventory(false).await;
+            assert_eq!(restored.len(), all.len());
+            for previous in all {
+                assert!(restored.iter().any(|row| row.grant == previous.grant
+                    && row.resource == previous.resource
+                    && row.state == GrantState::Active));
             }
         }
     }
@@ -778,13 +825,14 @@ async fn assert_introspection(
     audience: &str,
     client_id: &str,
     scopes: &BTreeSet<String>,
-) {
+) -> Uuid {
     assert_eq!(response.status(), StatusCode::OK);
     let inspected: AccessTokenIntrospectResponse = response.json().await.unwrap();
     assert!(inspected.active);
     assert_eq!(inspected.aud.as_deref(), Some(audience));
     assert_eq!(inspected.client_id.as_deref(), Some(client_id));
     assert_eq!(&inspected.scope, scopes);
+    inspected.jti
 }
 
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]

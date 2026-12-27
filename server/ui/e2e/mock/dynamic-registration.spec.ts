@@ -72,7 +72,7 @@ const makeGrant = (
   ...(state === "revoked" ? { revoked_at: OBSERVED_AT - 10 } : {}),
   ...(state === "expired" ? { expires_at: OBSERVED_AT - 10 } : {}),
 });
-type Grant = ReturnType<typeof makeGrant>;
+type Grant = ReturnType<typeof makeGrant> & { resource?: string };
 type Policy = {
   allowed_profiles: ("interactive" | "background_dpop")[] | null;
   generation: string;
@@ -902,6 +902,47 @@ test("shows the state of an app with more approvals than fit on a page", async (
   await button(panel, "Try again").click();
   await expect(appRow(page, panel)).toContainText("Blocked");
   await expect(alert(panel)).toHaveCount(0);
+});
+
+test("shows the approved resource and keeps it visible when the grant is blocked", async ({
+  page,
+  api,
+}) => {
+  const mock = await mockRegistration(page, api.directory);
+  const resource = "https://api.example.test/teams/Engineering%2FRead?version=1";
+  const grant = { ...makeGrant(100), resource };
+  const defaultGrant = {
+    ...makeGrant(101, "active", DAVE, OTHER_REGISTRATION),
+    unverified_label: "Default app",
+  };
+  mock.grants = [grant, defaultGrant];
+
+  const panel = await visit(page);
+  await appLink(panel).click();
+  const main = page.getByRole("main");
+  const approval = main
+    .getByRole("listitem")
+    .filter({ has: page.getByText(resource, { exact: true }) });
+  await expect(approval).toContainText("Approved resource");
+  await expect(approval.getByText("Connected", { exact: true })).toBeVisible();
+  await expect(approval.getByRole("link", { name: resource })).toHaveCount(0);
+
+  // The server now reports that the approved resource is no longer allowed.
+  mock.grants = [{ ...grant, state: "blocked" }, defaultGrant];
+  await visit(page);
+  await expect(appLink(panel, "Default app")).toBeVisible();
+  await expect(appLink(panel)).toHaveCount(0);
+  const showEnded = panel.getByRole("checkbox", { name: "Show blocked and ended" });
+  await showEnded.press("Space");
+  await expect(appRow(page, panel).getByText("Blocked", { exact: true })).toBeVisible();
+  await appLink(panel).click();
+  await expect(approval.getByText("Blocked", { exact: true })).toBeVisible();
+  await expect(approval).toContainText("It isn't allowed at the moment");
+  await checkAccessibility(page);
+
+  await visitApp(page, OTHER_REGISTRATION);
+  await expect(main.getByText("Connected", { exact: true })).toBeVisible();
+  await expect(main.getByText("Approved resource", { exact: true })).toHaveCount(0);
 });
 
 test("a malformed page of apps is a failure and can be loaded again", async ({ page, api }) => {

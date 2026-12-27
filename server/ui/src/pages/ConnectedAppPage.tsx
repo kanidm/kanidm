@@ -247,6 +247,14 @@ function PeopleCard({ grants }: { grants: Grant[] }) {
             <>
               <p>{describe(grant)}</p>
               <p className={code}>{listOf(grant.scopes)}</p>
+              {grant.resource !== undefined && (
+                <dl>
+                  <dt>{t("connectedApps.approvedResource")}</dt>
+                  <dd className={code}>
+                    <bdi dir="ltr">{grant.resource}</bdi>
+                  </dd>
+                </dl>
+              )}
             </>
           }
           badge={badgeOf(grant.state)}
