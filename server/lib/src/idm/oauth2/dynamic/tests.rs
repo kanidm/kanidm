@@ -1272,7 +1272,7 @@ async fn browser_consent_has_the_resource(idms: &IdmServer, _delayed: &mut IdmSe
             .query_pairs()
             .any(|(name, value)| name == "error" && value == "invalid_target"));
     }
-    let grants = list(idms, &logins.admin, None, false, None, 10, ct).await;
+    let grants = list(idms, &logins.admin, None, true, None, 10, ct).await;
     assert!(grants.grants.is_empty());
 }
 
