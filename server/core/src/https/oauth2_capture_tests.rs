@@ -1012,7 +1012,7 @@ async fn approved_resource_survives_browser_continuation_and_code_exchange() {
         .browser_begin(&http.request(&client), &format!("&{target}"))
         .await;
     let consent: JsonValue = http.next(&tx, &cookie).await.json().await.unwrap();
-    assert!(consent["service_name"].as_str().unwrap().contains(resource));
+    assert_eq!(consent["resource"], resource);
     let permit = http
         .decision(
             &tx,
