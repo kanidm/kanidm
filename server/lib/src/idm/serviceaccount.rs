@@ -68,6 +68,15 @@ impl ServiceAccount {
         apit: &ProtoApiToken,
         entry: &Entry<EntrySealed, EntryCommitted>,
     ) -> bool {
+        // The token may have been parsed some time ago, such as when an LDAP connection was bound,
+        // so its expiry must be checked for each operation.
+        if let Some(expiry) = apit.expiry {
+            if OffsetDateTime::UNIX_EPOCH + ct >= expiry {
+                security_info!("Session expired");
+                return false;
+            }
+        }
+
         let within_valid_window = Account::check_within_valid_time(
             ct,
             entry

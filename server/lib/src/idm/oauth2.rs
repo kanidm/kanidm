@@ -2121,7 +2121,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             })?;
 
         let (apit, entry) = match token {
-            Token::ApiToken(apit, entry) => (apit, entry),
+            Token::ApiToken(apit, entry) | Token::CompactApiToken(apit, entry) => (apit, entry),
             Token::UserAuthToken(_) => {
                 security_info!("Token exchange subject_token must be a service account api token");
                 return Err(Oauth2Error::InvalidRequest);

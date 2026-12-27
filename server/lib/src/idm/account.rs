@@ -777,7 +777,15 @@ impl Account {
         uat: &UserAuthToken,
         entry: &Entry<EntrySealed, EntryCommitted>,
     ) -> bool {
-        // Remember, token expiry is checked by validate_and_parse_token_to_token.
+        // The token may have been parsed some time ago, such as when an LDAP connection was bound,
+        // so its expiry must be checked for each operation.
+        if let Some(expiry) = uat.expiry {
+            if expiry < OffsetDateTime::UNIX_EPOCH + ct {
+                security_info!("Session expired");
+                return false;
+            }
+        }
+
         // If we wanted we could check other properties of the uat here?
         // Alternatively, we could always store LESS in the uat because of this?
 
@@ -797,7 +805,7 @@ impl Account {
         }
 
         // Anonymous does NOT record it's sessions, so we simply check the expiry time
-        // of the token. This is already done for us as noted above.
+        // of the token, which was done above.
         trace!("{}", &uat);
 
         if uat.uuid == UUID_ANONYMOUS {
@@ -809,9 +817,8 @@ impl Account {
                 .get_ava_as_session_map(Attribute::UserAuthTokenSession)
                 .and_then(|session_map| session_map.get(&uat.session_id));
 
-            // Important - we don't have to check the expiry time against ct here since it was
-            // already checked in token_to_token. Here we just need to check it's consistent
-            // to our internal session knowledge.
+            // Important - the expiry time was already checked against ct above. Here we just need
+            // to check it's consistent to our internal session knowledge.
             if let Some(session) = session_present {
                 match (&session.state, &uat.expiry) {
                     (SessionState::ExpiresAt(s_exp), Some(u_exp)) if s_exp == u_exp => {

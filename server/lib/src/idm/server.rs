@@ -433,6 +433,8 @@ impl IdmServerDelayed {
 pub enum Token {
     UserAuthToken(UserAuthToken),
     ApiToken(ApiToken, Arc<EntrySealedCommitted>),
+    /// An api token that was presented as only its session id.
+    CompactApiToken(ApiToken, Arc<EntrySealedCommitted>),
 }
 
 pub trait IdmServerTransaction<'a> {
@@ -484,7 +486,7 @@ pub trait IdmServerTransaction<'a> {
             (None, Some(token)) => {
                 match self.validate_and_parse_token_to_identity_token(&token, ct)? {
                     Token::UserAuthToken(uat) => self.process_uat_to_identity(&uat, ct, source),
-                    Token::ApiToken(apit, entry) => {
+                    Token::ApiToken(apit, entry) | Token::CompactApiToken(apit, entry) => {
                         self.process_apit_to_identity(&apit, source, entry, ct)
                     }
                 }
@@ -528,7 +530,7 @@ pub trait IdmServerTransaction<'a> {
             (None, Some(token)) => match self.validate_and_parse_token_to_identity_token(token, ct)
             {
                 Ok(Token::UserAuthToken(uat)) => Ok(uat),
-                Ok(Token::ApiToken(_apit, _entry)) => {
+                Ok(Token::ApiToken(..) | Token::CompactApiToken(..)) => {
                     debug!("Unable to process non user auth token");
                     Err(OperationError::NotAuthenticated)
                 }
@@ -648,65 +650,76 @@ pub trait IdmServerTransaction<'a> {
 
         // Is it just directly encoded session UUID?
         if let Ok(session_id) = Uuid::from_slice(jws_inner.payload()) {
-            // Now we have to look up the session.
-
-            let filter = filter!(f_eq(
-                Attribute::ApiTokenSession,
-                PartialValue::Refer(session_id)
-            ));
-
-            let mut entry = self
-                .get_qs_txn()
-                .internal_search(filter)
-                .inspect_err(|err| {
-                    error!(?err, "Unable to search for the session token.");
-                })?;
-
-            let entry = entry.pop().ok_or_else(|| {
-                security_info!(
-                    "Account or session associated with session token no longer exists."
-                );
-                OperationError::NotAuthenticated
-            })?;
-
-            let api_token_map = entry.get_ava_as_apitoken_map(Attribute::ApiTokenSession)
-            .ok_or_else(|| {
-                security_info!(entry_id = %entry.get_display_id(), "Account does not contain any valid api token sessions.");
-                OperationError::NotAuthenticated
-            })?;
-
-            let api_token_internal = api_token_map.get(&session_id)
-            .ok_or_else(|| {
-                security_info!(entry_id = %entry.get_display_id(), "Account does not contain a valid api token for the session.");
-                OperationError::NotAuthenticated
-            })?;
-
-            let purpose = api_token_internal.scope.try_into().map_err(|_| {
-                security_info!(entry_id = %entry.get_display_id(), "Account scope is not valid.");
-                OperationError::NotAuthenticated
-            })?;
-
-            let apit = kanidm_proto::internal::ApiToken {
-                account_id: entry.get_uuid(),
-                token_id: session_id,
-                label: api_token_internal.label.clone(),
-                expiry: api_token_internal.expiry,
-                issued_at: api_token_internal.issued_at,
-                purpose,
-            };
-
-            if let Some(expiry) = apit.expiry {
-                if time::OffsetDateTime::UNIX_EPOCH + ct >= expiry {
-                    security_info!(entry_id = %entry.get_display_id(), "Session expired");
-                    return Err(OperationError::SessionExpired);
-                }
-            }
-
-            return Ok(Token::ApiToken(apit, entry));
+            return self
+                .compact_api_token_to_api_token(session_id, ct)
+                .map(|(apit, entry)| Token::CompactApiToken(apit, entry));
         }
 
         security_info!("Unable to verify token, invalid inner JSON");
         Err(OperationError::NotAuthenticated)
+    }
+
+    /// Resolve the session id of a compact api token to the token that it represents. All the
+    /// details of a compact token are in its session record, so without that record there is no
+    /// token, and no grace window can apply.
+    fn compact_api_token_to_api_token(
+        &mut self,
+        session_id: Uuid,
+        ct: Duration,
+    ) -> Result<(ApiToken, Arc<EntrySealedCommitted>), OperationError> {
+        // Now we have to look up the session.
+
+        let filter = filter!(f_eq(
+            Attribute::ApiTokenSession,
+            PartialValue::Refer(session_id)
+        ));
+
+        let mut entry = self
+            .get_qs_txn()
+            .internal_search(filter)
+            .inspect_err(|err| {
+                error!(?err, "Unable to search for the session token.");
+            })?;
+
+        let entry = entry.pop().ok_or_else(|| {
+            security_info!("Account or session associated with session token no longer exists.");
+            OperationError::NotAuthenticated
+        })?;
+
+        let api_token_map = entry.get_ava_as_apitoken_map(Attribute::ApiTokenSession)
+        .ok_or_else(|| {
+            security_info!(entry_id = %entry.get_display_id(), "Account does not contain any valid api token sessions.");
+            OperationError::NotAuthenticated
+        })?;
+
+        let api_token_internal = api_token_map.get(&session_id)
+        .ok_or_else(|| {
+            security_info!(entry_id = %entry.get_display_id(), "Account does not contain a valid api token for the session.");
+            OperationError::NotAuthenticated
+        })?;
+
+        let purpose = api_token_internal.scope.try_into().map_err(|_| {
+            security_info!(entry_id = %entry.get_display_id(), "Account scope is not valid.");
+            OperationError::NotAuthenticated
+        })?;
+
+        let apit = kanidm_proto::internal::ApiToken {
+            account_id: entry.get_uuid(),
+            token_id: session_id,
+            label: api_token_internal.label.clone(),
+            expiry: api_token_internal.expiry,
+            issued_at: api_token_internal.issued_at,
+            purpose,
+        };
+
+        if let Some(expiry) = apit.expiry {
+            if time::OffsetDateTime::UNIX_EPOCH + ct >= expiry {
+                security_info!(entry_id = %entry.get_display_id(), "Session expired");
+                return Err(OperationError::SessionExpired);
+            }
+        }
+
+        Ok((apit, entry))
     }
 
     fn check_oauth2_account_uuid_valid(
@@ -1154,6 +1167,10 @@ pub trait IdmServerTransaction<'a> {
                     })?;
 
                 self.process_apit_to_identity(apit, source, entry, ct)
+            }
+            LdapSession::CompactApiToken(session_id) => {
+                let (apit, entry) = self.compact_api_token_to_api_token(*session_id, ct)?;
+                self.process_apit_to_identity(&apit, source, entry, ct)
             }
         }
     }
@@ -1707,27 +1724,44 @@ impl IdmServerAuthTransaction<'_> {
         lae: &LdapTokenAuthEvent,
         ct: Duration,
     ) -> Result<Option<LdapBoundToken>, OperationError> {
-        match self.validate_and_parse_token_to_identity_token(&lae.token, ct)? {
+        let bound_token = match self.validate_and_parse_token_to_identity_token(&lae.token, ct)? {
             Token::UserAuthToken(uat) => {
                 let spn = uat.spn.clone();
-                Ok(Some(LdapBoundToken {
+                LdapBoundToken {
                     session_id: uat.session_id,
                     spn,
                     effective_session: LdapSession::UserAuthToken(uat),
-                }))
+                }
             }
             Token::ApiToken(apit, entry) => {
                 let spn = entry
                     .get_ava_single_proto_string(Attribute::Spn)
                     .ok_or_else(|| OperationError::MissingAttribute(Attribute::Spn))?;
 
-                Ok(Some(LdapBoundToken {
+                LdapBoundToken {
                     session_id: apit.token_id,
                     spn,
                     effective_session: LdapSession::ApiToken(apit),
-                }))
+                }
             }
-        }
+            Token::CompactApiToken(apit, entry) => {
+                let spn = entry
+                    .get_ava_single_proto_string(Attribute::Spn)
+                    .ok_or_else(|| OperationError::MissingAttribute(Attribute::Spn))?;
+
+                LdapBoundToken {
+                    session_id: apit.token_id,
+                    spn,
+                    effective_session: LdapSession::CompactApiToken(apit.token_id),
+                }
+            }
+        };
+
+        // Parsing only proves that we issued the token. Clients may treat a successful bind as
+        // proof of authentication, so the session must pass the same check as each later operation.
+        self.validate_ldap_session(&bound_token.effective_session, Source::Internal, ct)?;
+
+        Ok(Some(bound_token))
     }
 
     pub fn commit(self) -> Result<(), OperationError> {
