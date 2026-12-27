@@ -1519,11 +1519,17 @@ impl IdmServerProxyWriteTransaction<'_> {
             .oauth2rs
             .inner
             .rs_from_uuid(&client.policy.parent)
-            .filter(|o2rs| {
-                o2rs.iss == consent.issuer && o2rs.permits_resource(consent.resource.as_deref())
-            })
+            .filter(|o2rs| o2rs.iss == consent.issuer)
             .cloned()
             .ok_or(OperationError::InvalidRequestState)?;
+        if !o2rs.permits_resource(consent.resource.as_deref()) {
+            // The next step of a browser transaction tells the application.
+            return Err(if transaction.is_some() {
+                OperationError::InvalidSessionState
+            } else {
+                OperationError::InvalidRequestState
+            });
+        }
         let person = ident.get_user_entry().ok_or(OperationError::AccessDenied)?;
         client
             .check_scopes(&o2rs, &person, &consent.scopes)

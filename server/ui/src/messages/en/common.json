@@ -272,7 +272,7 @@
     "removeImage": "Remove image",
     "removeImageText": "People see the first letter of the name instead.",
     "removeImageTitle": "Remove the image?",
-    "removeResourceText": "The application loses its access to {{address}} once every server has this change. A service that doesn't check with this server can accept it until it expires. If you add the address again, access that hasn't expired or been disconnected works again.",
+    "removeResourceText": "The application loses its access to {{address}} once every server has this change. A service that doesn't check with this server can accept it until it expires. If you add the address again, access that hasn't expired or been disconnected can work again.",
     "removeResourceTitle": "Remove this resource?",
     "removeTitle": "Remove {{name}}?",
     "removeValues": "Remove {{group}} from {{claim}}",

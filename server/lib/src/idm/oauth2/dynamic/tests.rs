@@ -1240,15 +1240,19 @@ async fn browser_consent_has_the_resource(idms: &IdmServer, _delayed: &mut IdmSe
     }
 
     // If the resource is removed meanwhile, the next step tells the application.
-    let mut request = manual;
-    request
-        .unknown_keys
-        .insert("resource".to_string(), RESOURCE.into());
-    let tx = AuthoriseTransaction::new(request, ct);
-    let AuthoriseStep::Consent { consent_token, .. } = browser_step(idms, &sam, &tx, ct).await
-    else {
-        panic!("expected manual consent")
-    };
+    let mut pending = Vec::new();
+    for mut request in [manual, authorisation(&client, "read", &pkce)] {
+        request
+            .unknown_keys
+            .insert("resource".to_string(), RESOURCE.into());
+        let tx = AuthoriseTransaction::new(request, ct);
+        let consent_token = match browser_step(idms, &sam, &tx, ct).await {
+            AuthoriseStep::Consent { consent_token, .. }
+            | AuthoriseStep::DynamicConsent { consent_token, .. } => consent_token,
+            _ => panic!("expected consent"),
+        };
+        pending.push((tx, consent_token));
+    }
     modify(
         idms,
         SERVICE,
@@ -1256,16 +1260,20 @@ async fn browser_consent_has_the_resource(idms: &IdmServer, _delayed: &mut IdmSe
         ct,
     )
     .await;
-    assert!(matches!(
-        browser_permit(idms, &sam, &tx, &consent_token, ct).await,
-        Err(OperationError::InvalidSessionState)
-    ));
-    let AuthoriseStep::Redirect { location } = browser_step(idms, &sam, &tx, ct).await else {
-        panic!("expected a redirect")
-    };
-    assert!(location
-        .query_pairs()
-        .any(|(name, value)| name == "error" && value == "invalid_target"));
+    for (tx, consent_token) in pending {
+        assert!(matches!(
+            browser_permit(idms, &sam, &tx, &consent_token, ct).await,
+            Err(OperationError::InvalidSessionState)
+        ));
+        let AuthoriseStep::Redirect { location } = browser_step(idms, &sam, &tx, ct).await else {
+            panic!("expected a redirect")
+        };
+        assert!(location
+            .query_pairs()
+            .any(|(name, value)| name == "error" && value == "invalid_target"));
+    }
+    let grants = list(idms, &logins.admin, None, false, None, 10, ct).await;
+    assert!(grants.grants.is_empty());
 }
 
 #[idm_test(oauth2_dcr_test_fixture = true)]
