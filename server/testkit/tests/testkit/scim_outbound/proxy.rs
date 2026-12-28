@@ -48,6 +48,8 @@ pub enum Fault {
     StallUpdateResponse,
     /// Return a gateway 503 instead of forwarding the next PATCH.
     FailUpdate,
+    /// As for [`Fault::FailUpdate`], but with a 403.
+    RefuseUpdate,
 }
 
 impl Fault {
@@ -57,7 +59,8 @@ impl Fault {
             Fault::LoseUpdate
             | Fault::LoseUpdateResponse
             | Fault::StallUpdateResponse
-            | Fault::FailUpdate => method == Method::PATCH,
+            | Fault::FailUpdate
+            | Fault::RefuseUpdate => method == Method::PATCH,
             Fault::LoseRequest
             | Fault::DelayRequest
             | Fault::LoseResponse
@@ -290,8 +293,12 @@ impl Inner {
         }
 
         match self.take_fault(|fault| fault.applies_to(request.method())) {
-            Some(Fault::FailUpdate) => {
-                let response = empty(StatusCode::SERVICE_UNAVAILABLE);
+            Some(fault @ (Fault::FailUpdate | Fault::RefuseUpdate)) => {
+                let response = empty(if fault == Fault::RefuseUpdate {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                });
                 self.log(Phase::GatewayFailure, Some(&request), Some(&response));
                 Some(response)
             }

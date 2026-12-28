@@ -373,6 +373,7 @@ impl Writer {
             Operation::FinishRecovery { ref review } => {
                 let (current, inventory) = self.review_managed(&session).await?;
                 if current.as_ref() != Some(review) {
+                    self.record_reactivations(&session, &inventory).await?;
                     return Err(Stopped::Changed);
                 }
                 let mut tx = self.write_session(&session).await?;
@@ -388,8 +389,12 @@ impl Writer {
                     .as_ref()
                     != Some(review)
                 {
+                    if snapshot.record_reactivations(&mut tx, &inventory)? {
+                        tx.commit()?;
+                    }
                     return Err(Stopped::Changed);
                 }
+                snapshot.record_reactivations(&mut tx, &inventory)?;
                 snapshot.health.begin(review.generation);
                 snapshot.health.save(&mut tx, request.destination)?;
                 tx.commit()?;
@@ -414,23 +419,25 @@ impl Writer {
                     snapshot.evaluate(snapshot.read_at, &BTreeMap::new(), None, |mut all| {
                         all.remove(&id).map(|found| found.eligibility)
                     });
-                let inventory = match eligibility {
-                    Some(Eligibility::Assigned) => {
-                        let inventory = session
-                            .client
-                            .lookup_checked(Query::All, || async {
-                                self.check(&session).await.map(drop)
-                            })
-                            .await?;
-                        if let Err(error) = &inventory.users {
-                            session.read_failed(error)?;
+                let suspended = snapshot
+                    .assignments
+                    .get(&id)
+                    .is_some_and(|row| row.suspension_confirmed(&snapshot.config.endpoint));
+                let result = match eligibility {
+                    Some(Eligibility::Assigned) => self.settle_with_inventory(&session, id).await,
+                    Some(Eligibility::ConfirmedRemoval) => {
+                        match self.settle(&session, id, None).await {
+                            // Only an inventory can show that a suspended User was deleted.
+                            Ok(Status::Held(Hold::Issues(issues)))
+                                if suspended && issues == [Issue::MissingLinkedUser] =>
+                            {
+                                self.settle_with_inventory(&session, id).await
+                            }
+                            result => result,
                         }
-                        evidence::users(&session.policy, &inventory)
                     }
-                    Some(Eligibility::ConfirmedRemoval) => None,
                     _ => return Ok(Reply::WriterBlocked(WriterBlock::Held)),
                 };
-                let result = self.settle(&session, id, inventory.as_deref()).await;
                 let recorded = if session.read_failures().incomplete_addresses
                     && !matches!(
                         &result,
@@ -452,6 +459,20 @@ impl Writer {
                 })
             }
         }
+    }
+
+    async fn settle_with_inventory(&self, session: &Session, id: Uuid) -> Result<Status, Stopped> {
+        let inventory = session
+            .client
+            .lookup_checked(Query::All, || async { self.check(session).await.map(drop) })
+            .await?;
+        if let Err(error) = &inventory.users {
+            session.read_failed(error)?;
+        }
+        let inventory = evidence::users(&session.policy, &inventory);
+        self.record_reactivations(session, inventory.as_deref().unwrap_or_default())
+            .await?;
+        self.settle(session, id, inventory.as_deref()).await
     }
 
     async fn record_retry_address_failure(&self, session: &Session) -> Result<(), Stopped> {

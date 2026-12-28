@@ -104,7 +104,10 @@ impl Writer {
         if let Some(linked) = linked {
             drop(self.check(session).await?);
             match session.client.read(&linked).await {
-                Ok(_) => return Ok(()),
+                Ok(found) => {
+                    let found = found.map(|found| evidence::snapshot(&session.policy, &found));
+                    return self.record_reactivations(session, found.as_slice()).await;
+                }
                 Err(error) if failure(&error).is_none() => return Ok(()),
                 Err(error) => check_read(&error)?,
             }

@@ -954,7 +954,7 @@ that encoding as a migration.
 Keep the provider's opaque `id` separately. Enforce one current link per tuple across retries, recovery and full scans.
 A renamed group, person or rule retains its UUID. A recreated rule cannot adopt earlier links by name. Preserve links
 through suspension and report unexpected remote disappearance. A missing resource cannot establish an intentional
-deletion.
+deletion. It settles an assignment only [after a confirmed suspension](#deletion-at-the-provider-after-suspension).
 
 ### Proposed reconciliation rules
 
@@ -1726,6 +1726,36 @@ destruction. Stalwart's [account archive](https://stalw.art/docs/storage/deleted
 `archiveDeletedAccountsFor`. Recovery is partial and requires action in Stalwart. Kanidm cannot undo a completed
 `DELETE` by sending `active=true`.
 
+#### Deletion at the provider after suspension
+
+**Decision.** Once a suspension is confirmed, an administrator may delete the User at the provider. The assignment then
+counts as settled and needs no action in Kanidm. This requires all of the following.
+
+- The directory confirms that the person no longer qualifies, and that removal is recorded for the linked provider ID.
+- The User had `active=false` when it was last seen, and no suspension is due since. Seeing it active makes the
+  suspension due again, also in an inventory or during a recovery, and even if a direct read then fails.
+- The last request for the assignment used the current endpoint. Another endpoint could belong to another provider.
+- The writer needs no [recovery](#manual-failover). After a restore or an unplanned handover, its records can be older
+  than what an earlier writer saw. Finishing the recovery accepts them as they are, so check `MissingLinkedUser`
+  assignments first.
+- A direct read does not find the linked provider ID. A complete inventory has neither that ID nor another User with the
+  assignment's `externalId`.
+
+Every pass and every manual Retry decides this again. The link, attempts and login reservations stay as they are, and
+nothing records that the deletion was intentional. If the User returns, reconciliation suspends it again if it is
+active. If the person qualifies again, the assignment is held with `MissingLinkedUser` and no replacement is created.
+
+Reconciliation can't know about a User that was activated and deleted again between two passes. The same applies if it
+was only seen by a credential test, by a list that failed, or by a request during which the configuration changed. The
+assignment then counts as settled, because no User is left that could be suspended.
+
+A User that disappears while its person qualifies, or before its suspension is confirmed, also stays held with
+`MissingLinkedUser`. Delete a User at the provider only after its suspension is confirmed, when it is no longer in
+`pending_suspensions`, and before changing the endpoint.
+
+Versions up to 1.14.0-rc.3 also held assignments that meet these conditions. No migration or change to their records is
+needed. After an upgrade, the designated writer's next complete pass settles them and updates the `held` count.
+
 ### Incoming mail during suspension
 
 [Stalwart SCIM suspension](https://stalw.art/docs/auth/scim/provisioning/) disables authentication and preserves stored
@@ -1751,6 +1781,7 @@ existing alias during other updates and suspension while the input is missing.
 | Last grant for a managed alias ends               | Remove only that alias. Verify delivery to independently added aliases continues.                                                      |
 | Administrator edits Stalwart directly             | Correct the display name and restore a removed managed alias. Preserve an additional local alias and any manual suspension.            |
 | Linked mailbox unexpectedly disappears            | Report the loss and verify that reconciliation does not create a replacement.                                                          |
+| Suspended mailbox is deleted at the provider      | Settle the assignment and keep its link. Verify that it is held again if the person requalifies, and never replaced.                   |
 | Person changes their name                         | Preserve the login and provider ID. Check an approved new alias and the updated display name.                                          |
 | Local administrator changes a login               | Detect the discrepancy, stop using the disputed mapping and check address reservations.                                                |
 | Consulting assignment ends                        | Suspend Consulting only. Keep Staff working and verify unrelated Stalwart group membership is unchanged.                               |

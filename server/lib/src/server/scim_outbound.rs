@@ -246,6 +246,22 @@ impl Snapshot {
         Ok((snapshot, changed))
     }
 
+    /// Record every suspended User that these Users show as active. Returns whether there was any.
+    pub fn record_reactivations(
+        &self,
+        tx: &mut QueryServerWriteTransaction,
+        users: &[User],
+    ) -> Result<bool, OperationError> {
+        let mut changed = false;
+        for row in self.assignments.values() {
+            if row.is_reactivated(users) {
+                row.observe_reactivation(tx, self.read_at.as_secs())?;
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
     /// Whether the designated writer knows about everything that was sent before it. Until then it
     /// may not create anything.
     pub fn handover(&self) -> Handover {
@@ -370,7 +386,7 @@ impl Snapshot {
                 provider: match observed.get(id) {
                     Some(Observed::Incomplete) => Provider::Incomplete,
                     Some(Observed::Uncertain) => Provider::Uncertain,
-                    Some(Observed::Absent) => Provider::Absent,
+                    Some(Observed::Absent) => self.absent(id, inventory),
                     Some(Observed::User(user)) => provider(id, user),
                     None => self.find(id, inventory),
                 },
@@ -477,21 +493,37 @@ impl Snapshot {
             return Provider::Incomplete;
         };
         let row = self.assignments.get(id);
-        let external_id = id.to_string();
         if let Some(link) = row.and_then(Assignment::link) {
             return users
                 .iter()
                 .find(|user| user.id == link.provider_id)
                 .map_or(Provider::Absent, |user| provider(id, user));
         }
-        if row.is_some_and(Self::outstanding_create)
-            || users
-                .iter()
-                .any(|user| user.external_id.as_ref() == Some(&external_id))
-        {
+        if row.is_some_and(Self::outstanding_create) || users.iter().any(|user| user.names(id)) {
             Provider::Uncertain
         } else {
             Provider::Absent
+        }
+    }
+
+    /// What it means that a direct read found nothing. The inventory must agree, and the records
+    /// must be complete, because an earlier writer may have seen the User active again.
+    fn absent<'a>(&self, id: &Uuid, inventory: Option<&[User]>) -> Provider<'a> {
+        let suspended = self
+            .assignments
+            .get(id)
+            .filter(|row| row.suspension_confirmed(&self.config.endpoint))
+            .and_then(Assignment::link);
+        match (suspended, inventory) {
+            (Some(link), Some(users))
+                if self.handover() == Handover::Ready
+                    && !users
+                        .iter()
+                        .any(|user| user.id == link.provider_id || user.names(id)) =>
+            {
+                Provider::AbsentAfterSuspension
+            }
+            _ => Provider::Absent,
         }
     }
 

@@ -701,6 +701,8 @@ impl Writer {
             }
         }
         let inventory = evidence::users(&session.policy, &inventory);
+        self.record_reactivations(session, inventory.as_deref().unwrap_or_default())
+            .await?;
 
         let snapshot = Snapshot::read_at(
             &mut self.check(session).await?,
@@ -747,9 +749,13 @@ impl Writer {
                         && (row.desired == Desired::Suspended)
                             == (eligibility == Eligibility::ConfirmedRemoval))
             });
+            // The inventory alone can't show that a suspended User was deleted. Read it too.
+            let is_deleted = eligibility == Eligibility::ConfirmedRemoval
+                && issues == [Issue::MissingLinkedUser]
+                && row.is_some_and(|row| row.suspension_confirmed(&snapshot.config.endpoint));
             let status = match action {
                 Action::NoChange if intent_matches && !is_changed => Status::Settled,
-                Action::Hold if !is_changed => Status::Held(Hold::Issues(issues)),
+                Action::Hold if !is_changed && !is_deleted => Status::Held(Hold::Issues(issues)),
                 Action::PendingReinstatement if !is_changed => {
                     Status::Held(Hold::PendingReinstatement)
                 }
@@ -796,6 +802,27 @@ impl Writer {
             Purpose::Check,
         )?;
         if changed {
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Record every suspended User that was now seen active, before anything else can fail.
+    async fn record_reactivations(&self, session: &Session, users: &[User]) -> Result<(), Stopped> {
+        let assignments =
+            Config::assignments(&mut self.check(session).await?, session.destination)?;
+        if !assignments.values().any(|row| row.is_reactivated(users)) {
+            return Ok(());
+        }
+        let mut tx = self.write_session(session).await?;
+        let snapshot = Snapshot::read(&mut tx, session.destination)?;
+        self.check_config(
+            session,
+            tx.scim_outbound_replica(),
+            &snapshot.config,
+            &snapshot.health,
+        )?;
+        if snapshot.record_reactivations(&mut tx, users)? {
             tx.commit()?;
         }
         Ok(())
@@ -908,6 +935,8 @@ impl Writer {
                         }
                         Observed::User(evidence::snapshot(&session.policy, &found))
                     } else {
+                        let found = evidence::snapshot(&session.policy, &found);
+                        self.record_reactivations(session, &[found]).await?;
                         Observed::Uncertain
                     }
                 }
@@ -1051,9 +1080,27 @@ impl Writer {
     ) -> Result<Step, Stopped> {
         let mut tx = self.write_session(session).await?;
         let now = duration_from_epoch_now();
-        let snapshot = Snapshot::read_at(&mut tx, session.destination, now)?;
+        // A removal since the read is recorded first, so that no suspension is ever without it.
+        let (snapshot, removed) =
+            Snapshot::read_and_record_removals(&mut tx, session.destination, now, Some(id))?;
         let replica = tx.scim_outbound_replica();
         self.check_config(session, replica, &snapshot.config, &snapshot.health)?;
+        let row = snapshot.assignments.get(&id);
+        // A retry or outcome committed during the read needs its own fresh evidence. The read can
+        // still show that the User is active.
+        if removed || row != expected {
+            let reactivated = match &read {
+                Read::Linked {
+                    user: Observed::User(user),
+                    ..
+                } => snapshot.record_reactivations(&mut tx, std::slice::from_ref(user))?,
+                _ => false,
+            };
+            if removed || reactivated {
+                tx.commit()?;
+            }
+            return Ok(Step::Again);
+        }
 
         let observed = match &read {
             Read::Lookups(evidence) => {
@@ -1074,11 +1121,6 @@ impl Writer {
             },
         };
         let observed = BTreeMap::from([(id, observed)]);
-        let row = snapshot.assignments.get(&id);
-        // A retry or outcome committed during the read needs its own fresh evidence.
-        if row != expected {
-            return Ok(Step::Again);
-        }
         let operator_retry = row
             .and_then(|r| r.attempts.last())
             .is_some_and(|prior| session.retry_after == Some(prior.correlation_id));
@@ -1481,7 +1523,8 @@ fn prepare_change(
         _ => None,
     };
     if let Some(desired) = desired {
-        row = row.revise(tx, desired, operator_retry)?;
+        // Without a User nothing can be sent again, and what is already confirmed stays so.
+        row = row.revise(tx, desired, operator_retry && user.is_some())?;
     }
 
     if let Some(user) = user.filter(|_| {

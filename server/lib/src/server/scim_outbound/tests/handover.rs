@@ -536,6 +536,22 @@ async fn interrupted_suspensions_survive_purge_and_handover(a: &QueryServer, b: 
     assert!(status.health.recovery_required);
     assert_eq!(status.health.suspension_due_since, None);
 
+    // B may lack what A saw last, so it only settles their deletion after the recovery.
+    for id in [STAFF_ID, CONSULTING_ID] {
+        lab.fixture.remove(&id.to_string());
+    }
+    for status in lab.pass().await.values() {
+        assert_eq!(*status, issue(Issue::MissingLinkedUser));
+    }
+    let review = lab.writer.review_recovery(DEST).await.unwrap().unwrap();
+    lab.writer.finish_recovery(DEST, &review).await.unwrap();
+    let statuses = lab.pass().await;
+    let deleted = Snapshot::read(&mut b.read().await.unwrap(), DEST).unwrap();
+    assert!(statuses.values().all(|status| *status == Status::Settled));
+    assert_eq!(statuses.len(), 2);
+    assert_eq!(deleted.assignments, settled.assignments);
+    let settled = deleted;
+
     // Verify the reverse incremental batch before a rebuild can replace the changelog.
     increment(b, a).await;
     assert_replicated(a, &settled).await;

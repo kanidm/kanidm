@@ -112,6 +112,44 @@ async fn recovery_requires_both_attestations_and_preserves_unresolved(server: &Q
     ));
 }
 
+/// The review shows that a suspended User is active again. Nothing may forget that, even if the User
+/// disappears before the next pass.
+async fn check_recovery_of_a_reactivated_user(server: &QueryServer, is_stale: bool) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.only_staff().await;
+    lab.pass().await;
+    lab.leave_staff().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let actor = require_recovery(&lab).await;
+    let id = provider_id(&lab.row(STAFF_ID).await);
+    if is_stale {
+        // Finishing sees the User active, but the review didn't.
+        let stale = review(&lab, &actor).await;
+        lab.fixture.reactivate(&id);
+        let reply = lab.administer(&actor, finish(&stale)).await;
+        assert!(!matches!(reply, Ok(Reply::RecoveryFinished)), "{reply:?}");
+        lab.fixture.remove(&STAFF_ID.to_string());
+    } else {
+        lab.fixture.reactivate(&id);
+    }
+    let accepted = review(&lab, &actor).await;
+    let reply = lab.administer(&actor, finish(&accepted)).await;
+    assert!(matches!(reply, Ok(Reply::RecoveryFinished)), "{reply:?}");
+    lab.fixture.remove(&STAFF_ID.to_string());
+    let missing = Status::Held(Hold::Issues(vec![Issue::MissingLinkedUser]));
+    assert_eq!(lab.pass().await[&STAFF_ID], missing);
+}
+
+#[qs_test]
+async fn recovery_records_that_a_suspended_user_is_active(server: &QueryServer) {
+    check_recovery_of_a_reactivated_user(server, false).await;
+}
+
+#[qs_test]
+async fn stale_recovery_records_that_a_suspended_user_is_active(server: &QueryServer) {
+    check_recovery_of_a_reactivated_user(server, true).await;
+}
+
 #[qs_test]
 async fn recovery_rejects_stale_full_inventory_and_qualification(server: &QueryServer) {
     let lab = Lab::start(server, Behaviour::default()).await;

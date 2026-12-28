@@ -21,6 +21,14 @@ impl User {
     pub fn is_changed(&self, now: &User) -> bool {
         now.active.is_some() && (now.active != self.active || now.login != self.login)
     }
+
+    /// Whether the User claims an assignment's identifier, in any spelling. This proves no
+    /// ownership.
+    pub(crate) fn names(&self, id: &Uuid) -> bool {
+        self.external_id
+            .as_ref()
+            .is_some_and(|value| value.parse() == Ok(*id))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +273,54 @@ impl Assignment {
                 self.link()
                     .is_some_and(|link| Some(link.provider_id) == removal.provider_id.as_deref())
             })
+    }
+
+    /// The User was suspended when it was last seen, as the recorded removal requires. The last
+    /// request must be for `endpoint`, because another one could belong to another provider.
+    pub fn suspension_confirmed(&self, endpoint: &Url) -> bool {
+        self.confirmed_removal()
+            && !self.pending_suspension()
+            && self.is_suspended()
+            && self
+                .attempts
+                .last()
+                .is_some_and(|last| last.endpoint == *endpoint)
+    }
+
+    /// Whether these Users show that somebody activated the suspended User again. Any spelling of
+    /// its `externalId` counts, because this only withdraws evidence.
+    pub fn is_reactivated(&self, users: &[User]) -> bool {
+        self.desired == Desired::Suspended
+            && self.is_suspended()
+            && self.link().is_some_and(|link| {
+                users.iter().any(|user| {
+                    user.id == link.provider_id
+                        && user.active == Some(true)
+                        && user.names(&self.external_id())
+                })
+            })
+    }
+
+    /// Record that the User was active when it was last seen, so that its suspension is due again.
+    /// Do this wherever it is seen, because it can disappear before it is read again. Only a direct
+    /// read can confirm the suspension again.
+    pub(crate) fn observe_reactivation(
+        &self,
+        tx: &mut QueryServerWriteTransaction,
+        now: u64,
+    ) -> Result<()> {
+        self.check_current(tx)?;
+        let mut next = self.clone();
+        if let Some(confirmed) = &mut next.confirmed {
+            confirmed.active = Some(true);
+        }
+        next.inactive_observed_at = None;
+        next.change_observed_at = Some(now);
+        if self.confirmed_removal() {
+            next.completed_revision = None;
+            next.suspension_due_at.get_or_insert(now);
+        }
+        next.save(tx)
     }
 
     /// Called only with the full committed directory evaluation. A fresh

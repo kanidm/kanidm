@@ -76,6 +76,9 @@ pub enum Provider<'a> {
     Uncertain,
     /// Complete, reliable absence with no request that can still succeed.
     Absent,
+    /// The same for a linked User whose suspension was confirmed before. Neither a direct read nor a
+    /// complete inventory finds it, or another User with the assignment's externalId.
+    AbsentAfterSuspension,
     User {
         id: &'a str,
         login: &'a str,
@@ -238,6 +241,11 @@ impl<'a> Evaluation<'a> {
         let action = match provider {
             Provider::Incomplete => Err(Issue::IncompleteProvider),
             Provider::Uncertain => Err(Issue::UnverifiedOwnership),
+            // This is decided again by every pass. Requalification holds it for review.
+            Provider::AbsentAfterSuspension if self.eligibility == ConfirmedRemoval => {
+                Ok(Action::NoChange)
+            }
+            Provider::AbsentAfterSuspension => Err(Issue::MissingLinkedUser),
             Provider::Absent if self.provider_id.is_some() => Err(Issue::MissingLinkedUser),
             Provider::Absent if self.eligibility == ConfirmedRemoval => Ok(Action::NoChange),
             Provider::Absent => Ok(Action::Create),

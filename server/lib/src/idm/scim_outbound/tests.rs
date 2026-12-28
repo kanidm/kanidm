@@ -623,6 +623,7 @@ fn incomplete_ambiguous_missing_and_disputed_provider_evidence() {
         (Provider::Incomplete, Issue::IncompleteProvider),
         (Provider::Uncertain, Issue::UnverifiedOwnership),
         (Provider::Absent, Issue::MissingLinkedUser),
+        (Provider::AbsentAfterSuspension, Issue::MissingLinkedUser),
         (
             linked("opaque:staff", "changed@example.org").provider,
             Issue::DisputedLogin,
@@ -780,6 +781,14 @@ fn recycle_and_tombstone_suspend_both_links_without_membership() {
         for id in [STAFF_ID, CONSULTING_ID] {
             assert_eq!(results[&id].eligibility, Eligibility::ConfirmedRemoval);
             assert_eq!(results[&id].action, Action::Suspend);
+        }
+        for (provider, action) in [
+            (Provider::Absent, Action::Hold),
+            (Provider::AbsentAfterSuspension, Action::NoChange),
+        ] {
+            let mut dest = provisioned();
+            dest.observations.get_mut(&STAFF_ID).unwrap().provider = provider;
+            assert_eq!(evaluate_one(&dest, sam, &staff(), NOW).action, action);
         }
     }
 }

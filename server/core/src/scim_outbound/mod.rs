@@ -383,12 +383,14 @@ impl Reply {
 
     /// The body of a successful read.
     fn read(&self) -> Result<&Value, ReadError> {
+        // `Age` means that a cache answered. It can't show that a User is or isn't there.
+        if matches!(self.status, StatusCode::OK | StatusCode::NOT_FOUND)
+            && self.headers.contains_key(AGE)
+        {
+            return Err(ReadError::Cached);
+        }
         if self.status != StatusCode::OK {
             return Err(ReadError::Status(self.error()));
-        }
-        // `Age` means that a cache answered.
-        if self.headers.contains_key(AGE) {
-            return Err(ReadError::Cached);
         }
         self.body.as_ref().map_err(Clone::clone)
     }
@@ -970,6 +972,34 @@ mod tests {
 
     fn bind(endpoint: &str) -> Result<Credential, ConfigError> {
         Credential::bind(endpoint.parse().expect("Invalid URL"), SECRET)
+    }
+
+    #[test]
+    fn a_cache_cannot_show_that_a_user_is_absent() {
+        let read = |status, cached| {
+            let mut headers = HeaderMap::new();
+            if cached {
+                headers.insert(AGE, HeaderValue::from_static("60"));
+            }
+            let reply = Reply {
+                status,
+                headers,
+                body: Ok(Value::Null),
+                size: 0,
+            };
+            reply.read().map(|_| ())
+        };
+        for status in [StatusCode::OK, StatusCode::NOT_FOUND] {
+            assert!(matches!(read(status, true), Err(ReadError::Cached)));
+        }
+        assert!(matches!(read(StatusCode::OK, false), Ok(())));
+        for (status, cached) in [
+            (StatusCode::NOT_FOUND, false),
+            (StatusCode::UNAUTHORIZED, true),
+        ] {
+            assert!(matches!(read(status, cached), Err(ReadError::Status(error))
+                if error.status == status.as_u16()));
+        }
     }
 
     #[test]

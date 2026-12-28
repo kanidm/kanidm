@@ -1069,6 +1069,178 @@ async fn activation_in_the_application_is_always_counted(server: &QueryServer) {
     assert!(moved.events().iter().all(reads));
 }
 
+/// Retry agrees with a pass about a suspended User that was deleted. After the endpoint changed,
+/// the User may only be absent because this is another provider.
+#[qs_test]
+async fn deletion_is_settled_by_retry_but_not_at_another_endpoint(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    let actor = lab.operator().await;
+    lab.only_staff().await;
+    lab.pass().await;
+    lab.leave_staff().await;
+    lab.pass().await;
+    lab.fixture.remove(&STAFF_ID.to_string());
+    let command = retry(lab.revision().await);
+    let reply = lab.administer(&actor, command).await.unwrap();
+    assert!(matches!(reply, Reply::Reconciled), "{reply:?}");
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+
+    let _moved = move_endpoint(&lab).await;
+    let missing = Status::Held(Hold::Issues(vec![Issue::MissingLinkedUser]));
+    assert_eq!(lab.pass().await[&STAFF_ID], missing);
+    let command = retry(lab.revision().await);
+    let reply = lab.administer(&actor, command).await.unwrap();
+    assert!(
+        matches!(reply, Reply::WriterBlocked(WriterBlock::Held)),
+        "{reply:?}"
+    );
+}
+
+/// The provider refused the suspension, then an administrator suspended and deleted the User. There
+/// is nothing left that Retry could send again.
+#[qs_test]
+async fn retry_keeps_a_confirmed_suspension_after_a_refusal(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    let actor = lab.operator().await;
+    lab.only_staff().await;
+    lab.pass().await;
+    lab.leave_staff().await;
+    lab.proxy.inject(Fault::RefuseUpdate);
+    assert_eq!(
+        lab.pass().await[&STAFF_ID],
+        Status::Held(Hold::Refused(403))
+    );
+    let id = provider_id(&lab.row(STAFF_ID).await);
+    lab.fixture.hold(&id);
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let done = lab.row(STAFF_ID).await;
+    assert!(!is_pending(&done));
+
+    lab.fixture.remove(&STAFF_ID.to_string());
+    let command = retry(lab.revision().await);
+    let reply = lab.administer(&actor, command).await.unwrap();
+    assert!(matches!(reply, Reply::Reconciled), "{reply:?}");
+    assert_eq!(lab.row(STAFF_ID).await, done);
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+}
+
+/// An administrator undid the suspension. Retry repeats it even if there is no inventory.
+#[qs_test]
+async fn retry_suspends_again_without_an_inventory(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    let actor = lab.operator().await;
+    lab.only_staff().await;
+    lab.pass().await;
+    lab.leave_staff().await;
+    lab.pass().await;
+    let id = provider_id(&lab.row(STAFF_ID).await);
+    lab.fixture.reactivate(&id);
+    let lists = || {
+        let events = lab.proxy.events();
+        let list = |event: &&proxy::Event| {
+            event.method.as_deref() == Some("GET") && event.resource_id.is_none()
+        };
+        events.iter().filter(list).count()
+    };
+    let before = lists();
+    let command = retry(lab.revision().await);
+    let reply = lab.administer(&actor, command).await.unwrap();
+    assert!(matches!(reply, Reply::Reconciled), "{reply:?}");
+    assert_eq!(active(&lab.row(STAFF_ID).await), Some(false));
+    assert_eq!((lab.forwarded("PATCH"), lists()), (2, before));
+}
+
+/// The User was deleted before it was suspended. An inventory can't change that, so Retry must not
+/// read one, and can't quarantine the destination because of it.
+#[qs_test]
+async fn retry_of_an_unconfirmed_suspension_reads_no_inventory(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    let actor = lab.operator().await;
+    lab.only_staff().await;
+    lab.pass().await;
+    lab.leave_staff().await;
+    lab.fixture.remove(&STAFF_ID.to_string());
+    let before = lab.forwarded("GET");
+    let command = retry(lab.revision().await);
+    let reply = lab.administer(&actor, command).await.unwrap();
+    assert!(
+        matches!(reply, Reply::WriterBlocked(WriterBlock::Held)),
+        "{reply:?}"
+    );
+    assert_eq!(lab.forwarded("GET"), before + 1);
+    assert!(is_pending(&lab.row(STAFF_ID).await));
+}
+
+/// Retry reads the User first. It must not forget that it was active, even if its externalId has
+/// another spelling, or if the person qualifies again during the read.
+#[qs_test]
+async fn retry_records_a_reactivation_that_it_cannot_act_on(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    let actor = lab.operator().await;
+    lab.only_staff().await;
+    lab.pass().await;
+    lab.leave_staff().await;
+    lab.pass().await;
+    let id = provider_id(&lab.row(STAFF_ID).await);
+    let missing = Status::Held(Hold::Issues(vec![Issue::MissingLinkedUser]));
+
+    let spelling = STAFF_ID.to_string().to_uppercase();
+    lab.fixture.reactivate(&id);
+    lab.fixture.rename(&id, "sam@example.org", Some(&spelling));
+    let command = retry(lab.revision().await);
+    let reply = lab.administer(&actor, command).await.unwrap();
+    assert!(
+        matches!(reply, Reply::WriterBlocked(WriterBlock::Held)),
+        "{reply:?}"
+    );
+    assert_eq!(active(&lab.row(STAFF_ID).await), Some(true));
+    lab.fixture.remove(&spelling);
+    assert_eq!(lab.pass().await[&STAFF_ID], missing);
+}
+
+/// Sam qualifies again while Retry reads the active User, and then the User disappears.
+#[qs_test]
+async fn retry_records_a_reactivation_if_the_person_qualifies_again(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    let actor = lab.operator().await;
+    lab.only_staff().await;
+    lab.pass().await;
+    lab.leave_staff().await;
+    lab.pass().await;
+    let id = provider_id(&lab.row(STAFF_ID).await);
+    lab.fixture.reactivate(&id);
+    let reads = || {
+        let events = lab.proxy.events();
+        let linked = |event: &&proxy::Event| {
+            event.method.as_deref() == Some("GET")
+                && event.resource_id.as_deref() == Some(id.as_str())
+        };
+        events.iter().filter(linked).count()
+    };
+    let before = reads();
+    let join = async {
+        while reads() == before {
+            tokio::task::yield_now().await;
+        }
+        lab.modify(STAFF_GROUP, m_pres(Attribute::Member, &Value::ReferN(SAM)))
+            .await;
+        lab.fixture.remove(&STAFF_ID.to_string());
+    };
+    let command = retry(lab.revision().await);
+    // Look for the read first, so that its response can't have been used before.
+    let ((), reply) = tokio::join!(biased; join, lab.administer(&actor, command));
+    let reply = reply.unwrap();
+    assert!(
+        matches!(reply, Reply::WriterBlocked(WriterBlock::Held)),
+        "{reply:?}"
+    );
+    assert_eq!(active(&lab.row(STAFF_ID).await), Some(true));
+    lab.modify(STAFF_GROUP, m_purge(Attribute::Member)).await;
+    let missing = Status::Held(Hold::Issues(vec![Issue::MissingLinkedUser]));
+    assert_eq!(lab.pass().await[&STAFF_ID], missing);
+    assert_eq!(lab.forwarded("PATCH"), 1);
+}
+
 #[qs_test]
 async fn explanation_says_what_a_linked_account_needs(server: &QueryServer) {
     use kanidm_proto::scim_outbound::{Action, Issue};
