@@ -25,12 +25,23 @@ pub(super) fn valid_configuration(policy: &AddressPolicy) -> bool {
 }
 
 pub(super) fn validate_login(policy: &AddressPolicy, login: &str) -> Result<(), Issue> {
+    if validated_domain(policy, login)?.is_some_and(|domain| !allows_domain(policy, domain)) {
+        return Err(Issue::DomainNotAllowed);
+    }
+    Ok(())
+}
+
+pub(super) fn validate_login_format(policy: &AddressPolicy, login: &str) -> Result<(), Issue> {
+    validated_domain(policy, login).map(|_| ())
+}
+
+fn validated_domain<'a>(policy: &AddressPolicy, login: &'a str) -> Result<Option<&'a str>, Issue> {
     if login.trim().is_empty() || login.chars().any(char::is_control) {
         return Err(Issue::InvalidPrimary);
     }
     if policy.username_format == UsernameFormat::Unrestricted {
         return unrestricted(policy)
-            .then_some(())
+            .then_some(None)
             .ok_or(Issue::InvalidPrimary);
     }
     let Some((local, domain)) = login.split_once('@') else {
@@ -45,15 +56,15 @@ pub(super) fn validate_login(policy: &AddressPolicy, login: &str) -> Result<(), 
     {
         return Err(Issue::InvalidPrimary);
     }
-    if (policy.manages_aliases() || !policy.allowed_domains.is_empty())
-        && !policy
+    Ok(Some(domain))
+}
+
+pub(super) fn allows_domain(policy: &AddressPolicy, domain: &str) -> bool {
+    (!policy.manages_aliases() && policy.allowed_domains.is_empty())
+        || policy
             .allowed_domains
             .iter()
             .any(|allowed| domain.eq_ignore_ascii_case(allowed))
-    {
-        return Err(Issue::DomainNotAllowed);
-    }
-    Ok(())
 }
 
 pub(super) fn validate_alias(policy: &AddressPolicy, alias: &str) -> Result<(), Issue> {

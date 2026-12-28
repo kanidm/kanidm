@@ -66,6 +66,7 @@ const STATUS: Status = {
   pending_suspensions: 0,
   access: {
     configure: true,
+    allowed_domains: true,
     enable: true,
     endpoint: true,
     group: true,

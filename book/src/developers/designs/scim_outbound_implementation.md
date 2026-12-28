@@ -70,7 +70,7 @@ needs no dependency on an unfinished evaluator or writer.
 
 | Boundary              | Producer and consumer                       | Contract to test                                                                                                                                                                                                                                                               |
 | --------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Destination policy    | Administration API and storage to evaluator, writer and browser | Use the [canonical policy object](scim_outbound.md#destination-policy-api-handoff). Configure email logins separately from routing alias management. Read legacy input and stored values and emit the canonical policy in status. Test redacted status and keep policy fixed after creation. |
+| Destination policy    | Administration API and storage to evaluator, writer and browser | Use the [canonical policy object](scim_outbound.md#destination-policy-api-handoff). Configure email logins separately from routing alias management. Read legacy input and stored values and emit the canonical policy in status. Test redacted status and reviewed changes to email domain allowlists. Keep the remaining policy fields fixed. |
 | Assignment identity   | K1 to C1, C2 and K2                         | K1 alone derives the assignment UUID from the ordered destination, person and rule UUIDs. Freeze encoding and vectors in K1. C1 accepts supplied `externalId` strings and can use synthetic literals until integration. The provider's `id` is a separate opaque string.       |
 | Desired state         | K1 to K3 and C3                             | Given committed inputs, time and observations, distinguish assigned, confirmed removal and unknown. Include qualifying paths, desired managed values, missing evidence and proposed action. Render only authorised details to the viewer.                                      |
 | Provider observations | C1 examples and C2 responses to K1 and C3   | Preserve observation time, match count, completeness, opaque IDs, version where available, relevant fields and uncertain outcomes. Distinguish an empty complete lookup from an incomplete read. Keep test-only knowledge of actual delivery outside the writer.               |
@@ -435,6 +435,42 @@ If reservation enforcement becomes available, test one issuer and one mailbox. D
 consent, refresh, revocation, client applications and cached sessions still need verification. Keep Stalwart-specific
 selection outside the generic exporter.
 
+### Two mailboxes with one Kanidm subject
+
+On 28 December 2026 a disposable Stalwart Enterprise 1.3.2 instance and Kanidm 1.14.0-rc.3
+(`633992d7`, Linux arm64) tested mailbox selection with real opaque tokens. A scoped SCIM client created
+two active Users with distinct provider IDs and primary addresses in domains A and B. Each User had a
+managed alias formed from the same person's Kanidm UUID and its own domain. The alias matched the
+introspected `sub`. This isolates the receiver's authentication behaviour from RC4's allowlist editor.
+
+To repeat with synthetic data, enable `allowScimProvisioning` on both domains. Start with one OIDC directory
+whose `usernameDomain` is A. For the second configuration use a directory per domain, each with the same
+issuer, `claimUsername: sub`, `opaqueTokenValidation: introspection`, authenticated introspection
+(`clientSecretBasic`) and the configured audience. Set each directory's `usernameDomain` to its own domain.
+Point each `Domain.directoryId` at the corresponding directory, keep `Authentication.directoryId` at A
+and reload settings. Keep TLS, issuer and audience validation enabled. Dynamically register a client and
+use an interactive authorisation code grant with S256 PKCE, the JMAP resource URI and mail scope. Within each comparison use the same access token
+on fresh TLS connections. Identify the selected account by its JMAP ID, a distinct IMAP marker folder and
+the envelope sender accepted by SMTP. Reset the SMTP transaction without sending a message.
+
+| Request | One directory fixed to A | One directory per domain, A as default |
+| --- | --- | --- |
+| IMAP and SMTP OAUTHBEARER with the full primary address in the GS2 authorisation identity | A for either address | A or B as requested. Omitting the identity selected A. |
+| IMAP and SMTP XOAUTH2 with the full primary address in `user=` | A for either address | A for either address |
+| JMAP bearer session | A | A. Requesting B's mailboxes before sharing returned `accountNotFound`. |
+
+Changing the single directory's `usernameDomain` to B moved all three protocols to B. With separate
+directories, removing B's UUID alias made explicit OAUTHBEARER sign-in to B fail while A
+still worked. Sharing a single B folder with A using `mayReadItems` made it visible in JMAP and IMAP.
+JMAP reported B as a non-personal read-only account. A rename was refused and SMTP still rejected B's
+sender for A. Removing the share removed access on fresh connections.
+
+**Deployment consequence.** A successful login alone does not establish which mailbox opened. One token
+could select either mailbox in the OAUTHBEARER case. This does not meet the separate-grant requirement for
+[mailbox selection](scim_outbound.md#mailbox-selection). Use a single primary account plus aliases or
+explicit folder sharing where those semantics fit. The test did not exercise native Apple Mail or Outlook,
+delivery, existing session invalidation, independent grant revocation or multi-replica failover.
+
 ## Integration and review
 
 Follow the [web client and HTTP API design](web_client_api.md). Add administration screens to the existing `server/ui`
@@ -453,7 +489,10 @@ unavailable-schema response.
 
 The [destination policy API handoff](scim_outbound.md#destination-policy-api-handoff) gives the exact create and
 status payloads. Render alias controls only for `managed_aliases` with the existing effective access and editing
-checks. The browser can also create destinations. The policy cannot be edited after creation.
+checks. The browser can create destinations and [edit allowed domains](scim_outbound.md#changing-allowed-domains)
+for email logins. The same destination and assignment identifiers survive the edit. Check additions, blocked
+removals and permission or state changes between preview and confirmation. A domain edit requires its own review
+even if the configured loss threshold would allow a rule edit without one.
 
 A separate Chromium rehearsal used a disposable daemon compiled locally with the guarded 1.14 target and
 `SCIM_OUTBOUND_REHEARSAL=1 pnpm test:kanidmd provisioning --workers=1 --trace=off` in `server/ui`. The domain

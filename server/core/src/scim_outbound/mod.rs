@@ -239,6 +239,8 @@ pub struct Lookup {
     /// request can't still succeed. An error says nothing about matches, even if some pages had
     /// arrived.
     pub users: Result<Vec<ObservedUser>, ReadError>,
+    /// Filtered lookups may prove identity without proving the User's addresses.
+    incomplete_addresses: bool,
 }
 
 /// Why a read has no usable result. None of these is evidence that a User doesn't exist.
@@ -671,6 +673,7 @@ impl ScimClient {
                 started_at: now(),
                 provider_time: None,
                 users: Err(ReadError::Interrupted),
+                incomplete_addresses: false,
             })
     }
 
@@ -687,15 +690,19 @@ impl ScimClient {
         )
         .await
         .unwrap_or(Err(CheckedReadError::Provider(ReadError::Interrupted)));
-        let users = match users {
-            Ok(users) => Ok(users),
-            Err(CheckedReadError::Provider(error)) => Err(error),
+        let (users, incomplete_addresses) = match users {
+            Ok(pages) => (
+                Ok(pages.users.into_values().collect()),
+                pages.incomplete_addresses,
+            ),
+            Err(CheckedReadError::Provider(error)) => (Err(error), false),
             Err(CheckedReadError::Local(stopped)) => return Err(stopped),
         };
         Ok(Lookup {
             started_at,
             provider_time,
             users,
+            incomplete_addresses,
         })
     }
 
@@ -704,15 +711,16 @@ impl ScimClient {
         query: Query<'_>,
         provider_time: &mut Option<i64>,
         allowed: &impl Fn() -> F,
-    ) -> Result<Vec<ObservedUser>, CheckedReadError> {
-        let first = self.read_pages(query, provider_time, allowed).await?;
+    ) -> Result<Pages, CheckedReadError> {
+        let mut first = self.read_pages(query, provider_time, allowed).await?;
         if first.pages > 1 {
             let second = self.read_pages(query, &mut None, allowed).await?;
             if first.users != second.users {
                 return Err(ReadError::Inconsistent.into());
             }
+            first.incomplete_addresses |= second.incomplete_addresses;
         }
-        Ok(first.users.into_values().collect())
+        Ok(first)
     }
 
     async fn read_pages<F: Future<Output = Result<(), Stopped>>>(
@@ -901,6 +909,7 @@ struct Pages {
     users: BTreeMap<ProviderId, ObservedUser>,
     total: Option<u64>,
     pages: usize,
+    incomplete_addresses: bool,
 }
 
 impl Pages {
@@ -947,8 +956,11 @@ impl Pages {
                 return Err(ReadError::FilterIgnored);
             }
             // A filtered lookup can still identify the User of an uncertain create.
-            if matches!(query, Query::All) && !found.aliases_compatible {
-                return Err(ReadError::IncompleteAddresses);
+            if !found.aliases_compatible {
+                if matches!(query, Query::All) {
+                    return Err(ReadError::IncompleteAddresses);
+                }
+                self.incomplete_addresses = true;
             }
             if self.users.insert(user.id.clone(), user).is_some() {
                 return Err(ReadError::Inconsistent);

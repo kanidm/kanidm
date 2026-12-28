@@ -16,6 +16,10 @@ const hasProblem = (problems: Problems) => Object.values(problems).some(Boolean)
 interface Props<Result> {
   title: string;
   description: string;
+  step?: ComponentProps<typeof ChangeDialog>["step"];
+  onBack?: ComponentProps<typeof ChangeDialog>["onBack"];
+  /** Called in place of the change by a step that only leads to the next one. */
+  onNext?: (() => void) | undefined;
   /** What the main button does. */
   action: string;
   isDestructive?: boolean;
@@ -32,9 +36,9 @@ interface Props<Result> {
   isReady?: ComponentProps<typeof ChangeDialog>["isReady"];
   /**
    * Shown from when an answer is lost, if the user has to know that the change can have been made.
-   * They then can't leave the page before there is an answer.
+   * They then can't leave the page before there is an answer. Left out once they do know.
    */
-  unconfirmed?: string;
+  unconfirmed?: string | undefined;
   /** Called before the change, which is only made if there is no problem. */
   check?: () => Problems;
   /** The problems that the server had with a field. */
@@ -59,6 +63,8 @@ export function ActionDialog<Result>({
   problemsOf = () => ({}),
   onClose,
   onDone = onClose,
+  onBack,
+  onNext,
   children,
   ...dialog
 }: Props<Result>) {
@@ -90,7 +96,12 @@ export function ActionDialog<Result>({
     const found = check();
     change.reset();
     setProblems(found);
-    if (!hasProblem(found)) {
+    if (hasProblem(found)) {
+      return;
+    }
+    if (onNext && !change.isLocked) {
+      onNext();
+    } else {
       change.submit(undefined);
     }
   };
@@ -108,7 +119,7 @@ export function ActionDialog<Result>({
       note={
         error &&
         !hasProblem(problemsOf(error)) &&
-        !(unconfirmed && error instanceof ServerUnreachableError) && (
+        !(lost && error instanceof ServerUnreachableError) && (
           <ChangeError
             error={error}
             refused={refused}
@@ -119,9 +130,17 @@ export function ActionDialog<Result>({
       }
       onSubmit={submit}
       onClose={onClose}
+      onBack={
+        onBack &&
+        (() => {
+          // It was about what the user goes back to change.
+          change.reset();
+          onBack();
+        })
+      }
     >
       {/* This matters even if editing has locked meanwhile. */}
-      {lost && <Note>{lost}</Note>}
+      {unconfirmed && lost && <Note>{lost}</Note>}
       {children && (
         <div ref={fields} className="contents">
           {children({ problems, isPending })}

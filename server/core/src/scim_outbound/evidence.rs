@@ -178,6 +178,7 @@ mod tests {
             started_at: UNIX_EPOCH + Duration::from_millis(seconds),
             provider_time: Some(5),
             users,
+            incomplete_addresses: false,
         };
         let complete = at(20_900, Ok(vec![observed()]));
         let failed = at(19_900, Err(ReadError::Interrupted));

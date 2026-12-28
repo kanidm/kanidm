@@ -2,6 +2,7 @@
 //! values are opaque strings, never parsed as templates or SCIM syntax.
 use super::*;
 use crate::schema::manifest::DomainSchemaManifest;
+use regex::Regex;
 use std::sync::Arc;
 
 pub(super) type Published = Arc<BTreeSet<Attribute>>;
@@ -193,7 +194,14 @@ pub(super) fn validate(config: &RuleConfig, policy: &AddressPolicy) -> Result<()
             Err(Issue::UnapprovedRouting)
         }
     })?;
-    policy::validate_login(policy, &sample)?;
+    let validate_login = if config.retired {
+        // Retired mappings remain in history for suspension and recovery.
+        // Their rendered values cannot create a new address.
+        policy::validate_login_format
+    } else {
+        policy::validate_login
+    };
+    validate_login(policy, &sample)?;
     if !config.display_name {
         return Err(Issue::UnapprovedDisplayName);
     }
@@ -213,9 +221,51 @@ pub(super) fn validate(config: &RuleConfig, policy: &AddressPolicy) -> Result<()
                 _ => "sample",
             })
         })?;
-        policy::validate_alias(policy, &sample)?;
+        if !policy.manages_aliases() {
+            return Err(Issue::InvalidAlias);
+        }
+        validate_login(policy, &sample).map_err(|_| Issue::InvalidAlias)?;
     }
     Ok(())
+}
+
+pub(super) enum DomainPattern {
+    Fixed(String),
+    Dynamic(Regex),
+}
+
+/// Domains a live mapping can generate, independent of its current members.
+/// Render with markers that cannot occur in a valid address. UUID substitutions
+/// have a fixed shape. Other substitutions may render any nonempty DNS text.
+pub(super) fn domain_patterns(
+    config: &RuleConfig,
+) -> impl Iterator<Item = Result<DomainPattern, OperationError>> + '_ {
+    const FIELD_MARKER: &str = "\0";
+    const UUID_MARKER: &str = "\x01";
+    const HYPHENATED_UUID: &str = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+
+    mappings(config)
+        .filter(|(_, kind)| *kind != MappingKind::Display)
+        .map(|(mapping, kind)| {
+            let address = render(mapping.into(), kind, |attr| match attr {
+                Attribute::Uuid => Ok(UUID_MARKER),
+                _ => Ok(FIELD_MARKER),
+            })
+            .map_err(|_| OperationError::InvalidEntryState)?;
+            let domain = address
+                .rsplit_once('@')
+                .map(|(_, domain)| domain.to_ascii_lowercase())
+                .ok_or(OperationError::InvalidEntryState)?;
+            if !domain.contains(FIELD_MARKER) && !domain.contains(UUID_MARKER) {
+                return Ok(DomainPattern::Fixed(domain));
+            }
+            let pattern = regex::escape(&domain)
+                .replace(FIELD_MARKER, ".+")
+                .replace(UUID_MARKER, HYPHENATED_UUID);
+            Regex::new(&format!(r"\A{pattern}\z"))
+                .map(DomainPattern::Dynamic)
+                .map_err(|_| OperationError::InvalidEntryState)
+        })
 }
 
 pub(super) fn matches(entry: &EntrySealedCommitted, source: &Source) -> bool {

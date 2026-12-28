@@ -4,6 +4,8 @@ import {
   allowsNoDomain,
   WriterError,
   type AddressPolicy,
+  type AllowedDomainsReview,
+  type Assignment,
   type Explanation,
   type HeldAccount,
   type HeldReason,
@@ -176,6 +178,44 @@ export function useAccountText(
           : t("provisioning.upToDateSince", { date: formatSeconds(observedAt) }),
       ),
     };
+  };
+}
+
+/** These are for information, and don't keep the account from being updated. */
+const WARNINGS: Issue[] = ["DisplayNameDifference", "MissingOptionalAlias"];
+
+const isProblem = (issue: Issue) => !UNREAD.includes(issue) && !WARNINGS.includes(issue);
+
+/** What another list of allowed domains does to an account, and whether that then needs attention. */
+export function useDomainEffect(app: string): (
+  impact: Omit<AllowedDomainsReview["assignments"][number], keyof Assignment>,
+) => {
+  text: string;
+  isHeld: boolean;
+} {
+  const { t } = useTranslation();
+  const issueText = useIssueText(app);
+  return ({
+    before_issues: before,
+    after_issues: after,
+    before_alias_additions: addedBefore,
+    after_alias_additions: addedAfter,
+    possible_alias_removals: removed,
+  }) => {
+    const problems = after.filter(isProblem);
+    if (problems.length > 0) {
+      return { text: problems.map(issueText).join(" "), isHeld: true };
+    }
+    const added = addedAfter - addedBefore;
+    const texts = [
+      before.some(isProblem) && t("provisioning.noLongerHeld"),
+      added > 0 && t("provisioning.addressesMore", { count: added }),
+      removed > 0 && t("provisioning.addressesLess", { count: removed }),
+      ...after
+        .filter((issue) => WARNINGS.includes(issue) && !before.includes(issue))
+        .map(issueText),
+    ].filter(Boolean);
+    return { text: texts.join(" ") || t("provisioning.addressesChange"), isHeld: false };
   };
 }
 

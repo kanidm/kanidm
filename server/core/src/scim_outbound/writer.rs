@@ -662,7 +662,8 @@ impl Writer {
             }
         }
 
-        // A destination with only policy holds needs no inventory request.
+        // A destination with only policy holds needs no inventory request unless earlier
+        // provider evidence still needs resolving.
         // Recovery and independently confirmed suspensions take priority.
         let snapshot = Snapshot::read_at(
             &mut self.check(session).await?,
@@ -672,7 +673,9 @@ impl Writer {
         let now = snapshot.read_at;
         let needs_inventory = snapshot.evaluate(now, &BTreeMap::new(), None, |all| {
             // Even with no current assignments an unreplicated link may exist.
-            let mut needed = all.is_empty();
+            let mut needed = all.is_empty()
+                || snapshot.health.unresolved != 0
+                || snapshot.health.incomplete_addresses_since().is_some();
             for (id, found) in all {
                 let issues: Vec<_> = found
                     .issues
@@ -740,8 +743,8 @@ impl Writer {
             .collect();
         for (id, eligibility, action, issues) in found {
             let row = snapshot.assignments.get(&id);
-            // Somebody suspended, activated or renamed the User. Read it to record that, even if
-            // it is held.
+            // Read the linked User to confirm externally changed state or addresses, even if it
+            // is held.
             let is_changed = row.is_some_and(|row| {
                 row.link()
                     .and_then(|link| users.get(link.provider_id))
@@ -1000,6 +1003,9 @@ impl Writer {
                 .client
                 .lookup_checked(query, || async { self.check(session).await.map(drop) })
                 .await?;
+            if lookup.incomplete_addresses {
+                session.read_failed(&ReadError::IncompleteAddresses)?;
+            }
             if let Err(error) = &lookup.users {
                 session.read_failed(error)?;
             }
@@ -1160,11 +1166,14 @@ impl Writer {
                     Some(found),
                     Read::Linked {
                         at,
-                        user,
+                        mut user,
                         aliases_compatible,
                     },
                     Some(row),
                 ) if row.link().is_some() => {
+                    if let Observed::User(user) = &mut user {
+                        retain_known_aliases(user, row, aliases_compatible);
+                    }
                     // Whatever keeps other changes from being made, this is known.
                     let row = &match &user {
                         Observed::User(user) => snapshot.config.observe_change(
@@ -1328,11 +1337,7 @@ impl Writer {
                         .client
                         .set_display_name(&id, Some(&etag), display_name, correlation_id)
                         .await;
-                    evidence::updated(
-                        &session.policy,
-                        outcome,
-                        evidence::round_up(duration_from_epoch_now()),
-                    )
+                    updated(session, row, outcome)?
                 }
                 _ => Outcome::NotSent,
             },
@@ -1352,14 +1357,7 @@ impl Writer {
                         .client
                         .change_emails(&id, &etag, &changes, correlation_id)
                         .await;
-                    if matches!(&outcome, UpdateOutcome::IncompleteAddresses) {
-                        session.read_failed(&ReadError::IncompleteAddresses)?;
-                    }
-                    evidence::updated(
-                        &session.policy,
-                        outcome,
-                        evidence::round_up(duration_from_epoch_now()),
-                    )
+                    updated(session, row, outcome)?
                 }
                 _ => Outcome::NotSent,
             },
@@ -1367,11 +1365,7 @@ impl Writer {
             Request::Suspend { id, .. } => match ProviderId::new(id) {
                 Some(id) => {
                     let outcome = session.client.suspend(&id, correlation_id).await;
-                    evidence::updated(
-                        &session.policy,
-                        outcome,
-                        evidence::round_up(duration_from_epoch_now()),
-                    )
+                    updated(session, row, outcome)?
                 }
                 None => Outcome::NotSent,
             },
@@ -1417,6 +1411,39 @@ impl Writer {
         error!(assignment = %row.external_id(), %correlation_id, "Failed to record an outbound SCIM outcome");
         result
     }
+}
+
+/// A routed response may confirm the User's state while leaving its aliases unknown.
+fn retain_known_aliases(user: &mut User, row: &Assignment, aliases_compatible: bool) {
+    if !aliases_compatible {
+        if let Some(confirmed) = &row.confirmed {
+            user.aliases.clone_from(&confirmed.aliases);
+        }
+    }
+}
+
+fn updated(
+    session: &Session,
+    row: &Assignment,
+    outcome: UpdateOutcome,
+) -> Result<Outcome, Stopped> {
+    let aliases_compatible = match &outcome {
+        UpdateOutcome::Confirmed(found) => found.aliases_compatible,
+        UpdateOutcome::IncompleteAddresses => false,
+        _ => true,
+    };
+    if !aliases_compatible {
+        session.read_failed(&ReadError::IncompleteAddresses)?;
+    }
+    let mut outcome = evidence::updated(
+        &session.policy,
+        outcome,
+        evidence::round_up(duration_from_epoch_now()),
+    );
+    if let Outcome::Confirmed(user) = &mut outcome {
+        retain_known_aliases(user, row, aliases_compatible);
+    }
+    Ok(outcome)
 }
 
 /// An error in one assignment must not stop the others.

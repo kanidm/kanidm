@@ -1,10 +1,12 @@
 import type { Request, Route } from "@playwright/test";
 import * as v from "valibot";
+import type { AllowedDomainsBlock, AllowedDomainsReview } from "../../src/api/scimOutbound.ts";
 
 type Handler = (route: Route) => Promise<void>;
 type Json = (body: unknown, status?: number) => Handler;
 
 const id = (number: number) => `55555555-0000-4000-8000-${String(number).padStart(12, "0")}`;
+const ACTOR = "11111111-2222-4333-8444-555555555555";
 
 export type MockSource = { Person: string } | { Group: string };
 export interface MockRule {
@@ -151,6 +153,7 @@ export const NEW: Partial<MockDestination> = {
 
 const NOBODY = {
   configure: false,
+  allowed_domains: false,
   enable: false,
   endpoint: false,
   group: false,
@@ -164,6 +167,7 @@ const NOBODY = {
 };
 const EVERYTHING: typeof NOBODY = {
   configure: true,
+  allowed_domains: true,
   enable: true,
   endpoint: true,
   group: true,
@@ -185,6 +189,11 @@ const Proposal = v.strictObject({
   rules: Rules,
   loss_threshold: v.null(),
 });
+const DomainsChange = v.strictObject({
+  revision: v.string(),
+  allowed_domains: v.array(v.string()),
+});
+const DomainPolicy = v.looseObject({ allowed_domains: v.array(v.string()) });
 const Command = v.record(v.string(), v.looseObject({ revision: v.optional(v.string()) }));
 const Mutation = v.strictObject({ destination: v.optional(v.string()), command: Command });
 
@@ -204,6 +213,10 @@ export class MockProvisioning {
   access = { ...EVERYTHING };
   /** The user can't see everybody that the rules are about. */
   hasHidden = false;
+  domainAssignments: AllowedDomainsReview["assignments"] = [];
+  blockedDomainRemovals: AllowedDomainsReview["blocked_removals"] = {};
+  /** Why the server can't say what a list of domains changes. */
+  domainsBlock: AllowedDomainsBlock | null = null;
   /** Every request for a change, in order. */
   readonly commands: unknown[] = [];
   /** Every other request, in order. */
@@ -303,6 +316,22 @@ export class MockProvisioning {
           ? this.#json({ impact: { review, confirmation_required: review.losses.length > 0 } })
           : this.#json("invalidstate", 409);
       }
+      case "preview_allowed_domains": {
+        if (!isUnlocked || !this.access.allowed_domains || this.hasHidden) {
+          return this.#json("accessdenied", 403);
+        }
+        const { preview_allowed_domains: change } = v.parse(
+          v.strictObject({ preview_allowed_domains: DomainsChange }),
+          query,
+        );
+        const review = this.#domainReview(found, change);
+        if (review && this.domainsBlock) {
+          return this.#json({ allowed_domains_blocked: this.domainsBlock });
+        }
+        return review
+          ? this.#json({ allowed_domains_preview: review })
+          : this.#json("invalidstate", 409);
+      }
       case "explain": {
         const { explain } = v.parse(
           v.strictObject({ explain: v.strictObject({ person: v.string() }) }),
@@ -382,12 +411,32 @@ export class MockProvisioning {
           .map((person) => assignment(person, uuid));
       });
     return {
-      actor: "11111111-2222-4333-8444-555555555555",
+      actor: ACTOR,
       destination: found.destination,
       proposal,
       losses: compare(found.rules, proposal.rules),
       additions: compare(proposal.rules, found.rules),
       previous_threshold: 0,
+    };
+  }
+
+  #domainReview(
+    found: MockDestination,
+    change: AllowedDomainsReview["change"],
+  ): AllowedDomainsReview | null {
+    if (change.revision !== found.revision) {
+      return null;
+    }
+    const { allowed_domains: previous_domains } = v.parse(DomainPolicy, found.policy);
+    return {
+      actor: ACTOR,
+      destination: found.destination,
+      // The server has them in a set.
+      change: { ...change, allowed_domains: change.allowed_domains.toSorted() },
+      previous_domains,
+      blocked_removals: this.blockedDomainRemovals,
+      assignments: this.domainAssignments,
+      evidence: "synthetic-domain-review",
     };
   }
 
@@ -502,6 +551,26 @@ export class MockProvisioning {
         return this.#applied(found, { paused: true });
       case "resume":
         return this.#applied(found, { paused: false });
+      case "apply_allowed_domains": {
+        if (!this.access.allowed_domains || this.hasHidden) {
+          return this.#json("accessdenied", 403);
+        }
+        const submitted = body["review"];
+        const { change } = v.parse(v.looseObject({ change: DomainsChange }), submitted);
+        const review = this.#domainReview(found, change);
+        if (
+          !review ||
+          this.domainsBlock ||
+          Object.keys(review.blocked_removals).length > 0 ||
+          JSON.stringify(review) !== JSON.stringify(submitted)
+        ) {
+          return this.#json("invalidstate", 409);
+        }
+        const policy = v.parse(DomainPolicy, found.policy);
+        return this.#applied(found, {
+          policy: { ...policy, allowed_domains: review.change.allowed_domains },
+        });
+      }
       case "apply": {
         const { proposal, confirmation } = v.parse(
           v.strictObject({ proposal: Proposal, confirmation: v.unknown() }),

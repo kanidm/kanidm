@@ -18,6 +18,7 @@ import { CopyText } from "@/components/CopyButton";
 import { CheckField, Field, SelectField } from "@/components/Field";
 import { titleOf as entryTitle } from "@/entry/describe";
 import { useSession } from "@/session/SessionGate";
+import { AllowedDomainsDialog } from "./AllowedDomainsDialog";
 import { CheckResult, CommandDialog, readyAfter } from "./CommandDialog";
 import { ListedRows, PeopleList } from "./PeopleList";
 import { UsernameFields } from "./UsernameFields";
@@ -48,8 +49,11 @@ export function DestinationDialogs({
   action,
   ...props
 }: Props & { action: DestinationAction | null }) {
-  const { policy } = props.state.status;
+  // Somebody whom the user can't see can hide it meanwhile. The dialog then has to say so.
+  const policy = props.state.status.policy ?? props.seen?.policy;
   switch (action) {
+    case "setDomains":
+      return policy && <AllowedDomainsDialog {...props} policy={policy} />;
     case "setAddress":
       return <AddressDialog {...props} />;
     case "setToken":

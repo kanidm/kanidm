@@ -17,9 +17,17 @@ pub struct User {
 }
 
 impl User {
-    /// Whether the same User is known to have been suspended, activated or renamed since this.
+    /// Whether a complete observation of the linked User changed its state or addresses.
     pub fn is_changed(&self, now: &User) -> bool {
-        now.active.is_some() && (now.active != self.active || now.login != self.login)
+        now.active.is_some() && (self.state_changed(now) || now.aliases != self.aliases)
+    }
+
+    fn state_changed(&self, now: &User) -> bool {
+        now.active != self.active || now.login != self.login
+    }
+
+    fn addresses(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.login.as_str()).chain(self.aliases.iter().map(String::as_str))
     }
 
     /// Whether the User claims an assignment's identifier, in any spelling. This proves no
@@ -149,6 +157,35 @@ pub struct Attempt {
     pub recovery: Option<Evidence>,
 }
 
+impl Attempt {
+    fn outstanding_addresses(&self, pending_suspension: bool) -> impl Iterator<Item = &str> {
+        let (aliases, linked) = match &self.request {
+            Request::UpdateAliases { remove, .. } => (Some(remove), None),
+            Request::Suspend { preflight, .. } if pending_suspension => {
+                (None, preflight.as_ref().map(|read| &read.user))
+            }
+            _ => (None, None),
+        };
+        let recovered = self.recovery.iter().flat_map(|evidence| {
+            evidence
+                .by_external_id
+                .matches
+                .iter()
+                .chain(&evidence.by_login.matches)
+        });
+        self.alias_mappings
+            .values()
+            .map(String::as_str)
+            .chain(aliases.into_iter().flatten().map(String::as_str))
+            .chain(
+                linked
+                    .into_iter()
+                    .chain(recovered)
+                    .flat_map(User::addresses),
+            )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Removal {
     observed_at: u64,
@@ -180,13 +217,14 @@ pub struct Assignment {
     pub suspension_due_at: Option<u64>,
     pub attempts: Vec<Attempt>,
     /// Latest confirmed observation, including any disputed provider rename.
+    /// Incomplete email responses retain the last known alias values.
     /// Use link() for the immutable provider ID and initial login.
     pub confirmed: Option<User>,
     /// When `confirmed` came from a linked read of an inactive User. It
     /// satisfies removal but does not attribute the suspension to this writer.
     #[serde(default)]
     pub inactive_observed_at: Option<u64>,
-    /// When a linked read showed that somebody else suspended, activated or renamed the User.
+    /// When a linked read showed an external change to the User's state or addresses.
     #[serde(default)]
     pub change_observed_at: Option<u64>,
     /// Only values actually provisioned. A matching observed alias is not proof.
@@ -411,6 +449,38 @@ impl Assignment {
                     .flatten()
                     .map(|alias| (alias.as_str(), Claim::AliasReservation(self.external_id())))
             }))
+    }
+
+    /// Address domains whose eligibility must survive an allowlist edit. Retain
+    /// historical reservations even when the linked provider User is gone.
+    pub(in crate::idm::scim_outbound) fn address_domains(&self) -> impl Iterator<Item = &str> {
+        self.domain_addresses()
+            .filter_map(|address| address.rsplit_once('@').map(|(_, domain)| domain))
+    }
+
+    fn domain_addresses(&self) -> impl Iterator<Item = &str> {
+        let (desired_login, desired_aliases) = match &self.desired {
+            Desired::Present { login, aliases, .. } => (Some(login), Some(aliases.values())),
+            Desired::Suspended => (None, None),
+        };
+        // Use preflight evidence only while the last attempt is unresolved. A read can confirm
+        // inactivity independently of the request's outcome. Claims still cover old reservations.
+        let outstanding = self
+            .attempts
+            .last()
+            .filter(|attempt| self.inactive_observed_at.is_none() && attempt.outcome.outstanding());
+        let pending_suspension = self.pending_suspension() && self.confirmed_removal();
+        self.claims()
+            .map(|(address, _)| address)
+            .chain(desired_login.into_iter().map(String::as_str))
+            .chain(desired_aliases.into_iter().flatten().map(String::as_str))
+            .chain(self.managed_aliases.values().map(String::as_str))
+            .chain(self.confirmed.iter().flat_map(User::addresses))
+            .chain(
+                outstanding
+                    .into_iter()
+                    .flat_map(move |attempt| attempt.outstanding_addresses(pending_suspension)),
+            )
     }
 
     /// Both lookups must be fresh and for the attempted login. No local clock
@@ -1048,10 +1118,9 @@ impl Config {
         next.save(tx)
     }
 
-    /// Somebody else suspended, activated or renamed the User. Record only that, because nothing
-    /// here may activate it or give up its login. The attempts stay as they are, so this also counts if a change is held or if
-    /// the provider got another address since. A suspension that somebody undid is due again.
-    /// Returns the assignment as it was if the read doesn't prove it.
+    /// Record an external change to a linked User without changing its ownership or attempts.
+    /// A suspension that somebody undid is due again. Return the assignment as it was if the
+    /// read does not prove a change.
     pub fn observe_change(
         &self,
         tx: &mut QueryServerWriteTransaction,
@@ -1079,7 +1148,7 @@ impl Config {
         }
         next.confirmed = Some(read.user.clone());
         next.change_observed_at = Some(read.observed_at);
-        if active {
+        if active && confirmed.state_changed(&read.user) {
             next.inactive_observed_at = None;
             if row.desired == Desired::Suspended
                 && evaluation.eligibility == Eligibility::ConfirmedRemoval

@@ -70,6 +70,7 @@ impl QueryServerWriteV1 {
             Command::Create { .. } => "create",
             Command::RenameDestination { .. } => "rename_destination",
             Command::Apply { .. } => "apply",
+            Command::ApplyAllowedDomains { .. } => "apply_allowed_domains",
             Command::Reapprove { .. } => "reapprove",
             Command::Endpoint { .. } => "endpoint",
             Command::Designate { .. } => "designate",

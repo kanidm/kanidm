@@ -1,8 +1,10 @@
 //! Provider administration outside the writer. Only the writer uses the fault proxy.
 //! Read both Users independently by ID since login lookups miss aliases.
 
+use super::allowed_domains::{preview_domains, with_extra_domain};
 use super::*;
 use client::{ObservedUser, ScimClient};
+use kanidm_proto::scim_outbound::AllowedDomainsChange;
 use serde_json::json;
 
 const LOGIN: &str = "sam@example.org";
@@ -214,6 +216,8 @@ async fn suspended_former_primary_is_only_a_contact_on_a_generic_provider(server
 async fn incompatible_routing_primary_holds_updates_but_allows_suspension(server: &QueryServer) {
     let lab = Lab::start(server, Behaviour::default()).await;
     lab.only_staff().await;
+    let alias = "alternate@example.org";
+    set_staff_alias(server, alias).await;
     assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
     let staff_id = provider_id(&lab.row(STAFF_ID).await);
     let different_address = "different@example.org";
@@ -221,7 +225,10 @@ async fn incompatible_routing_primary_holds_updates_but_allows_suspension(server
         .set_local_primary_email(&staff_id, different_address);
     let client = direct(&lab);
     let before = client.get(&staff_id).await;
-    let expected_emails = json!([{"value": different_address, "primary": true}]);
+    let expected_emails = json!([
+        {"value": different_address, "primary": true},
+        {"value": alias}
+    ]);
     assert_eq!(before.body["emails"], expected_emails);
     let before = before.user.unwrap();
     assert_eq!(before.active, Some(true));
@@ -246,6 +253,7 @@ async fn incompatible_routing_primary_holds_updates_but_allows_suspension(server
     assert_eq!(provider_id(&staff), staff_id);
     assert_eq!(active(&staff), Some(false));
     assert!(!is_pending(&staff));
+    assert!(staff.unwrap().confirmed.unwrap().aliases.contains(alias));
     let after = client.get(&staff_id).await;
     assert_eq!(after.body["emails"], expected_emails);
     let after = after.user.unwrap();
@@ -355,4 +363,157 @@ async fn managed_alias_drift_waits_for_the_address_to_be_free(server: &QueryServ
         lab.row(STAFF_ID).await.unwrap().managed_aliases[&STAFF_GROUP],
         alias
     );
+}
+
+#[qs_test]
+async fn provider_alias_drift_blocks_allowed_domain_removal(server: &QueryServer) {
+    let domains = ["example.org", "consulting.example.org", "alias.example.org"];
+    let lab = Lab::configured(
+        server,
+        Behaviour {
+            domains: domains.map(str::to_owned).into(),
+            emails_are_aliases: true,
+            ..Behaviour::default()
+        },
+        routing_policy(&domains),
+        ["@example.org", "@consulting.example.org"],
+    )
+    .await;
+    lab.only_staff().await;
+    lab.designate_and_activate().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let before = lab.row(STAFF_ID).await;
+    let id = provider_id(&before);
+    let before = before.unwrap();
+    let actor = lab.operator().await;
+    let revision = lab.revision().await;
+    let preview = async |revision| {
+        let change = AllowedDomainsChange {
+            revision,
+            allowed_domains: domains[..2].iter().map(|domain| (*domain).into()).collect(),
+        };
+        let mut tx = server.read().await.unwrap();
+        let reply = admin::query(
+            &mut tx,
+            &actor,
+            DEST,
+            Query::PreviewAllowedDomains(change),
+            duration_from_epoch_now(),
+        )
+        .unwrap();
+        let Reply::AllowedDomainsPreview(review) = reply else {
+            panic!("Expected an allowed domains review, got {reply:?}");
+        };
+        review
+    };
+
+    let original = preview(revision).await;
+    assert!(original.blocked_removals.is_empty());
+    let alias = "external@alias.example.org";
+    lab.fixture.add_local_alias(&id, alias);
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let observed = lab.row(STAFF_ID).await.unwrap();
+    assert!(observed.confirmed.unwrap().aliases.contains(alias));
+    assert_eq!(observed.managed_aliases, before.managed_aliases);
+    assert_eq!(observed.attempts, before.attempts);
+    assert_eq!(observed.completed_revision, before.completed_revision);
+    assert_eq!(
+        preview(revision).await.blocked_removals,
+        BTreeMap::from([(domains[2].into(), BTreeSet::new())])
+    );
+    assert!(matches!(
+        lab.administer(&actor, Command::ApplyAllowedDomains { review: original })
+            .await,
+        Err(OperationError::InvalidState)
+    ));
+    assert_eq!(lab.revision().await, revision);
+
+    lab.leave_staff().await;
+    lab.proxy.inject(Fault::LoseUpdateResponse);
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let inactive = lab.row(STAFF_ID).await.unwrap();
+    assert!(inactive.inactive_observed_at.is_some());
+    assert_eq!(
+        inactive.attempts.last().unwrap().outcome,
+        Outcome::Uncertain
+    );
+    let revision = lab.revision().await;
+    assert_eq!(
+        preview(revision).await.blocked_removals,
+        BTreeMap::from([(domains[2].into(), BTreeSet::new())])
+    );
+
+    let provider = direct(&lab);
+    let remove = json!([{"op": "remove", "path": format!(r#"emails[value eq "{alias}"]"#)}]);
+    assert!(!edit(&provider, &id, remove).await.aliases.contains(alias));
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let current = lab.row(STAFF_ID).await.unwrap();
+    assert!(!current.confirmed.unwrap().aliases.contains(alias));
+    assert_eq!(current.attempts, inactive.attempts);
+    assert!(preview(revision).await.blocked_removals.is_empty());
+
+    lab.modify(STAFF_GROUP, m_pres(Attribute::Member, &Value::ReferN(SAM)))
+        .await;
+    lab.fixture.reactivate(&id);
+    assert!(lab.writer.reconcile(DEST).await.complete);
+    let reinstated = lab.row(STAFF_ID).await.unwrap();
+    assert!(reinstated.inactive_observed_at.is_none());
+    assert_eq!(reinstated.attempts, inactive.attempts);
+    let review = preview(revision).await;
+    assert!(review.blocked_removals.is_empty());
+    assert!(matches!(
+        lab.administer(&actor, Command::ApplyAllowedDomains { review })
+            .await,
+        Ok(Reply::Applied {
+            destination: DEST,
+            ..
+        })
+    ));
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (1, 1));
+}
+
+#[qs_test]
+async fn allowed_domain_removal_uses_current_addresses_if_suspension_was_not_settled(
+    server: &QueryServer,
+) {
+    let lab = with_extra_domain(server).await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let id = provider_id(&lab.row(STAFF_ID).await);
+    let alias = "external@new.example.org";
+    lab.fixture.add_local_alias(&id, alias);
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    lab.leave_staff().await;
+    lab.proxy.inject(Fault::StallUpdateResponse);
+    tokio::select! {
+        report = lab.writer.reconcile(DEST) => panic!("Expected interruption: {report:?}"),
+        () = lab.proxy.stalled() => {}
+    }
+
+    lab.modify(STAFF_GROUP, m_pres(Attribute::Member, &Value::ReferN(SAM)))
+        .await;
+    let held = Status::Held(Hold::PendingReinstatement);
+    assert_eq!(lab.pass().await[&STAFF_ID], held);
+    let row = lab.row(STAFF_ID).await.unwrap();
+    assert!(row.pending_suspension());
+    assert!(!row.confirmed_removal());
+    assert!(row.inactive_observed_at.is_none());
+
+    let domains = ["example.org", "consulting.example.org"];
+    let revision = lab.revision().await;
+    let actor = lab.operator().await;
+    let preview = || preview_domains(&lab, &actor, revision, &domains);
+    assert_eq!(
+        preview().await.unwrap().blocked_removals,
+        BTreeMap::from([("new.example.org".into(), BTreeSet::new())])
+    );
+    let edit_request = json!([{"op": "remove", "path": format!(r#"emails[value eq "{alias}"]"#)}]);
+    assert!(!edit(&direct(&lab), &id, edit_request)
+        .await
+        .aliases
+        .contains(alias));
+    assert_eq!(lab.pass().await[&STAFF_ID], held);
+    let observed = lab.row(STAFF_ID).await.unwrap();
+    assert!(!observed.confirmed.unwrap().aliases.contains(alias));
+    assert_eq!(observed.attempts, row.attempts);
+    assert!(preview().await.unwrap().blocked_removals.is_empty());
 }

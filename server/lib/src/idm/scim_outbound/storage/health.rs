@@ -45,6 +45,9 @@ pub struct Health {
     #[serde(default)]
     pub unlinked: Option<Vec<UnlinkedAccount>>,
     pub failure: Option<Failure>,
+    /// A newer failure can replace the current diagnostic without resolving this evidence.
+    #[serde(default)]
+    pub(crate) incomplete_addresses_since: Option<u64>,
 }
 
 impl fmt::Debug for Health {
@@ -59,6 +62,10 @@ impl fmt::Debug for Health {
             .field("unresolved", &self.unresolved)
             .field("detail_revision", &self.detail_revision)
             .field("failure", &self.failure)
+            .field(
+                "incomplete_addresses_since",
+                &self.incomplete_addresses_since,
+            )
             .finish_non_exhaustive()
     }
 }
@@ -119,6 +126,18 @@ impl Health {
 
     pub fn quarantine(&self) -> Option<&Quarantine> {
         self.failure.as_ref()?.quarantine.as_ref()
+    }
+
+    pub fn incomplete_addresses_since(&self) -> Option<u64> {
+        self.incomplete_addresses_since.or_else(|| {
+            self.incomplete_address_failure()
+                .map(|failure| failure.first_at)
+        })
+    }
+
+    /// Remember incomplete evidence even when another failure explains why the writer stopped.
+    pub fn note_incomplete_addresses(&mut self, now: u64) {
+        self.incomplete_addresses_since = Some(self.incomplete_addresses_since().unwrap_or(now));
     }
 
     pub fn clear_details(&mut self) {
@@ -184,7 +203,8 @@ impl Health {
             return false;
         }
         self.clear_details();
-        if self.has_incomplete_addresses() {
+        if self.incomplete_address_failure().is_some() {
+            self.note_incomplete_addresses(now);
             self.failure = None;
         }
         let failure = self.failure.get_or_insert(Failure {
@@ -214,15 +234,17 @@ impl Health {
         since.is_none()
     }
 
-    fn has_incomplete_addresses(&self) -> bool {
+    fn incomplete_address_failure(&self) -> Option<&Failure> {
         self.failure
             .as_ref()
-            .is_some_and(|failure| failure.reason == FailureReason::IncompleteAddresses)
+            .filter(|failure| failure.reason == FailureReason::IncompleteAddresses)
     }
 
     fn record_incomplete_addresses(&mut self, now: u64) {
         // Address evidence can be incomplete for many passes while the provider still answers
         // requests, including independently verified suspensions.
+        self.note_incomplete_addresses(now);
+        let first_at = self.incomplete_addresses_since.unwrap_or(now);
         match &mut self.failure {
             Some(failure) if failure.reason == FailureReason::IncompleteAddresses => {
                 if now >= failure.last_at.saturating_add(SEEN_INTERVAL) {
@@ -233,7 +255,7 @@ impl Health {
             failure => {
                 *failure = Some(Failure {
                     reason: FailureReason::IncompleteAddresses,
-                    first_at: now,
+                    first_at,
                     last_at: now,
                     count: 1,
                     checks: 0,
@@ -256,7 +278,8 @@ impl Health {
         self.seen_at = Some(now);
         if complete {
             self.completed_at = Some(now);
-        } else if self.has_incomplete_addresses() {
+            self.incomplete_addresses_since = None;
+        } else if self.incomplete_address_failure().is_some() {
             return None;
         }
         self.failure.take()
@@ -440,10 +463,13 @@ mod tests {
         assert!(!health.fail(reason, &config, 1350));
         assert!(!health.fail(reason, &config, 1650));
         assert!(!health.fail(reason, &config, 1950));
+        // A record written by an earlier server has the active diagnostic only.
+        health.incomplete_addresses_since = None;
         assert!(!health.fail(FailureReason::Unavailable, &config, 1960));
         let failure = health.failure.as_ref().unwrap();
         assert_eq!((failure.count, failure.first_at), (1, 1960));
         assert!(health.quarantine().is_none());
+        assert_eq!(health.incomplete_addresses_since(), Some(1350));
     }
 
     #[test]

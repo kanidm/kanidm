@@ -1,6 +1,7 @@
 //! The public recovery commands use the ordinary caller and a fresh full inventory.
+use super::allowed_domains::{domains_block, with_extra_domain};
 use super::*;
-use kanidm_proto::scim_outbound::RecoveryReview;
+use kanidm_proto::scim_outbound::{AllowedDomainsBlock, RecoveryReview};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -110,6 +111,35 @@ async fn recovery_requires_both_attestations_and_preserves_unresolved(server: &Q
         .await,
         Ok(Reply::RecoveryReview(None))
     ));
+}
+
+#[qs_test]
+async fn finished_recovery_preserves_allowed_domain_blockers(server: &QueryServer) {
+    let lab = with_extra_domain(server).await;
+    let actor = require_recovery(&lab).await;
+    assert_eq!(lab.status(&actor).await.health.unresolved, 0);
+    let foreign = assignment_id(DEST, Uuid::new_v4(), STAFF);
+    lab.fixture
+        .add_local_user("unresolved@new.example.org", Some(&foreign.to_string()));
+    let accepted = review(&lab, &actor).await;
+    assert_eq!(accepted.unresolved, 1);
+    assert!(matches!(
+        lab.administer(&actor, finish(&accepted)).await,
+        Ok(Reply::RecoveryFinished)
+    ));
+    let status = lab.status(&actor).await;
+    assert!(!status.health.recovery_required);
+    assert_eq!(
+        domains_block(
+            &lab,
+            &actor,
+            status.revision,
+            &["example.org", "consulting.example.org"],
+        )
+        .await,
+        AllowedDomainsBlock::UnlinkedAccounts(1)
+    );
+    assert_eq!(status.health.unresolved, 1);
 }
 
 /// The review shows that a suspended User is active again. Nothing may forget that, even if the User

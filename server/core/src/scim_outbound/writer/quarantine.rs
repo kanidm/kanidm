@@ -52,6 +52,16 @@ fn missing(held: &BTreeSet<Uuid>, report: &Report) -> Option<BTreeSet<Uuid>> {
     ((held.len() + missing.len()) * UUID_BYTES <= DETAIL_BYTES).then_some(missing)
 }
 
+fn stopped_reason(stopped: &Stopped) -> Option<FailureReason> {
+    match stopped {
+        Stopped::CredentialRejected => Some(FailureReason::CredentialRejected),
+        Stopped::Unreachable => Some(FailureReason::Unreachable),
+        Stopped::Unavailable => Some(FailureReason::Unavailable),
+        // The provider had no part in this.
+        _ => None,
+    }
+}
+
 impl Writer {
     /// Check the credential and connection with a read, even during a quarantine. This changes
     /// nothing at the provider.
@@ -145,10 +155,7 @@ impl Writer {
         let Some(revision) = report.revision else {
             return;
         };
-        match &report.stopped {
-            Some(stopped) => self.record_failure(destination, revision, stopped).await,
-            None => self.save_health(destination, revision, Ok(report)).await,
-        }
+        self.save_health(destination, revision, Ok(report)).await;
     }
 
     /// The same for a request outside of a pass, if it failed. A success of only one request
@@ -159,14 +166,9 @@ impl Writer {
         revision: Uuid,
         stopped: &Stopped,
     ) {
-        let reason = match stopped {
-            Stopped::CredentialRejected => FailureReason::CredentialRejected,
-            Stopped::Unreachable => FailureReason::Unreachable,
-            Stopped::Unavailable => FailureReason::Unavailable,
-            // The provider had no part in this.
-            _ => return,
-        };
-        self.save_health(destination, revision, Err(reason)).await;
+        if let Some(reason) = stopped_reason(stopped) {
+            self.save_health(destination, revision, Err(reason)).await;
+        }
     }
 
     async fn save_health(
@@ -188,7 +190,7 @@ impl Writer {
     ) -> Result<(), Stopped> {
         let mut tx = self.write().await?;
         let config = Config::read(&mut tx, destination)?;
-        // Rotation or redesignation supersedes observations from an older session.
+        // Observations belong to the session's committed configuration revision.
         if config.revision != revision {
             return Ok(());
         }
@@ -198,19 +200,21 @@ impl Writer {
 
         let mut health = saved.clone();
         let now = now_seconds();
-        match result {
-            Err(reason) => {
-                if health.fail(reason, &config, now) {
-                    error!(%destination, ?reason, "Quarantined an outbound SCIM destination");
-                }
+        if let Ok(report) = result {
+            // Earlier reads can prove that evidence is incomplete, even if the pass later fails.
+            // Only a complete pass can clear the last known unresolved count.
+            if report.complete || report.unresolved != 0 {
+                health.unresolved = report.unresolved;
             }
-            Ok(report) => {
+            if report.incomplete_addresses {
+                health.note_incomplete_addresses(now);
+            }
+            if report.stopped.is_none() {
                 let held = report
                     .assignments
                     .iter()
                     .filter_map(|(id, status)| (*status != Status::Settled).then_some(*id));
                 health.held = held.clone().count();
-                health.unresolved = report.unresolved;
                 health.detail_revision = Some(revision);
                 health.held_ids = ((!report.incomplete_read || !report.assignments.is_empty())
                     && health.held <= DETAIL_BYTES / HELD_ID_BYTES)
@@ -226,6 +230,15 @@ impl Writer {
                     let failing_since = failure.first_at;
                     info!(%destination, failing_since, "An outbound SCIM destination recovered");
                 }
+            }
+        }
+        let failure_reason = match result {
+            Ok(report) => report.stopped.as_ref().and_then(stopped_reason),
+            Err(reason) => Some(reason),
+        };
+        if let Some(reason) = failure_reason {
+            if health.fail(reason, &config, now) {
+                error!(%destination, ?reason, "Quarantined an outbound SCIM destination");
             }
         }
         if health.differs(&saved) {

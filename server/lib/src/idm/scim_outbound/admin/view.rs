@@ -19,11 +19,23 @@ pub(super) fn health(
             .filter(|row| row.pending_suspension())
             .filter_map(|row| row.suspension_due_at)
             .min(),
-        failure: health.failure.as_ref().map(|failure| proto::Failure {
-            reason: failure.reason,
-            since: failure.first_at,
-            quarantined_until: failure.quarantine.as_ref().map(|found| found.next_check_at),
-        }),
+        failure: health
+            .failure
+            .as_ref()
+            .map(|failure| proto::Failure {
+                reason: failure.reason,
+                since: failure.first_at,
+                quarantined_until: failure.quarantine.as_ref().map(|found| found.next_check_at),
+            })
+            .or_else(|| {
+                health
+                    .incomplete_addresses_since()
+                    .map(|since| proto::Failure {
+                        reason: proto::FailureReason::IncompleteAddresses,
+                        since,
+                        quarantined_until: None,
+                    })
+            }),
         recovery_required: config.designation.is_some() && handover == Handover::Required,
         drained: handover == Handover::Drained,
     }
@@ -126,6 +138,7 @@ impl Target {
         let reviewable = visibility != RuleVisibility::Hidden;
         let access = EffectiveAccess {
             configure: self.can(CONFIGURE),
+            allowed_domains: self.can_edit_allowed_domains(ident) && visibility.can_enable(),
             enable: self.can(CONFIGURE) && visibility.can_enable(),
             endpoint: self.can(CONFIGURE) && self.can(CREDENTIAL) && self.can(DESIGNATE),
             group: editable && self.can(RULES) && self.can(GROUP),

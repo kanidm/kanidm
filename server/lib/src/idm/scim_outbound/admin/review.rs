@@ -63,7 +63,7 @@ struct Validation<'a> {
 }
 
 impl Target {
-    fn preview_subject_visible<'a>(
+    pub(super) fn preview_subject_visible<'a>(
         &self,
         tx: &mut impl QueryServerTransaction<'a>,
         ident: &Identity,

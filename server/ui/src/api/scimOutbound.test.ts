@@ -11,6 +11,7 @@ import {
   listDestinations,
   operate,
   preview,
+  previewAllowedDomains,
   reviewRecovery,
   saveRule,
   takeOver,
@@ -47,6 +48,7 @@ const status: Status = {
   active_accounts: {},
   access: {
     configure: true,
+    allowed_domains: true,
     enable: true,
     endpoint: false,
     group: false,
@@ -336,6 +338,58 @@ it.each([
 ])("rejects mismatched or malformed recovery evidence %j", async (change) => {
   respond({ recovery_review: { ...recovery, ...change } });
   await expect(reviewRecovery(recoveryStatus)).rejects.toThrow(InvalidResponseError);
+});
+
+describe("the preview of allowed domains", () => {
+  const domains = ["example.com", "example.org"];
+  const expected = {
+    actor,
+    destination,
+    change: { revision, allowed_domains: domains },
+    previous_domains: [],
+    blocked_removals: { "example.net": [rule] },
+    assignments: [],
+    evidence: "opaque",
+  };
+  const ask = () =>
+    previewAllowedDomains(
+      { ...status, policy: generic },
+      actor,
+      domains.toReversed(),
+      new AbortController().signal,
+    );
+
+  it("accepts only an answer to this question", async () => {
+    respond({ allowed_domains_preview: expected });
+    await expect(ask()).resolves.toEqual(expected);
+    for (const other of [
+      { actor: rule },
+      { destination: rule },
+      { change: { ...expected.change, revision: rule } },
+      { change: { ...expected.change, allowed_domains: ["example.com"] } },
+      { previous_domains: ["example.com"] },
+    ]) {
+      respond({ allowed_domains_preview: { ...expected, ...other } });
+      await expect(ask()).rejects.toThrow(InvalidResponseError);
+    }
+  });
+
+  it.each([
+    "not_designated",
+    "designated_elsewhere",
+    "recovery_required",
+    "incomplete_addresses",
+    { unlinked_accounts: 2 },
+    { dynamic_domains: [rule] },
+  ])("says why there is none (%j)", async (block) => {
+    respond({ allowed_domains_blocked: block });
+    await expect(ask()).rejects.toMatchObject({ name: "AllowedDomainsError", block });
+  });
+
+  it("doesn't accept another reason", async () => {
+    respond({ allowed_domains_blocked: "future" });
+    await expect(ask()).rejects.toThrow(InvalidResponseError);
+  });
 });
 
 it("tells an unnecessary recovery from one that this server can't do", async () => {

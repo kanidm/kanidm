@@ -5,7 +5,7 @@ interface Props {
   title: string;
   description?: ReactNode;
   /** Changes whenever the dialog shows something else, which then gets the focus. */
-  step?: string;
+  step?: string | undefined;
   onClose: () => void;
   children: ReactNode;
 }

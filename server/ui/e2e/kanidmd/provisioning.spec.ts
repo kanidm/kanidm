@@ -400,8 +400,23 @@ test("members of idm_scim_admins can manage a destination, and others cannot", a
   await expect(heading(page)).toHaveText("Renamed");
   await expect(main).toContainText("Allowed domainsexample.com");
 
+  const beforeDomains = await readStatus(page, destination);
+  await button(page, "Change allowed domains").click();
+  await expect(field(page, "Allowed domains")).toHaveValue("example.com");
+  await field(page, "Allowed domains").fill("example.com, example.org");
+  await inDialog("Continue").click();
+  await expect(dialog).toContainText("Addedexample.org");
+  await expect(dialog).toContainText("No account in Renamed changes.");
+  expect(await readStatus(page, destination)).toEqual(beforeDomains);
+  await inDialog("Change").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(main).toContainText("Allowed domainsexample.com, example.org");
+
   const before = await readStatus(page, destination);
   expect(before).toMatchObject({ enabled: false, configured: true, local_activation: "active" });
+  expect(before.policy).toEqual({ ...POLICY, allowed_domains: ["example.com", "example.org"] });
+  expect(before.revision).not.toBe(beforeDomains.revision);
+  expect(before.rules).toEqual(beforeDomains.rules);
   expect(await readList(page)).toContainEqual({
     destination,
     name: "Renamed",

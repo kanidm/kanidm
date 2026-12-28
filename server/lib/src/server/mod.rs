@@ -729,6 +729,8 @@ pub(crate) mod sealed {
     use super::*;
 
     pub trait QueryServerTransactionPrivate<'a>: QueryServerTransactionPublic<'a> {
+        fn local_server_uuid(&self) -> Uuid;
+
         /// Local DCR replacement veto from the same database snapshot as this operation.
         fn dcr_restore_status(
             &mut self,
@@ -1719,7 +1721,11 @@ impl<'a> QueryServerTransactionPublic<'a> for QueryServerReadTransaction<'a> {
     }
 }
 
-impl<'a> sealed::QueryServerTransactionPrivate<'a> for QueryServerReadTransaction<'a> {}
+impl<'a> sealed::QueryServerTransactionPrivate<'a> for QueryServerReadTransaction<'a> {
+    fn local_server_uuid(&self) -> Uuid {
+        self.s_uuid
+    }
+}
 
 impl<'a> QueryServerTransaction<'a> for QueryServerReadTransaction<'a> {}
 
@@ -2086,7 +2092,11 @@ impl<'a> QueryServerTransactionPublic<'a> for QueryServerWriteTransaction<'a> {
     }
 }
 
-impl<'a> sealed::QueryServerTransactionPrivate<'a> for QueryServerWriteTransaction<'a> {}
+impl<'a> sealed::QueryServerTransactionPrivate<'a> for QueryServerWriteTransaction<'a> {
+    fn local_server_uuid(&self) -> Uuid {
+        self.get_server_uuid()
+    }
+}
 
 impl<'a> QueryServerTransaction<'a> for QueryServerWriteTransaction<'a> {}
 

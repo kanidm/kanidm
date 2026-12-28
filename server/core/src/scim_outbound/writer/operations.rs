@@ -396,6 +396,8 @@ impl Writer {
                 }
                 snapshot.record_reactivations(&mut tx, &inventory)?;
                 snapshot.health.begin(review.generation);
+                snapshot.health.unresolved = review.unresolved;
+                snapshot.health.unlinked = None;
                 snapshot.health.save(&mut tx, request.destination)?;
                 tx.commit()?;
                 self.server.scim_outbound_wake().notify_one();
@@ -438,13 +440,7 @@ impl Writer {
                     }
                     _ => return Ok(Reply::WriterBlocked(WriterBlock::Held)),
                 };
-                let recorded = if session.read_failures().incomplete_addresses
-                    && !matches!(
-                        &result,
-                        Err(Stopped::CredentialRejected
-                            | Stopped::Unreachable
-                            | Stopped::Unavailable)
-                    ) {
+                let recorded = if session.read_failures().incomplete_addresses {
                     self.record_retry_address_failure(&session).await
                 } else if result.is_ok() {
                     self.forget_missing(&session).await
@@ -502,16 +498,18 @@ impl Writer {
 
         // A targeted retry has no new destination-wide counts or details, and cannot establish
         // that an existing provider-wide failure has ended.
+        let mut health = saved.clone();
+        health.missing_ids = None;
+        let now = now_seconds();
         if saved
             .failure
             .as_ref()
             .is_some_and(|failure| failure.reason != FailureReason::IncompleteAddresses)
         {
-            return Ok(());
+            health.note_incomplete_addresses(now);
+        } else {
+            health.fail(FailureReason::IncompleteAddresses, &config, now);
         }
-        let mut health = saved.clone();
-        health.missing_ids = None;
-        health.fail(FailureReason::IncompleteAddresses, &config, now_seconds());
         if health.differs(&saved) {
             health.save(&mut tx, session.destination)?;
             tx.commit()?;

@@ -119,6 +119,8 @@ pub struct Behaviour {
     pub fail_reads: bool,
     /// Fail only this User's single-resource reads.
     pub failed_read_id: Option<String>,
+    /// Reject this User's single-resource reads as unauthenticated.
+    pub rejected_read_id: Option<String>,
     /// Keep aliases, instead of silently ignoring them.
     pub store_aliases: bool,
     /// Return the User after creating it, and not only its location.
@@ -154,6 +156,7 @@ impl Default for Behaviour {
             round_date_up: false,
             fail_reads: false,
             failed_read_id: None,
+            rejected_read_id: None,
             store_aliases: true,
             return_created_user: true,
             omit_change_emails: false,
@@ -454,6 +457,9 @@ impl State {
             return Err(error(StatusCode::NOT_FOUND));
         }
         match *request.method() {
+            Method::GET if self.behaviour.rejected_read_id.as_ref() == Some(&id) => {
+                Err(error(StatusCode::UNAUTHORIZED))
+            }
             Method::GET
                 if self.behaviour.fail_reads
                     || self.behaviour.failed_read_id.as_ref() == Some(&id) =>

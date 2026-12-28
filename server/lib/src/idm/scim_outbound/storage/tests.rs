@@ -1,6 +1,6 @@
 use super::*;
 use crate::idm::scim_outbound::{Destination, Issue, Observation, Person, Primary, Provider, Rule};
-use kanidm_proto::scim_outbound::{AliasConfig, EmailMode, UsernameFormat};
+use kanidm_proto::scim_outbound::{AliasConfig, AllowedDomainsBlock, EmailMode, UsernameFormat};
 
 const DEST: Uuid = uuid!("20b251c4-f496-4b05-9429-71296e73ce05");
 const SAM: Uuid = uuid!("4ad544d0-46bb-4a62-82cb-1bc68bb9c27d");
@@ -162,6 +162,291 @@ fn load<'a>(tx: &mut impl QueryServerTransaction<'a>) -> Assignment {
         .unwrap()
         .remove(&EXTERNAL)
         .unwrap()
+}
+
+fn domains(values: &[&str]) -> BTreeSet<String> {
+    values.iter().map(|domain| (*domain).into()).collect()
+}
+
+/// What keeps the domains that this list would remove.
+fn blocked_by<'a>(
+    config: &Config,
+    tx: &mut impl QueryServerTransaction<'a>,
+    allowed: &BTreeSet<String>,
+) -> std::result::Result<BTreeMap<String, BTreeSet<Uuid>>, AllowedDomainsBlock> {
+    config.review_domains(tx, allowed).unwrap().1
+}
+
+fn kept(domain: &str, rules: &[Uuid]) -> BTreeMap<String, BTreeSet<Uuid>> {
+    [(domain.into(), rules.iter().copied().collect())].into()
+}
+
+fn designate_local_writer(tx: &mut QueryServerWriteTransaction, config: &Config) -> Config {
+    let local = tx.scim_outbound_replica();
+    config.change(tx, Change::Designate(local)).unwrap()
+}
+
+#[qs_test]
+async fn allowed_domains_require_designation_only_for_tightening(server: &QueryServer) {
+    let config = setup(server).await;
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let config = config
+        .change(
+            &mut tx,
+            Change::AllowedDomains(domains(&[
+                "example.org",
+                "consulting.example.org",
+                "new.example.org",
+            ])),
+        )
+        .unwrap();
+    let narrowed = domains(&["example.org", "consulting.example.org"]);
+    assert_eq!(
+        blocked_by(&config, &mut tx, &narrowed),
+        Err(AllowedDomainsBlock::NotDesignated)
+    );
+    assert_eq!(
+        config.change(&mut tx, Change::AllowedDomains(narrowed.clone())),
+        Err(OperationError::InvalidState)
+    );
+    assert_eq!(Config::read(&mut tx, DEST).unwrap(), config);
+    let designated = designate_local_writer(&mut tx, &config);
+    assert!(designated
+        .change(&mut tx, Change::AllowedDomains(narrowed))
+        .is_ok());
+}
+
+#[qs_test]
+async fn allowed_domains_keep_live_rule_domains_even_without_members(server: &QueryServer) {
+    let config = setup(server).await;
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let config = designate_local_writer(&mut tx, &config);
+    let config = config
+        .change(
+            &mut tx,
+            Change::AllowedDomains(domains(&[
+                "example.org",
+                "consulting.example.org",
+                "sample.example.org",
+                "unused.example.net",
+            ])),
+        )
+        .unwrap();
+    let settings = RuleConfig {
+        sources: BTreeSet::new(),
+        primary: Mapping::Template("{name}@{name}.example.org".into()),
+        ..rule()
+    };
+    let config = config
+        .change(&mut tx, Change::Rule(CONSULTING, settings.clone()))
+        .unwrap();
+    let remaining = domains(&["EXAMPLE.ORG", "sample.example.org"]);
+    assert_eq!(
+        blocked_by(&config, &mut tx, &remaining),
+        Ok(kept("consulting.example.org", &[CONSULTING]))
+    );
+    assert_eq!(
+        config.change(&mut tx, Change::AllowedDomains(remaining)),
+        Err(OperationError::InvalidState)
+    );
+    assert_eq!(Config::read(&mut tx, DEST).unwrap(), config);
+
+    let retired = RuleConfig {
+        retired: true,
+        ..settings
+    };
+    let config = config
+        .change(&mut tx, Change::Rule(CONSULTING, retired.clone()))
+        .unwrap()
+        .change(&mut tx, Change::AllowedDomains(domains(&["EXAMPLE.ORG"])))
+        .unwrap();
+    assert_eq!(config.policy.allowed_domains, domains(&["example.org"]));
+    assert_eq!(config.rules[&CONSULTING], retired);
+    tx.commit().unwrap();
+    let mut tx = server.read().await.unwrap();
+    assert_eq!(Config::read(&mut tx, DEST).unwrap(), config);
+}
+
+#[qs_test]
+async fn allowed_domains_uuid_alias_does_not_claim_other_labels(server: &QueryServer) {
+    let config = setup(server).await;
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let config = designate_local_writer(&mut tx, &config);
+    let sample_domain = "00000000-0000-0000-0000-000000000000.example.org";
+    let person_domain = format!("{SAM}.example.org");
+    let config = config
+        .change(
+            &mut tx,
+            Change::AllowedDomains(domains(&[
+                "example.org",
+                sample_domain,
+                &person_domain,
+                "unused.example.org",
+            ])),
+        )
+        .unwrap();
+    let settings = RuleConfig {
+        sources: BTreeSet::new(),
+        aliases: BTreeMap::from([(
+            CONSULTING,
+            AliasConfig {
+                value: Mapping::Template("alias@{uuid}.example.org".into()),
+                required: false,
+                sources: None,
+            },
+        )]),
+        ..rule()
+    };
+    let config = config
+        .change(&mut tx, Change::Rule(CONSULTING, settings))
+        .unwrap();
+    assert_eq!(
+        blocked_by(&config, &mut tx, &domains(&["example.org", sample_domain])),
+        Ok(kept(&person_domain, &[CONSULTING]))
+    );
+    assert!(config
+        .change(
+            &mut tx,
+            Change::AllowedDomains(domains(&["example.org", sample_domain, &person_domain])),
+        )
+        .is_ok());
+}
+
+#[qs_test]
+async fn allowed_domains_keep_linked_addresses_and_ignore_unrelated_attempts(server: &QueryServer) {
+    let config = setup(server).await;
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let config = designate_local_writer(&mut tx, &config);
+    let mut health = Health::default();
+    health.begin(config.designation.unwrap().generation);
+    health.save(&mut tx, DEST).unwrap();
+    let current = domains(&["example.org", "consulting.example.org"]);
+    let config = config
+        .change(
+            &mut tx,
+            Change::AllowedDomains(domains(&[
+                "example.org",
+                "consulting.example.org",
+                "unused.example.net",
+            ])),
+        )
+        .unwrap();
+    let pending = prepare(&config, &mut tx);
+    let config = config
+        .change(&mut tx, Change::AllowedDomains(current))
+        .unwrap();
+    assert_eq!(load(&mut tx), pending);
+
+    let remote = User {
+        aliases: BTreeSet::from(["external@Consulting.Example.Org".into()]),
+        ..user()
+    };
+    let linked = pending
+        .record(
+            &mut tx,
+            correlation(&pending),
+            14,
+            Outcome::Confirmed(remote),
+        )
+        .unwrap();
+    assert!(linked.managed_aliases.is_empty());
+    assert_eq!(
+        blocked_by(&config, &mut tx, &domains(&["example.org"])),
+        Ok(kept("consulting.example.org", &[]))
+    );
+}
+
+#[qs_test]
+async fn allowed_domains_wait_for_foreign_writer_drain(server: &QueryServer) {
+    let config = setup(server).await;
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let config = config
+        .change(&mut tx, Change::Designate(Uuid::new_v4()))
+        .unwrap();
+    let available = domains(&["example.org"]);
+    assert_eq!(
+        blocked_by(&config, &mut tx, &available),
+        Err(AllowedDomainsBlock::DesignatedElsewhere)
+    );
+    let mut health = Health::default();
+    health.begin(config.designation.unwrap().generation);
+    health.drained = true;
+    health.save(&mut tx, DEST).unwrap();
+    assert_eq!(
+        blocked_by(&config, &mut tx, &available),
+        Ok(BTreeMap::new())
+    );
+    let endpoint_changed = config
+        .change(
+            &mut tx,
+            Change::Endpoint(Url::parse("https://other.example.org/scim/v2").unwrap()),
+        )
+        .unwrap();
+    assert_eq!(
+        blocked_by(&endpoint_changed, &mut tx, &available),
+        Err(AllowedDomainsBlock::NotDesignated)
+    );
+    let config = endpoint_changed
+        .change(&mut tx, Change::Designate(Uuid::new_v4()))
+        .unwrap();
+    health.begin(config.designation.unwrap().generation);
+    health.drained = true;
+    health.restored = true;
+    health.save(&mut tx, DEST).unwrap();
+    assert_eq!(
+        blocked_by(&config, &mut tx, &available),
+        Err(AllowedDomainsBlock::RecoveryRequired)
+    );
+    assert_eq!(
+        config.change(&mut tx, Change::AllowedDomains(available)),
+        Err(OperationError::InvalidState)
+    );
+}
+
+#[qs_test]
+async fn allowed_domains_contacts_empty_list_is_unrestricted(server: &QueryServer) {
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    install(&mut tx);
+    let config = Config::create(
+        &mut tx,
+        DEST,
+        Url::parse(ENDPOINT).unwrap(),
+        AddressPolicy {
+            email_mode: EmailMode::Contacts,
+            ..managed_alias_policy(&["example.org"])
+        },
+    )
+    .unwrap()
+    .change(&mut tx, Change::Rule(STAFF, rule()))
+    .unwrap()
+    .change(&mut tx, Change::AllowedDomains(BTreeSet::new()))
+    .unwrap();
+    let config = designate_local_writer(&mut tx, &config);
+    assert_eq!(
+        blocked_by(&config, &mut tx, &domains(&["consulting.example.org"])),
+        Ok(kept("example.org", &[STAFF]))
+    );
+    let settings = RuleConfig {
+        primary: Mapping::Template("{name}@{name}.example.org".into()),
+        ..rule()
+    };
+    let dynamic = config
+        .change(&mut tx, Change::Rule(CONSULTING, settings))
+        .unwrap();
+    assert_eq!(
+        blocked_by(&dynamic, &mut tx, &domains(&["example.org"])),
+        Err(AllowedDomainsBlock::DynamicDomains([CONSULTING].into()))
+    );
+    let settings = RuleConfig {
+        retired: true,
+        ..dynamic.rules[&CONSULTING].clone()
+    };
+    let config = dynamic
+        .change(&mut tx, Change::Rule(CONSULTING, settings))
+        .unwrap();
+    assert!(config
+        .change(&mut tx, Change::AllowedDomains(domains(&["example.org"])))
+        .is_ok());
 }
 
 #[qs_test(domain_level=DOMAIN_LEVEL_1_14)]
@@ -1367,6 +1652,10 @@ async fn unsupported_encoding_and_stale_credential_fail_closed(server: &QuerySer
 async fn absent_alias_can_lose_ownership_without_losing_its_reservation(server: &QueryServer) {
     let config = setup(server).await;
     let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let config = designate_local_writer(&mut tx, &config);
+    let mut health = Health::default();
+    health.begin(config.designation.unwrap().generation);
+    health.save(&mut tx, DEST).unwrap();
     let address = "temporary@consulting.example.org".to_string();
     let mut settings = rule();
     settings.aliases.insert(
@@ -1453,6 +1742,10 @@ async fn absent_alias_can_lose_ownership_without_losing_its_reservation(server: 
     let row = load(&mut tx);
     assert!(row.managed_aliases.is_empty());
     assert!(row.claims().any(|(v, _)| v == address));
+    assert_eq!(
+        blocked_by(&config, &mut tx, &domains(&["example.org"])),
+        Ok(kept("consulting.example.org", &[]))
+    );
     assert_eq!(row.attempts.len(), 1);
     assert_eq!(row.completed_revision, Some(row.revision));
     assert_eq!(Config::read(&mut tx, DEST).unwrap(), config);

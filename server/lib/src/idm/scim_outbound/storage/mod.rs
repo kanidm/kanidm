@@ -18,6 +18,7 @@ use crate::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod domains;
 mod health;
 mod intent;
 pub use health::*;
@@ -152,6 +153,7 @@ impl Token {
 
 pub enum Change {
     Rule(Uuid, RuleConfig),
+    AllowedDomains(BTreeSet<String>),
     Name(Option<String>),
     Endpoint(Url),
     Designate(Uuid),
@@ -445,6 +447,13 @@ impl Config {
                 self.validate_rule(&rule)?;
                 super::mapping::check_published(&rule, &super::mapping::published(tx))?;
                 next.rules.insert(id, rule);
+            }
+            Change::AllowedDomains(domains) => {
+                let (policy, blocked) = self.review_domains(tx, &domains)?;
+                if !blocked.is_ok_and(|blocked| blocked.is_empty()) {
+                    return Err(OperationError::InvalidState);
+                }
+                next.policy = policy;
             }
             Change::Name(name) => {
                 validate_name(name.as_deref())?;

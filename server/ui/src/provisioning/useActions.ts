@@ -7,6 +7,7 @@ import { useSay } from "@/components/Toast";
 import { useChange } from "@/entry/useChange";
 import { useWhenUnlocked } from "@/entry/useWhenUnlocked";
 import { useSession } from "@/session/SessionGate";
+import { refreshSession } from "@/session/queries";
 import type { Trouble } from "./describe";
 import { refreshProvisioning } from "./queries";
 import { useErrorDescription } from "./texts";
@@ -96,7 +97,10 @@ export interface Check<Result> {
   /** Undefined until the answer is there. */
   result: Result | undefined;
   error: Error | null;
-  /** The result is still right, as far as is known. */
+  /**
+   * The result is still right, as far as is known. This is also true while editing is locked, when
+   * the main button asks the user to unlock it.
+   */
   isReady: boolean;
   /** The result is not the one that the user saw when they opened the dialog. */
   hasChanged: boolean;
@@ -107,16 +111,22 @@ export interface Check<Result> {
 /** What a change would do, which the user has to see before they make it. */
 export function useCheck<Result>(
   { destination, revision: latest }: Status,
-  what: string,
+  /** Null until the user has chosen it. */
+  what: string | null,
   check: (signal: AbortSignal) => Promise<Result>,
 ): Check<Result> {
   const client = useQueryClient();
-  const { privilege } = useSession();
-  const [opened] = useState(latest);
+  const isLocked = useSession().privilege.state !== "active";
+  const [opened, setOpened] = useState(latest);
   const [finished, setFinished] = useState<string | null>(null);
   const revision = finished ?? latest;
   // What the user saw when a change failed.
   const [refused, setRefused] = useState<string | null>(null);
+  if (what === null && (opened !== latest || refused !== null)) {
+    // Nothing about what they choose next can have changed since they saw it.
+    setOpened(latest);
+    setRefused(null);
+  }
   // Another change in this client is no reason to do this again.
   const queryKey = ["provisioningCheck", destination, revision, what];
   const { data, error, isFetching } = useQuery({
@@ -132,11 +142,15 @@ export function useCheck<Result>(
         if (isStale) {
           // The status is old. With the new one, this begins again.
           void refreshProvisioning(client);
+        } else if (reason instanceof ApiError && reason.status === 403) {
+          // Editing can have locked since the last check, or somebody took away the permission.
+          void refreshProvisioning(client);
+          await refreshSession(client).catch(() => null);
         }
         throw reason;
       }
     },
-    enabled: privilege.state === "active",
+    enabled: !isLocked && what !== null,
     // The list must not change by itself while the user reads it.
     staleTime: Infinity,
     gcTime: 0,
@@ -144,8 +158,9 @@ export function useCheck<Result>(
   });
   return {
     result: data,
-    error,
-    isReady: data !== undefined && !error && !isFetching,
+    // It is checked again once editing is unlocked.
+    error: isLocked ? null : error,
+    isReady: isLocked || (data !== undefined && !error && !isFetching),
     hasChanged:
       revision !== opened ||
       (refused !== null && data !== undefined && JSON.stringify(data) !== refused),

@@ -1,5 +1,6 @@
 //! Exercise the administration decisions with the same writer and TLS fixture as a full pass.
 mod addresses;
+mod allowed_domains;
 mod recovery;
 
 use super::*;

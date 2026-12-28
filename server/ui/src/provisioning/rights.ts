@@ -4,6 +4,7 @@ import { useActions, type Actions, type DestinationState } from "./useActions";
 /** What the user can do with a destination, once editing is unlocked. */
 const RIGHTS = {
   rename: ({ access }: Status) => access.configure,
+  setDomains: ({ access }: Status) => access.allowed_domains,
   setAddress: ({ access }: Status) => access.endpoint,
   setToken: ({ access }: Status) => access.credential,
   removeToken: ({ access }: Status) => access.credential,

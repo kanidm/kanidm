@@ -240,6 +240,66 @@ impl Review {
     }
 }
 
+/// Replace only the allowed domains of an existing destination's address policy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowedDomainsChange {
+    pub revision: Uuid,
+    pub allowed_domains: BTreeSet<String>,
+}
+
+/// Local routing impact. The writer verifies provider state before taking action.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowedDomainsImpact {
+    pub assignment: Uuid,
+    pub person: Uuid,
+    pub rule: Uuid,
+    pub before_issues: Vec<Issue>,
+    pub after_issues: Vec<Issue>,
+    pub before_alias_additions: usize,
+    pub after_alias_additions: usize,
+    /// Writer-managed addresses absent from the proposed desired set. The provider still needs
+    /// to confirm the current account and aliases before any removal.
+    pub possible_alias_removals: usize,
+}
+
+/// Why the server can't tell what removing a domain, or a first list of domains, would do. Each of
+/// these follows from the status or from the rules, which the caller can see.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AllowedDomainsBlock {
+    /// No server is designated to send the changes.
+    NotDesignated,
+    /// Another server sends the changes, so its records can be newer.
+    DesignatedElsewhere,
+    /// An earlier writer may have sent something that the records don't show.
+    RecoveryRequired,
+    /// The provider has this many Users that no assignment is linked to.
+    UnlinkedAccounts(usize),
+    /// The provider doesn't say which addresses each User has.
+    IncompleteAddresses,
+    /// A first list can't include every domain that these rules can make from a person's values.
+    DynamicDomains(BTreeSet<Uuid>),
+}
+
+/// Explicit acknowledgement of the local impact, bound to the caller and destination.
+/// The write transaction recomputes this review under current authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowedDomainsReview {
+    pub actor: Uuid,
+    pub destination: Uuid,
+    pub change: AllowedDomainsChange,
+    pub previous_domains: BTreeSet<String>,
+    /// The domains that have to stay allowed, each with the live rules that can make an address in
+    /// it. Without such a rule, an account has or had one. Addresses of deleted people never count.
+    pub blocked_removals: BTreeMap<String, BTreeSet<Uuid>>,
+    pub assignments: Vec<AllowedDomainsImpact>,
+    /// Binds the participating local inputs even when the visible counts match.
+    pub evidence: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
@@ -247,6 +307,7 @@ pub enum Query {
     Details,
     Explain { person: Uuid },
     Preview(Proposal),
+    PreviewAllowedDomains(AllowedDomainsChange),
     PreviewEnable,
 }
 
@@ -289,6 +350,9 @@ pub enum Command {
     Apply {
         proposal: Proposal,
         confirmation: Option<Review>,
+    },
+    ApplyAllowedDomains {
+        review: AllowedDomainsReview,
     },
     /// Renew all approvals for this exact saved rule under current authority.
     /// Qualification paths and provider assignment identities stay unchanged.
@@ -358,6 +422,8 @@ pub enum Command {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EffectiveAccess {
     pub configure: bool,
+    #[serde(default)]
+    pub allowed_domains: bool,
     /// The saved-rule visibility/evidence needed for enable and recovery review.
     pub enable: bool,
     pub endpoint: bool,
@@ -623,6 +689,8 @@ pub enum Reply {
         review: Review,
         confirmation_required: bool,
     },
+    AllowedDomainsPreview(AllowedDomainsReview),
+    AllowedDomainsBlocked(AllowedDomainsBlock),
     Status(Box<Status>),
     /// Absence means the caller lacks sufficient visibility for a decision.
     Explanation(Option<Vec<Explanation>>),
@@ -645,6 +713,39 @@ pub enum Reply {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn blocked_domain_previews_have_a_typed_reason() {
+        let rule = Uuid::from_u128(1);
+        for (block, reason) in [
+            (AllowedDomainsBlock::NotDesignated, json!("not_designated")),
+            (
+                AllowedDomainsBlock::DesignatedElsewhere,
+                json!("designated_elsewhere"),
+            ),
+            (
+                AllowedDomainsBlock::RecoveryRequired,
+                json!("recovery_required"),
+            ),
+            (
+                AllowedDomainsBlock::UnlinkedAccounts(2),
+                json!({"unlinked_accounts": 2}),
+            ),
+            (
+                AllowedDomainsBlock::IncompleteAddresses,
+                json!("incomplete_addresses"),
+            ),
+            (
+                AllowedDomainsBlock::DynamicDomains([rule].into()),
+                json!({"dynamic_domains": [rule]}),
+            ),
+        ] {
+            assert_eq!(
+                serde_json::to_value(Reply::AllowedDomainsBlocked(block)).unwrap(),
+                json!({"allowed_domains_blocked": reason})
+            );
+        }
+    }
 
     #[test]
     fn rule_names_and_review_additions_accept_legacy_payloads() {

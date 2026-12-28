@@ -14,6 +14,7 @@ use crate::{
     },
     migration_data::scim_outbound::{CONFIG, DESTINATION},
 };
+use kanidm_proto::scim_outbound::AddressPolicy;
 
 #[cfg(test)]
 mod tests;
@@ -401,6 +402,7 @@ impl Snapshot {
         });
         self.evaluate_with_evidence(
             now,
+            &self.config.policy,
             claims.as_deref(),
             |id| Observation {
                 link: self.assignments.get(id).and_then(Assignment::link),
@@ -423,6 +425,15 @@ impl Snapshot {
         &self,
         decide: impl FnOnce(BTreeMap<Uuid, Evaluation<'_>>) -> R,
     ) -> R {
+        self.evaluate_local_with_policy(&self.config.policy, decide)
+    }
+
+    /// Apply a proposed policy to the same approvals, people and durable reservations.
+    pub(crate) fn evaluate_local_with_policy<R>(
+        &self,
+        policy: &AddressPolicy,
+        decide: impl FnOnce(BTreeMap<Uuid, Evaluation<'_>>) -> R,
+    ) -> R {
         let claims: Vec<_> = self
             .assignments
             .values()
@@ -430,6 +441,7 @@ impl Snapshot {
             .collect();
         self.evaluate_with_evidence(
             self.read_at,
+            policy,
             Some(&claims),
             |id| {
                 let row = self.assignments.get(id);
@@ -463,6 +475,7 @@ impl Snapshot {
             .collect();
         self.evaluate_with_evidence(
             self.read_at,
+            &self.config.policy,
             Some(&claims),
             |id| {
                 self.assignments.get(id).map_or(
@@ -481,6 +494,7 @@ impl Snapshot {
     fn evaluate_with_evidence<'s, R>(
         &'s self,
         now: Duration,
+        policy: &AddressPolicy,
         claims: Option<&'s [(&'s str, Claim<'s>)]>,
         observation: impl Fn(&Uuid) -> Observation<'s>,
         is_included: impl Fn(&Uuid) -> bool,
@@ -500,7 +514,7 @@ impl Snapshot {
 
         let destination = Destination {
             id: self.config.id,
-            policy: self.config.policy.clone(),
+            policy: policy.clone(),
             observations: self
                 .candidates
                 .keys()
