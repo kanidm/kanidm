@@ -4,8 +4,8 @@ Report suspected vulnerabilities in `andrewreid/kanidm` through the fork's [priv
 Include the affected versions or commits, the observed impact, and sanitised evidence that a maintainer can verify.
 Keep credentials, personal data, and embargoed details out of public issues and pull requests.
 
-A human must verify the report before submission. For material AI assistance, identify the tool, its role, and what
-you independently verified. See the [downstream contribution policy] for handling confidential material.
+Reports of problems found with AI are welcome. Check that the problem is real before you send it, and say which tool
+you used. See the [downstream contribution policy] for handling confidential material.
 
 The fork maintainer triages reports privately and coordinates disclosure with affected parties. Use the
 [upstream security policy] when reporting directly to Kanidm. If you are unsure whether a finding also affects

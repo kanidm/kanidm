@@ -1,25 +1,110 @@
-# Kanidm - Simple and Secure Identity Management
+# Kanidm for Heretics - Simple and Secure Identity Management
 
 ![Kanidm Logo](artwork/logo-small.png)
 
-## About
+Kanidm is a simple and secure identity management platform. It stores your people and groups and handles signing in, so
+your other applications and services don't have to.
 
-Kanidm is a simple and secure identity management platform, allowing other applications and services to offload the
-challenge of authenticating and storing identities to Kanidm.
+This is a fork of [Kanidm](https://github.com/kanidm/kanidm) that **explicitly allows and endorses AI-assisted
+development**. It keeps everything that makes Kanidm good, and adds the features I wanted.
 
-The goal of this project is to be a complete identity provider, covering the broadest possible set of requirements and
-integrations. You should not need any other components (like Keycloak) when you use Kanidm - we already have everything
-you need!
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="book/src/images/web-ui/people-dark.webp">
+  <img alt="The People page of the web UI, listing people with their email addresses and status" src="book/src/images/web-ui/people-light.webp">
+</picture>
 
-To achieve this we rely heavily on strict defaults, simple configuration, and self-healing components. This allows
-Kanidm to support small home labs, families, small businesses, and all the way to the largest enterprise needs.
+## Why a fork?
 
-If you want to host your own authentication service, then Kanidm is for you!
+I wanted features that Kanidm doesn't have, and I have neither the time nor the inclination to improve my Rust enough to
+build them by hand. With AI tools, I can build them anyway.
+
+Upstream
+[doesn't accept AI-generated code or documentation](https://github.com/kanidm/kanidm/blob/master/book/src/developers/ai_llm_policy.md).
+It's their project and their call, but it means that this work can't go there. So it lives here, where the policy is:
+
+> **Go for it. Use AI. Just say that you did.**
+
+I'll go first: assume that everything this fork adds was built with AI assistance. If that rules it out for you, use
+[upstream](https://github.com/kanidm/kanidm). It's excellent, and this fork wouldn't exist without it.
+
+My goal is to keep this at least up to date with upstream, plus the features below.
+
+## What's different here
+
+### A new web UI, including administration
+
+The earlier web UI is gone. Its replacement covers self-service and day-to-day administration: people, groups, OAuth2
+clients, service accounts, custom fields and provisioning. It has light and dark themes, and uses only the HTTP API, so
+anything it does can be scripted too.
+
+<table>
+  <tr>
+    <td width="50%">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="book/src/images/web-ui/login-dark.webp">
+  <img alt="The sign-in page" src="book/src/images/web-ui/login-light.webp">
+</picture>
+
+Signing in
+
+</td>
+    <td width="50%">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="book/src/images/web-ui/applications-dark.webp">
+  <img alt="The applications page, with a tile for each application" src="book/src/images/web-ui/applications-light.webp">
+</picture>
+
+The application portal
+
+</td>
+  </tr>
+  <tr>
+    <td>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="book/src/images/web-ui/custom-fields-dark.webp">
+  <img alt="The custom fields page, showing who can see and change each field" src="book/src/images/web-ui/custom-fields-light.webp">
+</picture>
+
+Custom fields
+
+</td>
+    <td>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="book/src/images/web-ui/provisioning-rule-dark.webp">
+  <img alt="A provisioning rule that gives every member of the staff group an account on a mail server" src="book/src/images/web-ui/provisioning-rule-light.webp">
+</picture>
+
+A provisioning rule
+
+</td>
+  </tr>
+</table>
+
+### Outbound SCIM provisioning
+
+Kanidm can create, update and suspend accounts in your other applications. Rules decide who gets an account and what
+it's called there. It's built on the SCIM standard and isn't tied to one application, but [Stalwart](https://stalw.art)
+is the only one I've tried it with so far. [Read the design](book/src/developers/designs/scim_outbound.md).
+
+### Custom fields
+
+Add your own fields to people, such as a desk or a cost centre, and choose who can see and change each one. It needs one
+setting on the server first.
+[Read how](book/src/accounts/people_accounts.md#operator-defined-person-fields-in-the-downstream-fork).
+
+### More OAuth2
+
+- **Dynamic client registration**, so that apps can register themselves. It's off until you turn it on for a client, and
+  you choose who can approve those apps. [Read the design](book/src/developers/designs/oauth2_dynamic_registration.md).
+- **Resource indicators** (RFC 8707), so that a token only works for the service it was meant for.
+  [Read how](book/src/integrations/oauth2.md#resource-indicators).
 
 <details>
-  <summary>Supported Features</summary>
-
-Kanidm supports:
+  <summary>Everything that comes from upstream</summary>
 
 - Passkeys (WebAuthn) for secure cryptographic authentication
   - Attested passkeys for high security environments
@@ -32,153 +117,50 @@ Kanidm supports:
 - Read-only LDAPs gateway for Legacy Systems
 - Complete CLI tooling for Administration
 - Two node high availability using database replication
-- A WebUI for user self-service
-- And more!
 
 </details>
 
-## Documentation / Getting Started / Install
+## Should you use it?
 
-Maintainers of this fork can [build development images and publish releases](.github/release/README.md) from GitHub Actions.
+It seems to work well for me, but might not for you. Best of luck.
 
-If you want to read more about what Kanidm can do, you should read our documentation.
+Before you try it:
 
-- [Kanidm book (latest stable)](https://kanidm.github.io/kanidm/stable/)
+- Releases so far are release candidates, meant for evaluation. Read the
+  [release notes](https://github.com/andrewreid/kanidm/releases) first. They list what hasn't been tested.
+- Back up before you switch from upstream. This fork changes the database schema, and the way back is to
+  [restore that backup](book/src/backup_and_restore.md) with the version that made it.
+- There's no support, but feel free to open an [issue](https://github.com/andrewreid/kanidm/issues) or a PR. Please
+  don't take this fork's problems to the upstream project.
 
-We also have a set of [support guidelines](https://github.com/kanidm/kanidm/blob/master/book/src/support.md) for what
-the project team will support.
+## Getting started
 
-## Code of Conduct / Ethics
+Images for AMD64 and ARM64 are on GitHub. There is no `latest` tag, so choose a version from the
+[releases](https://github.com/andrewreid/kanidm/releases):
 
-All interactions with the project are covered by our [code of conduct].
+- `ghcr.io/andrewreid/kanidmd:<version>` is the server.
+- `ghcr.io/andrewreid/kanidm:<version>` has the command-line tools.
 
-When we develop features, we follow our project's guidelines on [rights and ethics].
+Setup works as it does upstream. Follow the documentation, and use these images in place of the upstream ones:
 
-This downstream fork follows its own [contribution policy]. Follow the [upstream AI/LLM usage policy] for
-submissions and interactions with the upstream Kanidm project.
+- [This fork's docs](book/src/SUMMARY.md), which cover everything above
+- [Kanidm book (latest stable)](https://kanidm.github.io/kanidm/stable/), which is upstream's and easier to read, but
+  doesn't know about this fork
 
-[code of conduct]: https://github.com/kanidm/kanidm/blob/master/CODE_OF_CONDUCT.md
-[rights and ethics]: https://github.com/kanidm/kanidm/blob/master/book/src/developers/developer_ethics.md
-[contribution policy]: CONTRIBUTING.md
-[upstream AI/LLM usage policy]: https://github.com/kanidm/kanidm/blob/master/book/src/developers/ai_llm_policy.md
+Maintainers can [build development images and publish releases](.github/release/README.md) from GitHub Actions.
 
-## Getting in Contact / Questions
+## Contributing
 
-We have a Matrix-powered [gitter community channel] where project members are always happy to chat and answer questions.
-Alternately you can open a new [GitHub discussion].
+PRs are welcome, whoever or whatever typed them. Read the short [AI policy](book/src/developers/ai_llm_policy.md) and
+[how to contribute](CONTRIBUTING.md), then set up your environment with the
+[developer guide](book/src/developers/readme.md). The [web client](server/ui/README.md) has its own guide, including a
+disposable server to try things on.
 
-[gitter community channel]: https://app.gitter.im/#/room/#kanidm_community:gitter.im
-[github discussion]: https://github.com/kanidm/kanidm/discussions
+If you also contribute upstream, follow
+[their AI policy](https://github.com/kanidm/kanidm/blob/master/book/src/developers/ai_llm_policy.md) there. Code from
+this fork doesn't meet it.
 
-## What does Kanidm mean?
+Found a security problem? [Report it privately](SECURITY.md).
 
-Kanidm is a portmanteau of 'kani' and 'idm'. Kani is Japanese for crab, related to Rust's mascot Ferris the crab.
-Identity management is often abbreviated to 'idm', and is a common industry term for authentication providers.
-
-Kanidm is pronounced as "kar - nee - dee - em".
-
-## Kanidm Anthem
-
-> An anthem is a popular song, especially a rock song felt to sum up the attitudes or feelings associated with a period
-> or social group.
-
-The Kanidm anthem is [Crab Rave - Noisestorm](https://www.youtube.com/watch?v=LDU_Txk06tM)
-
-## Comparison with other services
-
-<details> <summary>LLDAP</summary>
-
-[LLDAP](https://github.com/nitnelave/lldap) is a similar project focused on providing a small, easy-to-administer LDAP
-server with a web administration portal. Both LLDAP and Kanidm use the
-[Kanidm LDAP bindings](https://github.com/kanidm/ldap3) and share many common design ideas.
-
-The primary advantage of Kanidm over LLDAP is its broader built-in feature set, including native support for OAuth2 and
-OIDC. In contrast, LLDAP requires integration with an external portal like Keycloak to provide these features. However,
-LLDAP’s simplicity — offering fewer features — can make it easier to deploy and manage for certain use cases.
-
-While LLDAP provides a simple Web UI as the main user management interface, Kanidm currently offers administrative
-functionality primarily via its CLI, with its Web UI designed more for user interactions than for administration.
-
-If Kanidm feels too complex for your needs, LLDAP is a smaller and simpler alternative. But if you want a more
-feature-rich solution out of the box, Kanidm will likely be a better fit.
-
-</details>
-
-<details> <summary>389-ds / OpenLDAP</summary>
-
-Both 389 Directory Server (389-ds) and OpenLDAP are general-purpose LDAP servers. They provide LDAP functionality only,
-so you must supply your own Identity Management (IDM) components—such as an OIDC portal, self-service web UI,
-command-line tools for administration, and more.
-
-If you require maximum customization of your LDAP deployment, 389-ds or OpenLDAP may be better choices. However, if you
-prefer an easy-to-set-up service focused specifically on IDM, Kanidm is a superior option.
-
-Kanidm draws inspiration from both 389-ds and OpenLDAP and already matches or exceeds 389-ds in directory service
-performance and scalability, while offering a richer feature set.
-
-</details>
-
-<details> <summary>FreeIPA</summary>
-
-FreeIPA is a comprehensive identity management system for Linux/Unix, bundling many services including LDAP, Kerberos,
-DNS, and a Certificate Authority.
-
-However, FreeIPA is complex, consisting of numerous components and configurations, which leads to higher resource usage
-and administrative overhead during setup and upgrades.
-
-Kanidm aims to offer the feature richness of FreeIPA but with a lighter resource footprint and simpler management. In
-benchmarks with 3,000 users and 1,500 groups, Kanidm demonstrated approximately three times faster search operations and
-five times faster modifications and additions (results may vary, but Kanidm generally outperforms FreeIPA in speed).
-
-If you want a full IDM solution that’s easier to manage and more efficient, Kanidm is worth considering.
-
-</details>
-
-<details> <summary>Keycloak</summary>
-
-[Keycloak](https://github.com/keycloak/keycloak) is an OIDC/OAuth2/SAML provider that can layer WebAuthn authentication
-on top of existing IDM systems. Although it can operate as a stand-alone IDM solution, it is commonly used alongside an
-LDAP server or similar backend.
-
-Deploying Keycloak requires significant configuration and expertise. Its extensive customization options for
-authentication workflows can make initial setup challenging.
-
-Kanidm does not require Keycloak to provide OAuth2 and other services. It integrates many of these capabilities in a
-simpler, more streamlined way right out of the box.
-
-</details> <details> <summary>Rauthy</summary>
-
-[Rauthy](https://github.com/sebadob/rauthy) is a minimal OIDC provider supporting WebAuthn—using some of the same
-libraries as Kanidm.
-
-However, Rauthy focuses exclusively on OIDC and does not support additional use cases such as RADIUS or Unix
-authentication.
-
-If you need a minimal OIDC-only provider, Rauthy is an excellent choice. But if you require a broader feature set,
-Kanidm is the better option.
-
-</details>
-
-<details> <summary>Authentik / Authelia / Zitadel</summary>
-
-[Authentik](https://github.com/goauthentik/authentik) (written in Python),
-[Authelia](https://github.com/authelia/authelia), and [Zitadel](https://github.com/zitadel/zitadel) (both written in Go)
-are IDM providers similar to Kanidm in many respects. However, all three have weaker support for Unix authentication and
-do not provide the advanced authentication policies or WebAuthn Attestation capabilities that Kanidm offers.
-
-Additionally, these projects rely on external SQL databases such as PostgreSQL, which can introduce potential single
-points of failure and performance bottlenecks. In contrast, Kanidm uses its own high-performance database and
-replication system, developed based on enterprise LDAP server experience.
-
-</details>
-
-## Developer Getting Started
-
-To contribute to this downstream fork, start with the [contribution policy]. Use the upstream [guide for developers]
-to set up your development environment.
-
-When developing the server you should refer to the latest commit documentation instead.
-
-- [Kanidm book (latest commit)](https://kanidm.github.io/kanidm/master/)
-
-[guide for developers]: https://kanidm.github.io/kanidm/master/developers/index.html
+Everybody here is covered by the [code of conduct](CODE_OF_CONDUCT.md), and features follow upstream's guidelines on
+[rights and ethics](book/src/developers/developer_ethics.md).

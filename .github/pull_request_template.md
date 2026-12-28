@@ -12,7 +12,7 @@
 
 ## AI assistance
 
-<!-- For material AI assistance, name the tool, describe its role, and state what you independently verified. Omit this section if there was no material assistance. -->
+<!-- Used AI? Great. Name the tool and roughly what it did. One line is enough. Omit this section if you didn't. -->
 
 ## Security review
 
@@ -20,7 +20,7 @@
 
 ## Checklist
 
-- [ ] I reviewed the full change and verified the claims above.
+- [ ] I tried this change, and the claims above are true.
 - [ ] I recorded the provenance and licence of imported material where applicable.
 - [ ] I updated relevant documentation and linked design decisions where applicable.
 

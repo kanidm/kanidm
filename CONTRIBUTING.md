@@ -1,14 +1,16 @@
 # Contributing to the andrewreid/kanidm downstream fork
 
-This fork accepts human-authored and AI-assisted contributions. A human contributor is accountable for every submission. Fork maintainers own technical decisions, reviews and releases. This policy applies to this fork and its spaces. Upstream requires human-authored code and documentation in its contributions. Before contacting upstream, a human maintainer checks its current policy and discloses AI assistance where required. [Upstream AI policy](https://github.com/kanidm/kanidm/blob/master/book/src/developers/ai_llm_policy.md)
+Contributions are welcome, and so is AI. **Go for it, use it, just say that you did.** The [AI policy](book/src/developers/ai_llm_policy.md) is short and has the details.
+
+This applies to this fork only. Upstream Kanidm requires human-authored code and documentation, so follow [their policy](https://github.com/kanidm/kanidm/blob/master/book/src/developers/ai_llm_policy.md) there.
 
 ## Submitting a change
 
-1. Open a fork issue or PR that states the operator or user problem, the intended change and the affected upstream baseline. Discuss protocol, data model, migration, privilege, or deployment changes with maintainers before implementing them.
-2. Keep the PR focused. List public behaviour changes, compatibility implications, tests and known gaps. Include upstream commits for imported fixes and identify downstream-only behaviour. Work through the supported entry points and retain tests for caller-visible behaviour.
-3. For material AI assistance, name the tool, describe its role, and state what you independently checked. Material assistance includes generated or substantially revised code, tests, design, documentation or analysis that informs the submission. Routine formatting and spelling correction need no disclosure. Disclose relevant provenance without sharing raw prompts or confidential material.
-4. Read and understand every submitted change, including generated tests and dependency updates. Verify claims against source or observed results. Remove unsupported content and check generated material for provenance and licence compatibility. Maintainers may request revisions, independent evidence or clearer provenance.
-5. Use tools appropriate for the data they receive. Keep secrets, real tenant or user data, private code and embargoed findings out of services unless the project owner has specifically approved the environment and its handling controls for that data. Use synthetic fixtures and sanitised traces by default.
+1. Open a PR, or an issue if you'd like to talk first. Small fixes can go straight to a PR. Please do talk first about changes to protocols, the data model, migrations, privileges or deployment, because they are hard to undo.
+2. Say what problem it solves and what changes for people who use it. Keep it to one thing if you can. If you import a fix from upstream, link the commit.
+3. If you used AI, name the tool and roughly what it did. One line is enough.
+4. Try it. Say what you ran, what happened, and what you didn't check. Gaps are fine if we know about them.
+5. Keep secrets, real user data and unpublished security problems out of AI tools, PRs and issues. Use made-up data in tests and examples.
 
 ## Verification and review
 
