@@ -59,10 +59,11 @@ and change, and says what a change would do before anybody confirms it. The requ
 
 The development `kanidmd` starts at domain functional level 18 (1.14) with the outbound SCIM schema. Each destination
 still needs to be configured and activated before provisioning starts. `pnpm test:browser provisioning` runs every page
-with a mock server. Run `SCIM_OUTBOUND_REHEARSAL=1 pnpm test:kanidmd provisioning` to test against the disposable
-`kanidmd`. In a fresh development database, `admin` can manage destinations through `idm_scim_admins`, and `idm_admin`
-can see the people that rules need. The test grants `idm_admin` both permissions. To do the same with `pnpm dev:server`,
-sign in as `admin` and add `idm_admins` to `idm_scim_admins`.
+with a mock server. `pnpm test:kanidmd` tests who is offered them. Run
+`SCIM_OUTBOUND_REHEARSAL=1 pnpm test:kanidmd provisioning` to also set up a destination in the disposable `kanidmd`. In
+a fresh development database, `admin` can manage destinations through `idm_scim_admins`, and `idm_admin` can see the people that rules need. The test grants
+`idm_admin` both permissions. To do the same with `pnpm dev:server`, sign in as `admin` and add `idm_admins` to
+`idm_scim_admins`.
 
 ### Applications
 

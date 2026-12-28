@@ -3,6 +3,8 @@ import {
   allowsNoDomain,
   isChosen,
   type AddressPolicy,
+  type Details,
+  type HeldAccount,
   type Mapping,
   type Rule,
   type Source,
@@ -95,6 +97,33 @@ export const isStuck = (trouble: Trouble | null): boolean =>
   ["noServer", "stopped", "silent", "refused", "unreachable", "unavailable"].includes(
     trouble ?? "",
   );
+
+/** The accounts that need attention, as far as the user can see who they belong to. */
+export const heldAccounts = (details: Details | null | undefined): HeldAccount[] =>
+  typeof details?.held === "object" ? details.held.listed.accounts : [];
+
+/**
+ * How many accounts need attention. The list and the number in the status come from two requests, so
+ * they can be from different moments. The number has to fit the list that is shown, but an empty list
+ * doesn't show that nobody needs attention while the status counts somebody.
+ */
+export function heldCount(details: Details | null | undefined, reported: number): number {
+  if (typeof details?.held !== "object") {
+    return reported;
+  }
+  const { accounts, hidden } = details.held.listed;
+  return accounts.length + hidden || reported;
+}
+
+/** The accounts with the same first problem, the most common one first. */
+export function groupHeld(
+  accounts: HeldAccount[],
+  problemOf: (account: HeldAccount) => string,
+): { problem: string; accounts: HeldAccount[] }[] {
+  return [...Map.groupBy(accounts, problemOf)]
+    .map(([problem, members]) => ({ problem, accounts: members }))
+    .toSorted((one, other) => other.accounts.length - one.accounts.length);
+}
 
 /** This server can test the token and check an account again. */
 export const canOperate = (status: Status): boolean =>

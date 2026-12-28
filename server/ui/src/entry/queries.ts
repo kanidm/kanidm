@@ -73,8 +73,12 @@ export const refreshCustomFields = (client: QueryClient): Promise<void> =>
 export const isOffered = (access: Administration["person"] | undefined): boolean =>
   access !== undefined && (access.view || access.create);
 
+const ADMINISTRATION_INTERVAL_MS = 60_000;
+
+/** What the user can administer. Others can change this, also while the user stays on one page. */
 export const administrationQuery = queryOptions({
   queryKey: [...ENTRIES_KEY, "administration"],
   queryFn: ({ signal }) => getAdministration(signal),
-  staleTime: 60_000,
+  staleTime: ADMINISTRATION_INTERVAL_MS,
+  refetchInterval: ADMINISTRATION_INTERVAL_MS,
 });

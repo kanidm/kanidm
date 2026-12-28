@@ -8,7 +8,7 @@ use kanidm_proto::scim_outbound::{FailureReason, Reply, UnlinkedAccount, WriterB
 const OTHER_DEST: Uuid = uuid!("20b251c4-f496-4b05-9429-71296e73ce06");
 
 impl Lab {
-    async fn health(&self) -> Health {
+    pub(super) async fn health(&self) -> Health {
         let mut tx = self.server.read().await.unwrap();
         Health::read(&mut tx, DEST).unwrap()
     }
@@ -459,6 +459,10 @@ async fn operator_retry_reports_incomplete_addresses_without_changing_aggregate_
     assert_eq!(after.completed_at, before.completed_at);
     assert_eq!(after.detail_revision, before.detail_revision);
     assert_eq!(after.held_ids, before.held_ids);
+    assert_eq!(
+        (before.missing_ids, after.missing_ids),
+        (Some([].into()), None)
+    );
     assert_eq!(after.unlinked, before.unlinked);
 
     lab.fixture

@@ -447,7 +447,7 @@ impl Writer {
                     ) {
                     self.record_retry_address_failure(&session).await
                 } else if result.is_ok() {
-                    self.check(&session).await.map(drop)
+                    self.forget_missing(&session).await
                 } else {
                     Ok(())
                 };
@@ -459,6 +459,25 @@ impl Writer {
                 })
             }
         }
+    }
+
+    /// A retry can find another state of a User than the last pass. Only the next one can tell again
+    /// which of them are missing.
+    async fn forget_missing(&self, session: &Session) -> Result<(), Stopped> {
+        let mut tx = self.check(session).await?;
+        if Health::read(&mut tx, session.destination)?
+            .missing_ids
+            .is_none()
+        {
+            return Ok(());
+        }
+        drop(tx);
+        let mut tx = self.write_session(session).await?;
+        let mut health = Health::read(&mut tx, session.destination)?;
+        health.missing_ids = None;
+        health.save(&mut tx, session.destination)?;
+        tx.commit()?;
+        Ok(())
     }
 
     async fn settle_with_inventory(&self, session: &Session, id: Uuid) -> Result<Status, Stopped> {
@@ -491,6 +510,7 @@ impl Writer {
             return Ok(());
         }
         let mut health = saved.clone();
+        health.missing_ids = None;
         health.fail(FailureReason::IncompleteAddresses, &config, now_seconds());
         if health.differs(&saved) {
             health.save(&mut tx, session.destination)?;

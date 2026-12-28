@@ -33,7 +33,7 @@ function Destination({ state }: { state: DestinationState }) {
     <>
       <PageHeader
         title={app}
-        subtitle={status.endpoint ?? undefined}
+        subtitle={status.endpoint}
         badge={<StateBadge destination={status} trouble={trouble} />}
       />
       <Tabs value={tab} onValueChange={show}>

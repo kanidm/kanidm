@@ -16,7 +16,6 @@ import { ErrorNote, Note } from "@/layout/Note";
 export function ConnectionCard({ state }: { state: EntryState }) {
   const { t } = useTranslation();
   const { entry } = state;
-  const [hasAll, setHasAll] = useState(false);
   const [isShowing, setIsShowing] = useState(false);
   const { dialog, isOffered, open, close } = useDialog<"replace">(
     state,
@@ -39,10 +38,6 @@ export function ConnectionCard({ state }: { state: EntryState }) {
               name={t("clients.discovery")}
               value={`${issuer}/.well-known/openid-configuration`}
             />
-          </>
-        )}
-        {id && hasAll && (
-          <>
             <CopyRow name={t("clients.issuer")} value={issuer} />
             <CopyRow name={t("clients.authorisation")} value={`${origin}/oauth2/authorise`} />
             <CopyRow name={t("clients.token")} value={`${origin}/oauth2/token`} />
@@ -69,17 +64,6 @@ export function ConnectionCard({ state }: { state: EntryState }) {
           )
         )}
       </dl>
-      {id && (
-        <Button
-          variant="link"
-          size="inline"
-          className="self-start px-0"
-          aria-expanded={hasAll}
-          onClick={() => setHasAll(!hasAll)}
-        >
-          {hasAll ? t("clients.showLess") : t("clients.showAll")}
-        </Button>
-      )}
       {isShowing && <SecretDialog {...secret} onClose={() => setIsShowing(false)} />}
       {dialog && <SecretDialog {...secret} isReplacing onClose={close} />}
     </Card>

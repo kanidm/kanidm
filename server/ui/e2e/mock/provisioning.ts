@@ -52,7 +52,19 @@ export interface MockDestination {
   outstanding: number;
   rules: Record<string, MockRule>;
   /** The people whose accounts wait for somebody. */
-  held: { person: string | null; rule: string | null; issues: string[]; action?: string }[];
+  held: {
+    person: string | null;
+    /** Null if nobody has the account. */
+    rule: string | null;
+    /** Null if the user can't see everything that it depends on. */
+    issues: string[] | null;
+    action?: string;
+    failed?: "unknown" | { refused: number };
+  }[];
+  /** How many more wait, of people that the user can't see. */
+  hiddenHeld: number;
+  /** Why there is no list of them. */
+  notListed?: "not_reported" | "too_many";
   /** The people who should have lost their account. */
   overdue: { person: string; rule: string }[];
   /** The accounts that nobody is linked to. */
@@ -121,6 +133,7 @@ export const destination = (
   outstanding: 0,
   rules: {},
   held: [],
+  hiddenHeld: 0,
   overdue: [],
   unlinked: [],
   ...more,
@@ -310,6 +323,8 @@ export class MockProvisioning {
       isActive: _isActive,
       tested,
       held: _held,
+      hiddenHeld: _hiddenHeld,
+      notListed: _notListed,
       overdue,
       unlinked: _,
       ...shown
@@ -393,7 +408,8 @@ export class MockProvisioning {
       const isKnown = paths.length > 0 && found.health?.completed_at != null;
       // It answers without reading the application, so it can't rule out other claims.
       const issues = [
-        ...(held?.issues ?? []),
+        // Only the report of the server that sends the changes has this.
+        ...(held?.issues ?? []).filter((issue) => issue !== "MissingLinkedUser"),
         ...(paths.length > 0 ? ["UnknownClaims"] : []),
         ...(isKnown ? [] : ["IncompleteProvider"]),
       ];
@@ -554,18 +570,38 @@ function assignment(person: string, uuid: string) {
   return { assignment: combined, person, rule: uuid };
 }
 
-const details = ({ revision, rules, held, overdue, unlinked, outstanding }: MockDestination) => ({
+const details = ({
+  revision,
+  held,
+  hiddenHeld,
+  notListed,
+  overdue,
+  unlinked,
+  outstanding,
+}: MockDestination) => ({
   revision,
   outstanding: overdue.slice(0, outstanding).map((one) => assignment(one.person, one.rule)),
   pending_suspensions: overdue.map((one) => ({
     ...assignment(one.person, one.rule),
     due_since: null,
   })),
-  held: held.map(({ person, rule: uuid }, index) => ({
-    assignment: person && uuid ? assignment(person, uuid).assignment : id(800 + index),
-    person,
-    rule: uuid ?? Object.keys(rules)[0] ?? null,
-  })),
+  held: notListed ?? {
+    listed: {
+      accounts: held.map(({ person, rule: uuid, issues, action, failed }) => ({
+        assignment: person && uuid && assignment(person, uuid).assignment,
+        person,
+        rule: uuid,
+        reason: person &&
+          issues && {
+            issues,
+            pending_reinstatement:
+              action === "PendingReinstatement" && !issues.includes("MissingLinkedUser"),
+            failed_attempt: failed ?? null,
+          },
+      })),
+      hidden: hiddenHeld,
+    },
+  },
   unresolved: unlinked.map((provider_id, index) => ({
     provider_id,
     external_id: id(700 + index),

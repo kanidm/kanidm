@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { AddressPolicy, Rule, Status } from "@/api/scimOutbound";
+import type { AddressPolicy, HeldAccount, Rule, Status } from "@/api/scimOutbound";
 import {
   changeRule,
   domainsIn,
   draftOfRule,
   draftOfUsername,
   fill,
+  groupHeld,
+  heldAccounts,
+  heldCount,
   isDomain,
   mappingOf,
   mappingOfUsername,
@@ -295,4 +298,49 @@ it("reads a list of domains", () => {
     false,
     false,
   ]);
+});
+
+describe("the accounts that need attention", () => {
+  const account = (number: number): HeldAccount => ({
+    assignment: `00000000-0000-0000-0000-${String(number).padStart(12, "0")}`,
+    person: ID,
+    rule: ID,
+    reason: null,
+  });
+  const details = { revision: ID, outstanding: null, pending_suspensions: null, unresolved: null };
+
+  it("are only known if the server lists them", () => {
+    const accounts = [account(1)];
+    expect(heldAccounts({ ...details, held: { listed: { accounts, hidden: 3 } } })).toEqual(
+      accounts,
+    );
+    for (const none of [
+      null,
+      undefined,
+      { ...details, held: "not_reported" as const },
+      { ...details, held: "too_many" as const },
+    ]) {
+      expect(heldAccounts(none)).toEqual([]);
+    }
+  });
+
+  it("are counted from the list if there is one", () => {
+    const accounts = [account(1), account(2)];
+    const listed = { ...details, held: { listed: { accounts, hidden: 3 } } };
+    expect(heldCount(listed, 0)).toBe(5);
+    const empty = { ...details, held: { listed: { accounts: [], hidden: 0 } } };
+    expect(heldCount(empty, 0)).toBe(0);
+    expect(heldCount(empty, 4)).toBe(4);
+    for (const none of [null, undefined, { ...details, held: "too_many" as const }]) {
+      expect(heldCount(none, 7)).toBe(7);
+    }
+  });
+
+  it("are grouped by their first problem, the most common one first", () => {
+    const accounts = [1, 2, 3, 4, 5].map(account);
+    const problems = ["rare", "common", "other", "common", "other"];
+    const groups = groupHeld(accounts, (one) => problems[accounts.indexOf(one)] ?? "");
+    expect(groups.map(({ problem }) => problem)).toEqual(["common", "other", "rare"]);
+    expect(groups[0]?.accounts).toEqual([accounts[1], accounts[3]]);
+  });
 });

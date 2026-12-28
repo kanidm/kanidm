@@ -4,7 +4,9 @@ use super::profiles::{
 };
 use crate::{
     idm::scim_outbound::{
-        admin::{mutate_without_writer as mutate, query, MutationResult},
+        admin::{
+            mutate_without_writer as mutate, people_access, query, source_access, MutationResult,
+        },
         assignment_id,
         storage::{
             tests::{install, managed_alias_policy},
@@ -18,7 +20,7 @@ use kanidm_proto::scim_outbound::{
     AliasConfig, AssignmentRef, Command, EmailMode, Failure, FailureReason, Mutation, Proposal,
     Query, Reply, Review, UsernameFormat,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(in crate::server) const ADMIN: Uuid = uuid!("d0a2c7c4-6847-4b42-81ea-2dcc1db6b291");
 pub(crate) const ADMINS: Uuid = uuid!("ff00ba02-e336-4c73-b046-2de4014e5f23");
@@ -398,8 +400,9 @@ async fn status_secrets_retry_and_filtered_explanation(server: &QueryServer) {
         unreachable!()
     };
     assert!(status.configured && !status.enabled && !status.access.retry);
-    assert!(status.endpoint.is_none());
-    // Status access is enough to see that the destination fails.
+    // Status access is enough to see where the accounts are sent, and that this fails.
+    assert_eq!(status.endpoint, current.endpoint);
+    assert!(!status.access.endpoint);
     assert_eq!(status.health.seen_at, Some(100));
     assert_eq!(
         status.health.failure,
@@ -949,6 +952,7 @@ async fn alias_source_permissions_and_template_validation_are_atomic(server: &Qu
         .is_empty());
 }
 
+mod attention;
 mod extensions;
 mod operations;
 mod repair;

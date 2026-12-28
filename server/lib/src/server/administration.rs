@@ -239,7 +239,7 @@ mod tests {
         storage::Config,
     };
     use kanidm_proto::scim_outbound::{
-        Command, DisplayOwnership, Mapping, Mutation, Proposal, Query, RuleConfig, Source,
+        Command, DisplayOwnership, Mapping, Mutation, Proposal, Query, Reply, RuleConfig, Source,
     };
 
     const UUID_PERSON: Uuid = uuid!("a0a1c1a3-3a0c-4b46-9d2a-8f0f8c1d0001");
@@ -789,6 +789,25 @@ mod tests {
             scim_outbound_access(server, UUID_IDM_ADMIN).await,
             EVERYTHING
         );
+        assert_eq!(scim_outbound_access(server, UUID_PERSON).await, NOTHING);
+        // Members see the address in a session that can't change anything. Nobody else does.
+        let mut read = server.read().await.unwrap();
+        for (user, expected) in [
+            (UUID_IDM_ADMIN, Some(&before.endpoint)),
+            (UUID_PERSON, None),
+        ] {
+            let ident =
+                Identity::from_impersonate_entry_readonly(read.internal_search_uuid(user).unwrap());
+            let listed = catalog::list(&mut read, &ident).unwrap().destinations;
+            assert_eq!(listed.first().map(|summary| &summary.endpoint), expected);
+            let now = duration_from_epoch_now();
+            let status = match query(&mut read, &ident, destination, Query::Status, now) {
+                Ok(Reply::Status(status)) => Some(status.endpoint),
+                _ => None,
+            };
+            assert_eq!(status.as_ref(), expected);
+        }
+        drop(read);
         let mut write = server.write(duration_from_epoch_now()).await.unwrap();
         let idm_admin = ident(&mut write, UUID_IDM_ADMIN);
         let MutationResult::Applied {

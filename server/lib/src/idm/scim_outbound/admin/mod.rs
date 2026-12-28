@@ -90,11 +90,6 @@ impl DestinationAccess {
         permits(&self.0.search, &right.into())
     }
 
-    /// Those who manage a credential must know where it is sent.
-    fn endpoint(&self, config: &Config) -> Option<url::Url> {
-        (self.can(CONFIGURE) || self.can(CREDENTIAL)).then(|| config.endpoint.clone())
-    }
-
     // A search grant for an extension on this destination allows its use
     // here only. It grants neither person visibility nor routing/display.
     fn allows_extensions(&self, value: &Mapping, kind: MappingKind) -> bool {
@@ -139,7 +134,7 @@ impl Target {
     }
 }
 
-fn source_access<'a>(
+pub(crate) fn source_access<'a>(
     tx: &mut impl QueryServerTransaction<'a>,
     ident: &Identity,
     source: Source,
@@ -152,12 +147,51 @@ fn source_access<'a>(
         .impersonate_search_uuid(id, ident)
         .map_err(|_| OperationError::AccessDenied)?;
     let access = effective(tx, ident, &entry)?.search;
-    require(
-        entry.has_class(&class)
-            && permits(&access, &Attribute::Class)
-            && permits(&access, &Attribute::Uuid),
-    )?;
+    require(is_visible_source(&entry, class, &access))?;
     Ok(access)
+}
+
+fn is_visible_source(
+    entry: &Arc<EntrySealedCommitted>,
+    class: EntryClass,
+    access: &Access,
+) -> bool {
+    entry.has_class(&class)
+        && permits(access, &Attribute::Class)
+        && permits(access, &Attribute::Uuid)
+}
+
+/// What [`source_access`] returns for each of these people, without those whom it refuses. This
+/// resolves the caller's access controls once, and not for every person.
+pub(crate) fn people_access<'a>(
+    tx: &mut impl QueryServerTransaction<'a>,
+    ident: &Identity,
+    people: &BTreeSet<Uuid>,
+) -> Result<BTreeMap<Uuid, Access>> {
+    if people.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let wanted = people
+        .iter()
+        .map(|id| f_eq(Attribute::Uuid, PartialValue::Uuid(*id)))
+        .collect();
+    let entries = tx.internal_search(filter!(f_or(wanted)))?;
+    // A search by UUID needs access to this attribute.
+    let searched = filter_all!(f_pres(Attribute::Uuid))
+        .validate(tx.get_schema())
+        .map_err(OperationError::SchemaViolation)?;
+    let access = tx.get_accesscontrols();
+    let entries = access.filter_entries(ident, &searched, entries)?;
+    let permissions = access.effective_permission_check(ident, None, &entries)?;
+    require(permissions.len() == entries.len())?;
+    let mut found = BTreeMap::new();
+    for (entry, permission) in entries.iter().zip(permissions) {
+        require(permission.ident == ident.get_uuid() && permission.target == entry.get_uuid())?;
+        if is_visible_source(entry, EntryClass::Person, &permission.search) {
+            found.insert(entry.get_uuid(), permission.search);
+        }
+    }
+    Ok(found)
 }
 
 /// Only an authoritative lookup distinguishes a removed source from a live

@@ -37,7 +37,7 @@ const status: Status = {
   local_activation: "unavailable",
   last_credential_test: null,
   configured: false,
-  endpoint: null,
+  endpoint: "https://chat.example.com/scim/v2",
   policy: generic,
   designation: null,
   loss_threshold: 1,
@@ -446,15 +446,33 @@ it("lists destinations and creates one without a destination in the request", as
 it("tells hidden details from none", async () => {
   respond({ details: null });
   await expect(getDetails(destination, new AbortController().signal)).resolves.toBeNull();
-  const details = {
-    revision,
-    outstanding: [loss],
-    pending_suspensions: [{ ...loss, due_since: null }],
-    held: null,
-    unresolved: [{ provider_id: "7", external_id: actor, active: null }],
-  };
-  respond({ details });
-  await expect(getDetails(destination, new AbortController().signal)).resolves.toEqual(details);
+  const reason = { issues: ["LoginConflict"], pending_reinstatement: false, failed_attempt: null };
+  const accounts = [
+    { ...loss, reason },
+    { ...loss, reason: { ...reason, failed_attempt: { refused: 409 } } },
+    { ...loss, reason: { ...reason, failed_attempt: "unknown" } },
+    { ...loss, person: null, rule: null, reason: null },
+    { assignment: null, person: null, rule: null, reason: null },
+  ];
+  for (const details of [
+    {
+      revision,
+      outstanding: [loss],
+      pending_suspensions: [{ ...loss, due_since: null }],
+      held: { listed: { accounts, hidden: 2 } },
+      unresolved: [{ provider_id: "7", external_id: actor, active: null }],
+    },
+    {
+      revision,
+      outstanding: null,
+      pending_suspensions: null,
+      held: "too_many",
+      unresolved: null,
+    },
+  ]) {
+    respond({ details });
+    await expect(getDetails(destination, new AbortController().signal)).resolves.toEqual(details);
+  }
 });
 
 /** Answers each request with the next reply, and returns the commands that were sent. */

@@ -11,7 +11,7 @@ import { DialogActions } from "@/components/ui/dialog";
 import { titleOf as entryTitle } from "@/entry/describe";
 import { ErrorNote, Note } from "@/layout/Note";
 import { ListedRows, accountName } from "./PeopleList";
-import { canOperate, titleOf, uuidOf } from "./describe";
+import { canOperate, titleOf, uuidOf, heldAccounts } from "./describe";
 import { useEntries } from "./queries";
 import { useAccountText } from "./texts";
 import { useOperation, type DestinationState } from "./useActions";
@@ -108,9 +108,12 @@ function Accounts({
   const groups = useEntries(
     (accounts ?? []).flatMap(({ paths }) => paths.flatMap((path) => groupOf(path) ?? [])),
   );
+  const waiting = heldAccounts(details);
   const found = (accounts ?? []).flatMap((account) => {
-    const isHeld = details?.held?.some((held) => held.assignment === account.assignment) ?? false;
-    const text = accountText(account, isHeld);
+    const text = accountText(
+      account,
+      waiting.find(({ assignment }) => assignment === account.assignment),
+    );
     return text ? [{ account, ...text }] : [];
   });
   const { start, isPending } = useOperation(

@@ -465,8 +465,8 @@ pub struct Status {
     /// Last completed credential probe on this process at this revision.
     pub last_credential_test: Option<CredentialTest>,
     pub configured: bool,
-    /// Credential administrators must be able to verify the bound endpoint.
-    pub endpoint: Option<Url>,
+    /// Where changes are sent. It never has user information, a query or a fragment.
+    pub endpoint: Url,
     pub policy: Option<AddressPolicy>,
     pub designation: Option<Designation>,
     pub loss_threshold: u32,
@@ -494,8 +494,7 @@ pub struct DestinationSummary {
     pub revision: Uuid,
     pub enabled: bool,
     pub paused: bool,
-    /// Omitted as in [`Status`].
-    pub endpoint: Option<Url>,
+    pub endpoint: Url,
     pub designation: Option<Designation>,
     pub local_activation: LocalActivation,
     pub health: Health,
@@ -518,9 +517,10 @@ pub struct EnableAccount {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Details {
     pub revision: Uuid,
-    pub outstanding: Vec<AssignmentRef>,
-    pub pending_suspensions: Vec<PendingSuspension>,
-    pub held: Option<Vec<HeldAssignment>>,
+    /// This and `pending_suspensions` are omitted unless the caller sees everybody in them.
+    pub outstanding: Option<Vec<AssignmentRef>>,
+    pub pending_suspensions: Option<Vec<PendingSuspension>>,
+    pub held: HeldAccounts,
     pub unresolved: Option<Vec<UnlinkedAccount>>,
 }
 
@@ -533,11 +533,51 @@ pub struct PendingSuspension {
     pub due_since: Option<u64>,
 }
 
+/// Who the number of held accounts in [`Health`] is about.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HeldAssignment {
-    pub assignment: Uuid,
+#[serde(rename_all = "snake_case")]
+pub enum HeldAccounts {
+    Listed {
+        accounts: Vec<HeldAccount>,
+        /// The other accounts, about which the caller may only know that they are held.
+        hidden: usize,
+    },
+    /// The writer has not reported since the configuration changed.
+    NotReported,
+    /// The writer only recorded how many there are.
+    TooMany,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldAccount {
+    /// If nobody has the account, this is only there after a confirmed removal.
+    pub assignment: Option<Uuid>,
+    /// This and `rule` are omitted if the directory has nobody with this account.
     pub person: Option<Uuid>,
     pub rule: Option<Uuid>,
+    /// Omitted unless the caller sees everything that it can disclose.
+    pub reason: Option<HeldReason>,
+}
+
+/// Why an account is held, from the directory, the saved records and the writer's report. All of this
+/// can be empty, because the provider isn't read again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldReason {
+    pub issues: Vec<Issue>,
+    /// The person qualifies, but the account is suspended at the provider. This is false until the
+    /// writer has reported whether the account still exists.
+    pub pending_reinstatement: bool,
+    pub failed_attempt: Option<FailedAttempt>,
+}
+
+/// What became of the last request for an account, if that keeps it from being updated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailedAttempt {
+    /// The provider answered with this HTTP status.
+    Refused(u16),
+    /// The request may have been applied.
+    Unknown,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -587,6 +627,7 @@ pub enum Reply {
     /// Absence means the caller lacks sufficient visibility for a decision.
     Explanation(Option<Vec<Explanation>>),
     EnablePreview(Option<EnablePreview>),
+    /// Absence means that the rules, or something they use, aren't visible to the caller.
     Details(Option<Details>),
     Activated,
     Deactivated,
@@ -678,7 +719,7 @@ mod tests {
                 revision,
                 enabled: false,
                 paused: true,
-                endpoint: None,
+                endpoint: Url::parse("https://provider.example.test/scim").unwrap(),
                 designation: None,
                 local_activation: LocalActivation::NotDesignated,
                 health: Health::default(),
@@ -690,7 +731,7 @@ mod tests {
             "revision": revision,
             "enabled": false,
             "paused": true,
-            "endpoint": null,
+            "endpoint": "https://provider.example.test/scim",
             "designation": null,
             "local_activation": "not_designated",
             "health": {
@@ -752,7 +793,16 @@ mod tests {
             "outstanding": [{ "assignment": assignment, "person": person, "rule": rule }],
             "pending_suspensions": [{ "assignment": assignment, "person": person, "rule": rule,
                 "due_since": 123 }],
-            "held": [{ "assignment": assignment, "person": null, "rule": null }],
+            "held": { "listed": {
+                "accounts": [
+                    { "assignment": assignment, "person": person, "rule": rule, "reason": {
+                        "issues": ["LoginConflict"], "pending_reinstatement": false,
+                        "failed_attempt": { "refused": 409 } } },
+                    { "assignment": assignment, "person": null, "rule": null, "reason": null },
+                    { "assignment": null, "person": null, "rule": null, "reason": null },
+                ],
+                "hidden": 2,
+            } },
             "unresolved": [{ "provider_id": provider_id, "external_id": external_id, "active": null }],
         } });
         let parsed: Reply = serde_json::from_value(details.clone()).unwrap();
@@ -760,6 +810,16 @@ mod tests {
         assert!(!debug.contains(provider_id));
         assert!(!debug.contains(&external_id.to_string()));
         assert_eq!(serde_json::to_value(parsed).unwrap(), details);
+        for (held, wire) in [
+            (HeldAccounts::NotReported, "not_reported"),
+            (HeldAccounts::TooMany, "too_many"),
+        ] {
+            assert_eq!(serde_json::to_value(held).unwrap(), wire);
+        }
+        assert_eq!(
+            serde_json::to_value(FailedAttempt::Unknown).unwrap(),
+            "unknown"
+        );
 
         assert_eq!(
             serde_json::to_value(FailureReason::IncompleteAddresses).unwrap(),

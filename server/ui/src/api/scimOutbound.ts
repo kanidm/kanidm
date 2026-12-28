@@ -150,7 +150,7 @@ const Summary = v.object({
   local_activation: v.picklist(["active", "inactive", "not_designated", "unavailable"]),
   /** The server that was chosen to send the changes. */
   designation: v.nullable(v.object({ replica: Id, generation: Id })),
-  endpoint: v.nullable(v.pipe(v.string(), v.url(), v.startsWith("https://"))),
+  endpoint: v.pipe(v.string(), v.url(), v.startsWith("https://")),
 });
 export type Summary = v.InferOutput<typeof Summary>;
 
@@ -272,17 +272,42 @@ export function getStatus(destination: string, signal?: AbortSignal): Promise<St
   );
 }
 
+/** Why an account waits for somebody. All of it can be empty, because only the application knows. */
+const HeldReason = v.object({
+  issues: v.array(Issue),
+  pending_reinstatement: v.boolean(),
+  /** What the application answered to the last change, if it didn't accept it. */
+  failed_attempt: v.nullable(v.union([v.literal("unknown"), v.object({ refused: Count })])),
+});
+export type HeldReason = v.InferOutput<typeof HeldReason>;
+
+const HeldAccount = v.object({
+  /** Null for some accounts of nobody. */
+  assignment: v.nullable(Id),
+  /** This and the rule are null if nobody here has this account. */
+  person: v.nullable(Id),
+  rule: v.nullable(Id),
+  /** Null if the user can't see everything that it depends on. */
+  reason: v.nullable(HeldReason),
+});
+export type HeldAccount = v.InferOutput<typeof HeldAccount>;
+
 const Details = v.object({
   revision: Id,
-  outstanding: v.array(Assignment),
-  pending_suspensions: v.array(v.object({ ...Assignment.entries, due_since: UnixSeconds })),
-  /**
-   * Both are null if the user can't see all of them, if there are too many, or until the server that
-   * sends the changes has reported about this revision.
-   */
-  held: v.nullable(
-    v.array(v.object({ assignment: Id, person: v.nullable(Id), rule: v.nullable(Id) })),
+  /** Both are null if the user can't see everybody in them. */
+  outstanding: v.nullable(v.array(Assignment)),
+  pending_suspensions: v.nullable(
+    v.array(v.object({ ...Assignment.entries, due_since: UnixSeconds })),
   ),
+  /** `hidden` counts the accounts of people that the user can't see. */
+  held: v.union([
+    v.object({ listed: v.object({ accounts: v.array(HeldAccount), hidden: Count }) }),
+    v.picklist(["not_reported", "too_many"]),
+  ]),
+  /**
+   * Null if the user can't see all of them, if there are too many, or until the server that sends
+   * the changes has reported about this revision.
+   */
   unresolved: v.nullable(
     v.array(
       v.object({ provider_id: v.string(), external_id: Id, active: v.nullable(v.boolean()) }),
@@ -291,7 +316,7 @@ const Details = v.object({
 });
 export type Details = v.InferOutput<typeof Details>;
 
-/** Who the numbers in the status are about. Null if the user can't see everybody. */
+/** Who the numbers in the status are about. Null if the user can't see the rules. */
 export async function getDetails(
   destination: string,
   signal: AbortSignal,

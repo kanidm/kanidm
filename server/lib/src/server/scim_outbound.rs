@@ -18,6 +18,12 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread searched the whole directory for the people of assignments.
+    pub(crate) static CORRELATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Forgets that this host is an active writer. After an error it may still be one.
 pub type Invalidate = dyn Fn() -> Result<(), OperationError> + Send + Sync;
 
@@ -259,6 +265,14 @@ impl Snapshot {
                 changed = true;
             }
         }
+        if changed && self.health.missing_ids.is_some() {
+            // One of these Users can be in it.
+            Health {
+                missing_ids: None,
+                ..self.health.clone()
+            }
+            .save(tx, self.config.id)?;
+        }
         Ok(changed)
     }
 
@@ -271,6 +285,11 @@ impl Snapshot {
 
     pub(crate) fn candidate(&self, assignment: &Uuid) -> Option<(Uuid, Uuid)> {
         self.candidates.get(assignment).copied()
+    }
+
+    /// Whether the directory has no entry for a candidate, not even a recycled one.
+    pub(crate) fn is_purged(&self, person: &Uuid) -> bool {
+        matches!(self.people.get(person), Some(None))
     }
 
     /// The Users of an inventory that carry an assignment's identifier, but aren't linked to it.
@@ -299,6 +318,8 @@ impl Snapshot {
         if wanted.is_empty() {
             return Ok(known);
         }
+        #[cfg(test)]
+        CORRELATIONS.with(|count| count.set(count.get() + 1));
         let people = tx.internal_search(filter_all!(f_or!([
             f_eq(Attribute::Class, EntryClass::Person.into()),
             f_eq(Attribute::Class, EntryClass::Recycled.into()),
@@ -391,6 +412,7 @@ impl Snapshot {
                     None => self.find(id, inventory),
                 },
             },
+            |_| true,
             decide,
         )
     }
@@ -421,6 +443,37 @@ impl Snapshot {
                     provider,
                 }
             },
+            |_| true,
+            decide,
+        )
+    }
+
+    /// Evaluate these candidates from saved records only. `observation` is what a record says
+    /// about its User. The claims of every record count, also of those that are left out.
+    pub(crate) fn evaluate_records<'s, R>(
+        &'s self,
+        observation: impl Fn(&'s Assignment) -> Observation<'s>,
+        is_included: impl Fn(&Uuid) -> bool,
+        decide: impl FnOnce(BTreeMap<Uuid, Evaluation<'_>>) -> R,
+    ) -> R {
+        let claims: Vec<_> = self
+            .assignments
+            .values()
+            .flat_map(Assignment::claims)
+            .collect();
+        self.evaluate_with_evidence(
+            self.read_at,
+            Some(&claims),
+            |id| {
+                self.assignments.get(id).map_or(
+                    Observation {
+                        link: None,
+                        provider: Provider::Incomplete,
+                    },
+                    &observation,
+                )
+            },
+            is_included,
             decide,
         )
     }
@@ -430,6 +483,7 @@ impl Snapshot {
         now: Duration,
         claims: Option<&'s [(&'s str, Claim<'s>)]>,
         observation: impl Fn(&Uuid) -> Observation<'s>,
+        is_included: impl Fn(&Uuid) -> bool,
         decide: impl FnOnce(BTreeMap<Uuid, Evaluation<'s>>) -> R,
     ) -> R {
         let rules: BTreeMap<_, _> = self
@@ -458,6 +512,7 @@ impl Snapshot {
         let candidates = self
             .candidates
             .iter()
+            .filter(|(id, _)| is_included(id))
             .filter_map(|(id, key @ (person, rule))| {
                 let person = match self.people.get(person) {
                     Some(Some(entry)) => Person::Committed(entry),

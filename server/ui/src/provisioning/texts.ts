@@ -5,6 +5,8 @@ import {
   WriterError,
   type AddressPolicy,
   type Explanation,
+  type HeldAccount,
+  type HeldReason,
   type Issue,
   type Rule,
   type WriterBlock,
@@ -95,27 +97,62 @@ type State = "attention" | "waiting" | "done";
 /** The server only knows what it last confirmed, so it says these about accounts without a problem. */
 const UNREAD: Issue[] = ["IncompleteProvider", "UnknownClaims"];
 
+/** Everything that keeps an account from being updated, as far as the server knows. */
+function useProblems(app: string): (reason: HeldReason) => string[] {
+  const { t } = useTranslation();
+  const issueText = useIssueText(app);
+  return ({ issues, pending_reinstatement: isSuspended, failed_attempt: failed }) =>
+    [
+      ...issues.filter((issue) => !UNREAD.includes(issue)).map(issueText),
+      failed === "unknown" && t("provisioning.attemptUnknown", { app }),
+      failed !== null &&
+        failed !== "unknown" &&
+        t("provisioning.attemptRefused", { app, status: failed.refused }),
+      isSuspended && t("provisioning.reinstate", { app }),
+    ].filter((text) => text !== false);
+}
+
+/** Why an account needs attention. There is always at least one text. */
+export function useHeldTexts(app: string): (reason: HeldReason | null) => string[] {
+  const { t } = useTranslation();
+  const problemsOf = useProblems(app);
+  return (reason) => {
+    if (!reason) {
+      return [t("provisioning.reasonHidden")];
+    }
+    const problems = problemsOf(reason);
+    return problems.length > 0 ? problems : [t("provisioning.unknownReason", { app })];
+  };
+}
+
 /**
  * What the directory knows about an account that a rule gives a person. Null if there is none.
- * `isHeld` is whether the server that sends the changes reported that the account needs attention.
+ * `held` is the account if the server that sends the changes reported that it needs attention.
  */
 export function useAccountText(
   app: string,
-): (explanation: Explanation, isHeld: boolean) => { state: State; text: string } | null {
+): (
+  explanation: Explanation,
+  held: HeldAccount | undefined,
+) => { state: State; text: string } | null {
   const { t } = useTranslation();
   const issueText = useIssueText(app);
+  const problemsOf = useProblems(app);
   return (
     { action, eligibility, issues, warnings, outstanding, observed_at: observedAt },
-    isHeld,
+    held,
   ) => {
-    const problems = issues.filter((issue) => !UNREAD.includes(issue));
+    // The report also knows whether the account still exists, so it says more than the records.
+    const reason = held?.reason;
+    const problems = problemsOf({
+      issues: [...new Set([...issues, ...(reason?.issues ?? [])])],
+      pending_reinstatement: reason?.pending_reinstatement ?? action === "PendingReinstatement",
+      failed_attempt: reason?.failed_attempt ?? null,
+    });
     if (problems.length > 0) {
-      return { state: "attention", text: problems.map(issueText).join(" ") };
+      return { state: "attention", text: problems.join(" ") };
     }
-    if (action === "PendingReinstatement") {
-      return { state: "attention", text: t("provisioning.reinstate", { app }) };
-    }
-    if (isHeld) {
+    if (held) {
       return { state: "attention", text: t("provisioning.unknownReason", { app }) };
     }
     if (eligibility === "ConfirmedRemoval") {

@@ -39,7 +39,11 @@ export function DestinationGate({
     const page = children({
       status,
       // Older details could name people that the numbers are not about any more.
-      details: details && !detailsError && details.revision === status.revision ? details : null,
+      details: detailsError
+        ? null
+        : details && details.revision !== status.revision
+          ? undefined
+          : details,
       app: titleOf({ name: status.name, uuid: status.destination }),
       trouble: troubleOf(status, dataUpdatedAt),
       isCurrent,

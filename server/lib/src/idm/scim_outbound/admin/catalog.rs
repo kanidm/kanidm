@@ -1,6 +1,4 @@
-use super::{
-    can_view_destination, require, storage, view, Config, DestinationAccess, Result, STATUS,
-};
+use super::{can_view_destination, require, storage, view, Config, Result, STATUS};
 use crate::{
     migration_data::scim_outbound::DESTINATION,
     prelude::*,
@@ -54,7 +52,7 @@ pub fn list<'a>(
     for (entry, permission) in entries.iter().zip(permissions) {
         require(permission.ident == ident.get_uuid() && permission.target == entry.get_uuid())?;
         if can_view_destination(&permission.search) {
-            visible.push((Config::from_entry(entry)?, permission));
+            visible.push(Config::from_entry(entry)?);
         }
     }
     // Every read of the assignments is a scan of all of them.
@@ -64,16 +62,16 @@ pub fn list<'a>(
         Config::all_assignments(tx)?
     };
     let mut destinations = Vec::new();
-    for (config, permission) in visible {
+    for config in visible {
         let records = assignments.remove(&config.id).unwrap_or_default();
         let health = storage::Health::read(tx, config.id)?;
         destinations.push(DestinationSummary {
-            endpoint: DestinationAccess(permission).endpoint(&config),
             designation: config.designation,
             local_activation: LocalActivation::Unavailable,
             health: view::health(&config, &health, &records),
             destination: config.id,
             name: config.name,
+            endpoint: config.endpoint,
             revision: config.revision,
             enabled: config.enabled,
             paused: config.paused,

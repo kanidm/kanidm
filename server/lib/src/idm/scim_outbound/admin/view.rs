@@ -29,7 +29,7 @@ pub(super) fn health(
     }
 }
 
-fn observation(row: &Assignment) -> Observation<'_> {
+pub(super) fn observation(row: &Assignment) -> Observation<'_> {
     let provider = match (row.attempts.last().map(|a| &a.outcome), &row.confirmed) {
         (Some(Outcome::Uncertain | Outcome::Unverified { .. }), _)
             if row.inactive_observed_at.is_none() =>
@@ -147,7 +147,7 @@ impl Target {
             local_activation: kanidm_proto::scim_outbound::LocalActivation::Unavailable,
             last_credential_test: None,
             configured: self.config.configured(),
-            endpoint: self.permissions.endpoint(&self.config),
+            endpoint: self.config.endpoint.clone(),
             policy: reviewable.then(|| self.config.policy.clone()),
             designation: self.config.designation,
             loss_threshold: self.config.loss_threshold,

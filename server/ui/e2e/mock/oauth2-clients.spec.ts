@@ -180,18 +180,13 @@ test("image", async ({ page, api }) => {
 });
 
 test.describe("connection", () => {
-  test("addresses and secret", async ({ page, api }) => {
+  test("addresses and secret", async ({ page, api, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     // Seeing the secret needs no unlocking.
     api.lock();
     await page.goto(PATH);
     await tab(page, "Connection");
     const origin = new URL(page.url()).origin;
-    await expect(details(page)).toHaveText([
-      "wiki",
-      `${origin}/oauth2/openid/wiki/.well-known/openid-configuration`,
-      "Show secretReplace secret",
-    ]);
-    await button(page, "Show the other addresses").click();
     await expect(details(page)).toHaveText([
       "wiki",
       `${origin}/oauth2/openid/wiki/.well-known/openid-configuration`,
@@ -202,7 +197,25 @@ test.describe("connection", () => {
       `${origin}/oauth2/openid/wiki/public_key.jwk`,
       "Show secretReplace secret",
     ]);
-    await expect(button(page, "Copy Client ID")).toBeVisible();
+    // Every one can be copied with the keyboard, in the same order.
+    await button(page, "Copy Client ID").focus();
+    for (const name of [
+      "Discovery address",
+      "Issuer",
+      "Authorisation address",
+      "Token address",
+      "User information address",
+      "Public keys address",
+    ]) {
+      await page.keyboard.press("Tab");
+      await expect(button(page, `Copy ${name}`)).toBeFocused();
+    }
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe(`${origin}/oauth2/openid/wiki/public_key.jwk`);
+    await page.keyboard.press("Tab");
+    await expect(button(page, "Show secret")).toBeFocused();
 
     await button(page, "Show secret").click();
     await expect(page.getByRole("dialog", { name: "Client secret for Team Wiki" })).toContainText(
@@ -466,6 +479,8 @@ test.describe("access", () => {
     api.directory.changeable = [];
     await page.goto(PATH);
     await tab(page, "Connection");
+    await expect(details(page)).toHaveCount(7);
+    await expect(main(page)).not.toContainText("Client secret");
     await expect(items(page, "Redirect addresses")).toHaveText([
       "https://wiki.example/Home page",
       "You don't have permission to see this.",
@@ -544,7 +559,8 @@ test.describe("advanced", () => {
     const settings = (await tab(page, "Advanced")).getByRole("definition");
     await expect(settings).toHaveText([/^With the domain/, "ES256", /default/, "Not allowed"]);
     await tab(page, "Connection");
-    await expect(main(page)).toContainText("Public clients can't keep one.");
+    await expect(details(page)).toHaveCount(8);
+    await expect(details(page).last()).toHaveText("None. Public clients can't keep one.");
     await expect(button(page, "Show secret")).toHaveCount(0);
   });
 

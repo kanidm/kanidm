@@ -294,7 +294,9 @@ async fn rotation_redaction_endpoint_change_and_stale_revision(server: &QuerySer
     for url in [
         "http://provider.example.org",
         "https://a@provider.example.org",
+        "https://:x@provider.example.org",
         "https://provider.example.org/?token=x",
+        "https://provider.example.org/#x",
     ] {
         assert!(rotated
             .change(&mut tx, Change::Endpoint(Url::parse(url).unwrap()))

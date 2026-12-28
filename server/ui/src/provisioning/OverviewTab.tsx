@@ -1,31 +1,27 @@
 import { useNavigate } from "@tanstack/react-router";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { CheckIcon } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { explain, operate, type Details } from "@/api/scimOutbound";
-import { CardHeader, MoreRows, Row, RowsCard, rowStyle, useMore } from "@/administration/RowsCard";
+import { CardHeader, rowStyle } from "@/administration/RowsCard";
 import { Badge } from "@/components/Badge";
 import { Card } from "@/components/Card";
 import { Button } from "@/components/ui/button";
 import { Detail } from "@/entry/DetailsCard";
 import { titleOf as entryTitle } from "@/entry/describe";
-import { ENTRIES_KEY } from "@/entry/queries";
 import { CheckPersonDialog } from "./CheckPersonDialog";
-import { EntryLink } from "./EntryLink";
+import { HeldCard } from "./HeldCard";
 import {
   canHaveAccounts,
-  canOperate,
+  heldCount,
   isActive,
   isStuck,
   sortedRules,
-  titleOf,
   type Trouble,
 } from "./describe";
 import { useEntries } from "./queries";
 import type { DestinationActions } from "./rights";
-import { formatSeconds, useAccountText } from "./texts";
-import { useOperation, type DestinationState } from "./useActions";
+import { formatSeconds } from "./texts";
+import type { DestinationState } from "./useActions";
 
 export type Tab = "overview" | "rules" | "connection" | "advanced";
 
@@ -47,9 +43,12 @@ export function OverviewTab(props: Props) {
     <>
       <TroubleAlert {...props} />
       <StatusCard {...props} />
-      {!isStuck(state.trouble) && !paused && health && (health.held > 0 || isUpToDate) && (
-        <HeldCard state={state} count={health.held} />
-      )}
+      {!isStuck(state.trouble) &&
+        !paused &&
+        health &&
+        (heldCount(state.details, health.held) > 0 || isUpToDate) && (
+          <HeldCard state={state} reported={health.held} />
+        )}
     </>
   );
 }
@@ -275,7 +274,7 @@ function TroubleAlert({
 }
 
 /** The name of somebody whose account should be suspended. */
-function usePending(details: Details | null): string | null {
+function usePending(details: DestinationState["details"]): string | null {
   const [first] = details?.pending_suspensions ?? [];
   const person = useEntries(first ? [first.person] : [])
     .values()
@@ -341,125 +340,5 @@ function StatusCard({ state, actions: { isOffered, open } }: Props) {
       </dl>
       {isChecking && <CheckPersonDialog state={state} onClose={() => setIsChecking(false)} />}
     </Card>
-  );
-}
-
-/** The accounts that wait until somebody does something. */
-function HeldCard({ state, count }: { state: DestinationState; count: number }) {
-  const { t } = useTranslation();
-  const { details, status, app } = state;
-  const held = details?.held;
-  // Each of them is a question to the server.
-  const { list, limit, showMore } = useMore();
-  const [name, setName] = useState("");
-  const { start, isPending } = useOperation(
-    state,
-    status.access.retry,
-    (what: { person: string; rule: string; revision: string }) => operate(status, "retry", what),
-    () => t("provisioning.checked", { name }),
-  );
-  const canRetry = canOperate(status) && (!state.isKnown || status.access.retry);
-  return (
-    <RowsCard
-      title={t("provisioning.attention")}
-      description={t("provisioning.attentionText")}
-      button={null}
-      none={
-        count === 0
-          ? t("provisioning.attentionNone")
-          : !held?.length && t("provisioning.attentionHidden", { count })
-      }
-      list={list}
-      more={<MoreRows total={held?.length ?? 0} limit={limit} showMore={showMore} />}
-    >
-      {held?.slice(0, limit).map(({ assignment, person, rule }) =>
-        person ? (
-          <HeldRow
-            key={assignment}
-            destination={status.destination}
-            // The reason can change with each report of the server that sends the changes.
-            report={`${status.revision} ${status.health?.seen_at}`}
-            app={app}
-            person={person}
-            rule={rule}
-            ruleTitle={rule && titleOf({ ...status.rules?.[rule], uuid: rule })}
-            isPending={isPending}
-            onRetry={
-              canRetry && rule
-                ? (title) => {
-                    setName(title);
-                    // Not for what somebody changes while the user unlocks editing.
-                    start({ person, rule, revision: status.revision });
-                  }
-                : null
-            }
-          />
-        ) : (
-          <Row
-            key={assignment}
-            title={t("provisioning.unknownPerson")}
-            text={t("provisioning.unknownPersonText", { app })}
-          />
-        ),
-      )}
-    </RowsCard>
-  );
-}
-
-function HeldRow({
-  destination,
-  report,
-  app,
-  person,
-  rule,
-  ruleTitle,
-  isPending,
-  onRetry,
-}: {
-  destination: string;
-  report: string;
-  app: string;
-  person: string;
-  rule: string | null;
-  /** A person can have an account from each rule. */
-  ruleTitle: string | null;
-  isPending: boolean;
-  onRetry: ((name: string) => void) | null;
-}) {
-  const { t } = useTranslation();
-  const accountText = useAccountText(app);
-  const entry = useEntries([person]).get(person);
-  const name = entry ? entryTitle(entry) : person;
-  const { data, isPending: isLoading } = useQuery({
-    queryKey: [...ENTRIES_KEY, "provisioningReason", destination, report, person],
-    queryFn: () => explain(destination, person),
-    placeholderData: keepPreviousData,
-    retry: false,
-  });
-  const found = data?.find((other) => other.rule === rule);
-  const text =
-    (found && accountText(found, true)?.text) ?? t("provisioning.unknownReason", { app });
-  return (
-    <Row
-      title={<EntryLink uuid={person} entry={entry} />}
-      text={[
-        ruleTitle !== null && t("provisioning.byRule", { rule: ruleTitle }),
-        !isLoading && text,
-      ]
-        .filter(Boolean)
-        .join(" ")}
-    >
-      {onRetry && (
-        <Button
-          variant="ghost"
-          aria-label={t("provisioning.updateNowFor", { name, rule: ruleTitle ?? "" })}
-          disabled={isPending}
-          focusableWhenDisabled
-          onClick={() => onRetry(name)}
-        >
-          {t("provisioning.updateNow")}
-        </Button>
-      )}
-    </Row>
   );
 }

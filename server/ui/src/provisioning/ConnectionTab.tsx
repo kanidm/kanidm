@@ -203,10 +203,7 @@ function Connection({
       button={null}
       none={false}
     >
-      <Row
-        title={t("provisioning.address")}
-        text={endpoint ? <span className={code}>{endpoint}</span> : t("provisioning.addressHidden")}
-      >
+      <Row title={t("provisioning.address")} text={<span className={code}>{endpoint}</span>}>
         {isOffered("setAddress") && (
           <Button
             variant="ghost"

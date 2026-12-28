@@ -13,8 +13,8 @@ import { useErrorDescription } from "./texts";
 
 export interface DestinationState {
   status: Status;
-  /** Null if there are only numbers. */
-  details: Details | null;
+  /** Null if there are only numbers, and undefined until that is known. */
+  details: Details | null | undefined;
   /** What to call the application. */
   app: string;
   /** What is wrong, if anything is. */

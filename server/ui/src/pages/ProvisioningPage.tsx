@@ -89,7 +89,7 @@ function Destinations({
       trouble: troubleOf(destination, readAt),
     }))
     .filter(({ title, destination: { endpoint } }) =>
-      [title, endpoint].some((text) => text?.toLowerCase().includes(searched.toLowerCase())),
+      [title, endpoint].some((text) => text.toLowerCase().includes(searched.toLowerCase())),
     )
     .toSorted((a, b) => a.title.localeCompare(b.title));
   const total = matches.length;

@@ -48,6 +48,10 @@ const MESSAGES = v.object({
   ),
 });
 
+const APPLIED = v.object({
+  applied: v.object({ destination: v.string(), revision: v.string() }),
+});
+
 type Totp = v.InferOutput<typeof TOTP>;
 type Status = v.InferOutput<typeof STATUS>;
 
@@ -97,17 +101,20 @@ export class Accounts {
   }
 
   async #send(method: string, path: string, body?: unknown): Promise<unknown> {
+    const data = body === undefined ? "" : JSON.stringify(body);
     const message = request(SERVER_ORIGIN + path, {
       method,
       ca: this.#ca,
       headers: {
         "Content-Type": "application/json",
+        // Node.js doesn't send this by itself for DELETE.
+        "Content-Length": Buffer.byteLength(data),
         Cookie: Array.from(this.#cookies, (cookie) => cookie.join("=")).join("; "),
         // The request origin check needs this.
         Origin: CLIENT_ORIGIN,
       },
     });
-    message.end(body === undefined ? undefined : JSON.stringify(body));
+    message.end(data);
     const [response] = await once(message, "response");
     for (const cookie of response.headers["set-cookie"] ?? []) {
       const [, name, value] = /^([^=]+)=([^;]*)/.exec(cookie) ?? [];
@@ -178,6 +185,16 @@ export class Accounts {
   /** Add an account or a group to a group, such as one that lets it administer others. */
   async addToGroup({ username }: Pick<Login, "username">, group: string): Promise<void> {
     await this.#send("POST", `/v1/group/${group}/_attr/member`, [username]);
+  }
+
+  /** Take an account or a group out of a group. */
+  async removeFromGroup({ username }: Pick<Login, "username">, group: string): Promise<void> {
+    await this.#send("DELETE", `/v1/group/${group}/_attr/member`, [username]);
+  }
+
+  /** Change outbound SCIM. Only members of `idm_scim_admins` can. */
+  async changeProvisioning(mutation: unknown): Promise<{ destination: string; revision: string }> {
+    return v.parse(APPLIED, await this.#send("POST", "/v1/scim_outbound", mutation)).applied;
   }
 
   /** Give a person a POSIX account. */

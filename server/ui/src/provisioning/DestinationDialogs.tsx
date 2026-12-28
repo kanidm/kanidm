@@ -92,7 +92,7 @@ function AddressDialog({ state: { status, app }, hasChanged, onClose }: Props) {
   const [text, setText] = useState("");
   const endpoint = serviceAddress(text);
   const { revision } = status;
-  const isTheSame = endpoint !== null && status.endpoint?.replace(/\/$/, "") === endpoint;
+  const isTheSame = endpoint !== null && status.endpoint.replace(/\/$/, "") === endpoint;
   return (
     <CommandDialog
       app={app}
@@ -143,7 +143,7 @@ function TokenDialog({ state: { status, app }, hasChanged, onClose }: Props) {
   const token = isGenerated ? generated : entered.trim();
   const { revision, configured, endpoint } = status;
   const hint = [
-    endpoint && t("provisioning.tokenFor", { address: endpoint }),
+    t("provisioning.tokenFor", { address: endpoint }),
     t("provisioning.tokenOnce"),
     configured && t("provisioning.tokenRevoke", { app }),
   ];

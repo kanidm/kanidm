@@ -10,17 +10,22 @@ import { Button } from "@/components/ui/button";
 export function CardHeader({
   title,
   description,
+  badge,
   children,
 }: {
   title: string;
   description: string;
+  badge?: ComponentProps<typeof Badge> | undefined;
   children?: ReactNode;
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 p-5">
       <div className="flex-[1_1_17.5rem]">
-        <h2 tabIndex={-1} className="text-lg font-semibold outline-none">
-          {title}
+        <h2
+          tabIndex={-1}
+          className="flex flex-wrap items-center gap-x-2 text-lg font-semibold outline-none"
+        >
+          {title} {badge && <Badge {...badge} />}
         </h2>
         <p className="max-w-[70ch] text-muted-foreground">{description}</p>
       </div>
@@ -42,15 +47,15 @@ export function AddButton({ children, onClick }: { children: string; onClick: ()
 export const STEP = 20;
 
 /** Shows the first few of many rows. */
-export function useMore() {
+export function useMore(step = STEP) {
   const list = useRef<HTMLUListElement>(null);
-  const [limit, setLimit] = useState(STEP);
+  const [limit, setLimit] = useState(step);
   return {
     list,
     limit,
-    reset: () => setLimit(STEP),
+    reset: () => setLimit(step),
     showMore: () => {
-      flushSync(() => setLimit(limit + STEP));
+      flushSync(() => setLimit(limit + step));
       // The button moves down, or is gone.
       const next = list.current?.children[limit];
       if (next instanceof HTMLElement) {
@@ -61,13 +66,30 @@ export function useMore() {
 }
 
 /** Shown below the rows for as long as there are more. */
-export function MoreRows({ total, limit, showMore }: { total: number } & MoreState) {
+export function MoreRows({
+  ref,
+  total,
+  limit,
+  showMore,
+  isNested = false,
+}: {
+  ref?: Ref<HTMLDivElement>;
+  total: number;
+  /** Whether they belong to one row of a card. */
+  isNested?: boolean;
+} & MoreState) {
   const { t } = useTranslation();
   return (
     total > limit && (
-      <div className="flex items-center justify-between gap-3 border-t px-5 py-3 max-md:px-4">
+      <div
+        ref={ref}
+        className={cn(
+          "flex items-center justify-between gap-3 border-t px-5 py-3 max-md:px-4",
+          isNested && nestedStyle,
+        )}
+      >
         <p className="text-muted-foreground">{t("entries.shown", { shown: limit, total })}</p>
-        <Button variant="outline" onClick={showMore}>
+        <Button variant={isNested ? "ghost" : "outline"} onClick={showMore}>
           {t("entries.showMore")}
         </Button>
       </div>
@@ -81,6 +103,7 @@ type MoreState = Pick<ReturnType<typeof useMore>, "limit" | "showMore">;
 export function RowsCard({
   title,
   description,
+  badge,
   button,
   none,
   list,
@@ -89,6 +112,7 @@ export function RowsCard({
 }: {
   title: string;
   description: string;
+  badge?: ComponentProps<typeof Badge> | undefined;
   button: ReactNode;
   /** Shown in place of the rows if there are none. */
   none: string | false;
@@ -99,7 +123,7 @@ export function RowsCard({
 }) {
   return (
     <Card className="overflow-hidden p-0">
-      <CardHeader title={title} description={description}>
+      <CardHeader title={title} description={description} badge={badge}>
         {button}
       </CardHeader>
       {none ? (
@@ -118,9 +142,13 @@ export function RowsCard({
  */
 export const keepFocus = (row: HTMLLIElement) => () => {
   if (row.contains(document.activeElement)) {
-    row.closest("ul")?.parentElement?.querySelector("h2")?.focus();
+    // The rows of a group are in a list of their own.
+    row.closest(":has(h2)")?.querySelector("h2")?.focus();
   }
 };
+
+/** Added to the rows that belong to one row of a card. */
+export const nestedStyle = "pl-10 max-md:pl-8";
 
 export const rowStyle = "flex min-h-16 flex-wrap items-center gap-3 border-t px-5 py-3 max-md:px-4";
 
