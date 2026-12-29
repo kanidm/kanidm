@@ -294,7 +294,7 @@ pub struct AuthEventStepMech {
 pub enum AuthEventStep {
     Init(AuthEventStepInit),
     Begin(AuthEventStepMech),
-    Cred(AuthEventStepCred),
+    Cred(Box<AuthEventStepCred>),
 }
 
 impl AuthEventStep {
@@ -334,7 +334,10 @@ impl AuthEventStep {
                 )),
             },
             AuthStep::Cred(cred) => match sid {
-                Some(sessionid) => Ok(AuthEventStep::Cred(AuthEventStepCred { sessionid, cred })),
+                Some(sessionid) => Ok(AuthEventStep::Cred(Box::new(AuthEventStepCred {
+                    sessionid,
+                    cred,
+                }))),
                 None => Err(OperationError::InvalidAuthState(
                     "session id not present in cred to 'cred' step".to_string(),
                 )),
@@ -367,42 +370,42 @@ impl AuthEventStep {
 
     #[cfg(test)]
     pub fn cred_step_anonymous(sid: Uuid) -> Self {
-        AuthEventStep::Cred(AuthEventStepCred {
+        AuthEventStep::Cred(Box::new(AuthEventStepCred {
             sessionid: sid,
             cred: AuthCredential::Anonymous,
-        })
+        }))
     }
 
     #[cfg(test)]
     pub fn cred_step_password(sid: Uuid, pw: &str) -> Self {
-        AuthEventStep::Cred(AuthEventStepCred {
+        AuthEventStep::Cred(Box::new(AuthEventStepCred {
             sessionid: sid,
             cred: AuthCredential::Password(pw.to_string()),
-        })
+        }))
     }
 
     #[cfg(test)]
     pub fn cred_step_totp(sid: Uuid, totp: u32) -> Self {
-        AuthEventStep::Cred(AuthEventStepCred {
+        AuthEventStep::Cred(Box::new(AuthEventStepCred {
             sessionid: sid,
             cred: AuthCredential::Totp(totp),
-        })
+        }))
     }
 
     #[cfg(test)]
     pub fn cred_step_backup_code(sid: Uuid, code: &str) -> Self {
-        AuthEventStep::Cred(AuthEventStepCred {
+        AuthEventStep::Cred(Box::new(AuthEventStepCred {
             sessionid: sid,
             cred: AuthCredential::BackupCode(code.to_string()),
-        })
+        }))
     }
 
     #[cfg(test)]
     pub fn cred_step_passkey(sid: Uuid, passkey_response: PublicKeyCredential) -> Self {
-        AuthEventStep::Cred(AuthEventStepCred {
+        AuthEventStep::Cred(Box::new(AuthEventStepCred {
             sessionid: sid,
             cred: AuthCredential::Passkey(Box::new(passkey_response)),
-        })
+        }))
     }
 }
 

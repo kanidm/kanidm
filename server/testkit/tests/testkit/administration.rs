@@ -462,6 +462,7 @@ async fn test_administration_of_oauth2_resource_indicators(rsclient: &KanidmClie
     let resources = format!("{api}/_attr/{attribute}");
     let jmap = "https://mail.example.test/JMAP";
     let imap = "imaps://mail.example.test:993";
+    let host = "mail.example.test";
     let discovery = [
         "/oauth2/openid/wiki/.well-known/oauth-authorization-server",
         "/oauth2/openid/wiki/.well-known/openid-configuration",
@@ -472,22 +473,28 @@ async fn test_administration_of_oauth2_resource_indicators(rsclient: &KanidmClie
         assert!(metadata.get("protected_resources").is_none());
     }
 
-    for invalid in ["mail.example.test", "https://mail.example.test/#fragment"] {
+    for invalid in [
+        "Mail.example.test",
+        "*.example.test",
+        "bücher.example.test",
+        "192.0.2.1",
+        "https://mail.example.test/#fragment",
+    ] {
         let (status, body) = user.post(&resources, json!([jmap, invalid])).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(user.get(api).await.1["attrs"].get(attribute).is_none());
     }
 
-    let (status, body) = user.post(&resources, json!([jmap, imap])).await;
+    let (status, body) = user.post(&resources, json!([jmap, imap, host])).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         user.get(api).await.1["attrs"][attribute],
-        json!([jmap, imap])
+        json!([jmap, imap, host])
     );
     for path in discovery {
         let (status, metadata) = user.get(path).await;
         assert_eq!(status, StatusCode::OK, "{metadata}");
-        assert_eq!(metadata["protected_resources"], json!([jmap]));
+        assert_eq!(metadata["protected_resources"], json!([jmap, host]));
     }
 
     let locked = user
@@ -500,16 +507,16 @@ async fn test_administration_of_oauth2_resource_indicators(rsclient: &KanidmClie
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     // The address is checked after the permission.
-    let (status, _) = user.post(&resources, json!(["mail.example.test"])).await;
+    let (status, _) = user.post(&resources, json!(["Mail.example.test"])).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(
         user.get(api).await.1["attrs"][attribute],
-        json!([jmap, imap])
+        json!([jmap, imap, host])
     );
     user.bearer = unlocked;
 
     let (status, body) = user
-        .send(Method::DELETE, &resources, Some(json!([jmap])))
+        .send(Method::DELETE, &resources, Some(json!([jmap, host])))
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(user.get(api).await.1["attrs"][attribute], json!([imap]));

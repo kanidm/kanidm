@@ -11,6 +11,7 @@ const grant = (number: number, app: number, name: string, more: Partial<Grant> =
   person: uuid(name.length),
   person_name: `${name}@example.com`,
   scopes: ["openid"],
+  resources: [],
   state: "active",
   authorised_at: now,
   issued_at: now,

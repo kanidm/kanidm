@@ -99,6 +99,8 @@ describe("resourceProblem", () => {
     "https://[::1]:8443/",
     "imaps://mail.example.com:993",
     "urn:example:mail",
+    "mail.example.com",
+    "xn--bcher-kva.example.com",
   ])("accepts %s", (text) => {
     expect(resourceProblem(text, existing)).toBeNull();
   });
@@ -108,6 +110,14 @@ describe("resourceProblem", () => {
     "api",
     "api.example.com/v1",
     "mail.example.com:993",
+    "Mail.example.com",
+    "mail.example.com.",
+    "bücher.example.com",
+    "*.example.com",
+    "_imap.example.com",
+    "192.0.2.1",
+    "192.0.513",
+    `${"a".repeat(64)}.example.com`,
     "https:",
     "https://",
     "https:api.example.com",

@@ -15,7 +15,7 @@ use kanidm_client::{ClientError, KanidmClient, StatusCode};
 use kanidm_proto::{
     constants::uri::{OAUTH2_AUTHORISE, OAUTH2_TOKEN_ENDPOINT, OAUTH2_TOKEN_INTROSPECT_ENDPOINT},
     internal::COOKIE_AUTHORISE,
-    oauth2::{AccessTokenIntrospectResponse, AccessTokenResponse, OidcDiscoveryResponse},
+    oauth2::{AccessTokenIntrospectResponse, AccessTokenResponse, Audience, OidcDiscoveryResponse},
     oauth2_registration::{
         Command, DynamicProfile, GrantState, RegistrationRequest, RegistrationResponse, Reply,
     },
@@ -45,15 +45,17 @@ const DYNAMIC_ID: &str = "dcr~e30.e30.e30";
 const MAIL_SCOPE: &str = "urn:ietf:params:oauth:scope:mail";
 const MAIL_RESOURCE: &str = "imaps://mail.example.com";
 const OTHER_RESOURCE: &str = "https://mail.example.com/jmap/";
+const HOST_RESOURCE: &str = "imap.example.com";
 const INVALID_RESOURCES: &[&[&str]] = &[
     &["relative/mail"],
     &["mail.example.com"],
+    &["IMAP.example.com"],
+    &["https://imap.example.com"],
     &["imaps://mail.example.com#fragment"],
     &["imaps://mail.example.com/%ZZ"],
     &["imaps://unconfigured.example.com"],
     &["imaps://MAIL.example.com"],
-    &[MAIL_RESOURCE, MAIL_RESOURCE],
-    &[MAIL_RESOURCE, OTHER_RESOURCE],
+    &[MAIL_RESOURCE, "imaps://unconfigured.example.com"],
 ];
 
 async fn setup(rsclient: &KanidmClient) {
@@ -201,7 +203,7 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
     let client = get_reqwest_client();
     let admin_token = rsclient.get_token().await.unwrap();
     let introspection = if configure_resources {
-        for resource in [MAIL_RESOURCE, OTHER_RESOURCE] {
+        for resource in [MAIL_RESOURCE, OTHER_RESOURCE, HOST_RESOURCE] {
             rsclient
                 .idm_oauth2_client_add_resource(SERVICE, resource)
                 .await
@@ -231,6 +233,10 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
         .json()
         .await
         .unwrap();
+    assert_eq!(
+        discovery.protected_resources,
+        configure_resources.then(|| [OTHER_RESOURCE, HOST_RESOURCE].map(String::from).to_vec())
+    );
     let registration_endpoint = discovery.registration_endpoint.unwrap();
     assert_eq!(registration_endpoint, rsclient.make_url(REGISTER));
     let response = client
@@ -300,6 +306,8 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
         assert_eq!(consent["step"], "dynamic_consent");
         assert_eq!(consent["background_access"], true);
         assert_eq!(consent["scopes"], json!(expected_scopes));
+        let shown: BTreeSet<_> = resources.iter().filter(|uri| !uri.is_empty()).collect();
+        assert_eq!(consent["resources"], json!(shown));
         assert!(callback
             .query_pairs()
             .any(|(key, value)| key == "iss" && value == discovery.issuer.as_str()));
@@ -362,23 +370,36 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
             .unwrap()
             .grants
     };
-    let grant_resources: &[(Option<&str>, Option<&str>)] = if configure_resources {
+    // The resources of the authorisation, and those of the code exchange.
+    let grant_resources: &[(&[&str], &[&str])] = if configure_resources {
         &[
-            (Some(MAIL_RESOURCE), Some(MAIL_RESOURCE)),
-            (None, None),
-            (Some(MAIL_RESOURCE), None),
+            (&[MAIL_RESOURCE], &[MAIL_RESOURCE]),
+            (&[], &[]),
+            (&[MAIL_RESOURCE], &[]),
+            (&[HOST_RESOURCE, OTHER_RESOURCE], &[HOST_RESOURCE]),
         ]
     } else {
-        &[(None, None)]
+        &[(&[], &[])]
     };
-    for &(authorised_resource, exchange_resource) in grant_resources {
+    let audience = |resources: &[&str]| match resources {
+        [] => Audience::from(SERVICE),
+        &[resource] => resource.into(),
+        resources => Audience::Many(
+            BTreeSet::from_iter(resources)
+                .into_iter()
+                .map(|uri| uri.to_string())
+                .collect(),
+        ),
+    };
+    for &(authorised, exchanged) in grant_resources {
         let pkce = PkceS256Secret::default();
         let challenge = URL_SAFE_NO_PAD.encode(pkce.to_challenge());
-        // Empty resource parameters are omitted even alongside a real target.
-        let authorisation_selectors = match (configure_resources, authorised_resource) {
-            (true, Some(resource)) => vec!["", resource],
-            (true, None) => vec![""],
-            (false, _) => Vec::new(),
+        // Empty resource parameters are omitted even alongside a real target, and repeating one
+        // has no effect.
+        let authorisation_selectors = if configure_resources {
+            [&[""], authorised, authorised].concat()
+        } else {
+            Vec::new()
         };
         let code = approve(&challenge, &authorisation_selectors).await;
         let verifier = pkce.to_verifier();
@@ -389,10 +410,10 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
             ("redirect_uri", CALLBACK),
             ("code_verifier", verifier.as_str()),
         ];
-        let exchange_selectors = match (authorised_resource, exchange_resource) {
-            (_, Some(resource)) => vec!["", resource],
-            (Some(_), None) => vec![""],
-            (None, None) => Vec::new(),
+        let exchange_selectors = if authorised.is_empty() {
+            Vec::new()
+        } else {
+            [&[""], exchanged].concat()
         };
         let response = send_token(&code_grant, &exchange_selectors, None)
             .await
@@ -404,17 +425,16 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
             .to_string();
         assert_oauth_error(response, "use_dpop_nonce").await;
 
-        let denied_resources: Vec<&[&str]> = if exchange_resource.is_some() {
-            INVALID_RESOURCES
-                .iter()
-                .copied()
-                .chain([&[OTHER_RESOURCE][..]])
-                .collect()
-        } else if authorised_resource.is_none() {
-            vec![&[MAIL_RESOURCE]]
-        } else {
-            Vec::new()
-        };
+        // The client can have these resources, but this grant isn't for them.
+        let ungranted = [MAIL_RESOURCE, OTHER_RESOURCE]
+            .into_iter()
+            .find(|resource| !authorised.contains(resource))
+            .unwrap();
+        let mut denied_resources = vec![vec![ungranted]];
+        if !exchanged.is_empty() {
+            denied_resources.push([exchanged, &[ungranted]].concat());
+            denied_resources.extend(INVALID_RESOURCES.iter().map(|uris| uris.to_vec()));
+        }
         for resources in &denied_resources {
             let response = send_token(&code_grant, resources, Some(&nonce))
                 .await
@@ -429,8 +449,7 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
         let tokens: AccessTokenResponse = response.json().await.unwrap();
         assert_eq!(tokens.scope, expected_scopes);
 
-        let audience = authorised_resource.unwrap_or(SERVICE);
-        if exchange_resource.is_some() {
+        if !exchanged.is_empty() {
             let response = client
                 .post(rsclient.make_url(OAUTH2_TOKEN_INTROSPECT_ENDPOINT))
                 .form(&[("token", &tokens.access_token)])
@@ -446,7 +465,11 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
         let response = introspect(&tokens.access_token).await.unwrap();
         let grant_id = assert_introspection(
             response,
-            audience,
+            audience(if exchanged.is_empty() {
+                authorised
+            } else {
+                exchanged
+            }),
             &registration.client_id,
             &expected_scopes,
         )
@@ -466,19 +489,20 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
                 .unwrap();
             assert_oauth_error(response, "invalid_target").await;
         }
-        let refreshed_scopes = if exchange_resource.is_some() {
+        let refreshed_scopes = if !exchanged.is_empty() {
             refresh_grant.push(("scope", MAIL_SCOPE));
             BTreeSet::from([MAIL_SCOPE.to_string()])
         } else {
             expected_scopes.clone()
         };
-        // One flow omits the resource at refresh, while the other repeats the selected URI.
-        let refresh_resource = if exchange_resource.is_none() {
-            authorised_resource
+        // Omitting the resources at refresh gives all of the grant, even after a token for fewer.
+        // The other flow repeats them.
+        let refresh_resources = if exchanged.is_empty() {
+            authorised
         } else {
-            None
+            &[]
         };
-        let response = send_token(&refresh_grant, refresh_resource.as_slice(), Some(&nonce))
+        let response = send_token(&refresh_grant, refresh_resources, Some(&nonce))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -489,7 +513,7 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
         let response = introspect(&refreshed.access_token).await.unwrap();
         let refreshed_grant_id = assert_introspection(
             response,
-            audience,
+            audience(authorised),
             &registration.client_id,
             &refreshed_scopes,
         )
@@ -497,10 +521,14 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
         assert_eq!(refreshed_grant_id, grant_id);
         let current = inventory(false).await;
         let grant = current.iter().find(|row| row.grant == grant_id).unwrap();
-        assert_eq!(grant.resource.as_deref(), authorised_resource);
+        assert!(grant
+            .resources
+            .iter()
+            .map(String::as_str)
+            .eq(BTreeSet::from_iter(authorised.iter().copied())));
         assert_eq!(grant.state, GrantState::Active);
 
-        if authorised_resource.is_some() && exchange_resource.is_none() {
+        if !authorised.is_empty() && exchanged.is_empty() {
             rsclient
                 .idm_oauth2_client_remove_resource(SERVICE, MAIL_RESOURCE)
                 .await
@@ -522,7 +550,7 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
 
             let current = inventory(false).await;
             assert!(
-                matches!(current.as_slice(), [row] if row.resource.is_none() && row.state == GrantState::Active)
+                matches!(current.as_slice(), [row] if row.resources.is_empty() && row.state == GrantState::Active)
             );
             let all = inventory(true).await;
             let blocked: Vec<_> = all
@@ -534,7 +562,7 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
             assert!(blocked.iter().any(|row| row.grant == grant_id));
             assert!(blocked
                 .iter()
-                .all(|row| row.resource.as_deref() == Some(MAIL_RESOURCE)));
+                .all(|row| row.resources == BTreeSet::from([MAIL_RESOURCE.to_string()])));
 
             rsclient
                 .idm_oauth2_client_add_resource(SERVICE, MAIL_RESOURCE)
@@ -544,7 +572,7 @@ async fn registration_authorise_and_refresh(configure_resources: bool) {
             assert_eq!(restored.len(), all.len());
             for previous in all {
                 assert!(restored.iter().any(|row| row.grant == previous.grant
-                    && row.resource == previous.resource
+                    && row.resources == previous.resources
                     && row.state == GrantState::Active));
             }
         }
@@ -795,14 +823,14 @@ async fn assert_oauth_error(response: reqwest::Response, error: &str) {
 
 async fn assert_introspection(
     response: reqwest::Response,
-    audience: &str,
+    audience: Audience,
     client_id: &str,
     scopes: &BTreeSet<String>,
 ) -> Uuid {
     assert_eq!(response.status(), StatusCode::OK);
     let inspected: AccessTokenIntrospectResponse = response.json().await.unwrap();
     assert!(inspected.active);
-    assert_eq!(inspected.aud.as_deref(), Some(audience));
+    assert_eq!(inspected.aud, Some(audience));
     assert_eq!(inspected.client_id.as_deref(), Some(client_id));
     assert_eq!(&inspected.scope, scopes);
     inspected.jti

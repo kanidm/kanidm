@@ -915,6 +915,44 @@ ownCloud's login page should now show "Alternative logins" below the normal logi
 [owncloud-ios-mdm]: https://doc.owncloud.com/ios-app/12.2/appendices/mdm.html#oauth2-based-authentication
 [occ]: https://doc.owncloud.com/server/next/admin_manual/configuration/server/occ_command.html
 
+## Stalwart
+
+[Stalwart](https://stalw.art) can validate access tokens that mail clients get from Kanidm. These steps are for Stalwart
+1.3.2 and a client named `mail`, and need domain level 1.14.
+
+1. Configure the [resources](../oauth2.md#mail-servers) of the mail server, and give the people who use it the scopes
+   for what they can access:
+
+   ```bash
+   kanidm system oauth2 update-scope-map mail mail_users openid \
+     urn:ietf:params:oauth:scope:mail \
+     urn:ietf:params:oauth:scope:contacts \
+     urn:ietf:params:oauth:scope:calendars
+   ```
+
+2. In Stalwart, add an OpenID Connect directory with the issuer `https://idm.example.com/oauth2/openid/mail`, and make
+   it the default directory. For HTTP requests, Stalwart only asks that one about an access token that is not a JWT.
+3. Set these properties of the directory:
+
+   | Property                 | Value                                                                                |
+   | ------------------------ | ------------------------------------------------------------------------------------ |
+   | `opaqueTokenValidation`  | `introspection`. The access tokens of Kanidm are not JWTs by default.                |
+   | `claimUsername`          | `username`. Introspection has no `preferred_username` or `email`.                    |
+   | `acceptedAudiences`      | Every resource that has a path, and `mail` if some clients don't ask for a resource. |
+   | `unscopedTokens`         | `reject`                                                                             |
+   | `skipAudienceValidation` | `false`. Otherwise Stalwart accepts access tokens that are for something else.       |
+
+   If introspection requires authentication, also set the dedicated introspection credential of the client, with
+   `clientSecretBasic`.
+
+Stalwart recognises `mail.example.com` and `https://mail.example.com` as itself, if that is its host name. It doesn't
+recognise a resource with a path, and refuses a token that is only for `https://mail.example.com/jmap` unless
+`acceptedAudiences` has exactly this text. It accepts a token if any audience matches, and doesn't check which protocol
+the token is used for. Separate resources therefore don't keep a token for calendars away from mail. The scopes do.
+
+Stalwart can remember a valid token for HTTP requests, and doesn't close IMAP connections that are open. After you
+revoke access, these can continue for a while.
+
 ## Velociraptor
 
 Velociraptor supports OIDC. To configure it select "Authenticate with SSO" then "OIDC" during the interactive

@@ -101,6 +101,26 @@ package's major and minor version (`1.13` for `1.13.0-dev`, `1.14` for `1.14.0-r
 versions can have different schemas. On replicas that served dynamic registration, complete
 [DCR recovery](backup_and_restore.md#dcr-recovery-after-restore-or-a-physical-copy) before reopening DCR traffic.
 
+### Host Names and Several Resources
+
+A later build of 1.14 accepts [host names](integrations/oauth2.md#mail-servers) as resources, and grants for more than
+one resource. This changes neither the domain level nor the patch level, and existing resources, grants and tokens
+continue to work. Clients that ask for one resource, or for none, need no change.
+
+- Upgrade every replica before you add a host name. A replica with an earlier build doesn't accept the OAuth2 client
+  that has it. Replication puts that client into conflict there, and a full replication refresh of that replica fails.
+- Also upgrade every replica before clients ask for several resources in one grant. An earlier build refuses such a
+  grant. If it changes another OAuth2 session of the same person, it also removes the resources from its copy, and the
+  grant then stops working on every replica. The person has to authorise the application again. Grants for one URI work
+  everywhere.
+- To return to an earlier build, first remove every host name and let the change replicate. Also set the applications to
+  ask for one URI or for no resource, as the earlier build refuses anything else. Grants for several resources stop
+  working, and people have to authorise the application again.
+- The resources of a connected app are now in the array `resources` in the dynamic registration API and the output of
+  `kanidm system oauth2 dcr grants`. This replaces the string `resource`. The consent steps of the browser API have the
+  same change. Use the command line tool of the same build as the server, and reload pages that were open during the
+  upgrade.
+
 ## Docker Update Procedure
 
 Docker doesn't follow a "traditional" method of updates. Rather you remove the old version of the container and recreate

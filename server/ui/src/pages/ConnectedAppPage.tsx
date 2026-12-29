@@ -247,11 +247,11 @@ function PeopleCard({ client, grants }: { client: Entry; grants: Grant[] }) {
             <>
               <p>{describe(grant)}</p>
               <p className={code}>{listOf(grant.scopes)}</p>
-              {grant.resource && (
+              {grant.resources.length > 0 && (
                 <p>
-                  {t("connectedApps.onlyFor")}{" "}
+                  {t("connectedApps.onlyFor", { count: grant.resources.length })}{" "}
                   <bdi dir="ltr" className={code}>
-                    {grant.resource}
+                    {listOf(grant.resources)}
                   </bdi>
                 </p>
               )}
@@ -271,7 +271,14 @@ function useDescribe(client: Entry): (grant: Grant) => ReactNode {
   // Several things can block a grant. This is one that the client shows.
   const isRemoved = (resource: string) =>
     client.canSee("oauth2_rs_resource_indicators") && !client.client.resources.includes(resource);
-  return ({ state, authorised_at, issued_at, expires_at: ends, revoked_at: revoked, resource }) => {
+  return ({
+    state,
+    authorised_at,
+    issued_at,
+    expires_at: ends,
+    revoked_at: revoked,
+    resources,
+  }) => {
     const approved = format(authorised_at);
     const issued = format(issued_at);
     const lastAccess = issued !== approved && t("connectedApps.lastAccess", { date: issued });
@@ -281,9 +288,10 @@ function useDescribe(client: Entry): (grant: Grant) => ReactNode {
       blocked: [
         lastAccess,
         t("connectedApps.isBlocked"),
-        resource &&
-          isRemoved(resource) &&
-          t("connectedApps.resourceRemoved", { name: titleOf(client) }),
+        // An app keeps its access to the ones that are left.
+        resources.length > 0 &&
+          resources.every(isRemoved) &&
+          t("connectedApps.resourceRemoved", { count: resources.length, name: titleOf(client) }),
       ],
       expired: [lastAccess, ends != null && t("connectedApps.endedOn", { date: format(ends) })],
       revoked: [

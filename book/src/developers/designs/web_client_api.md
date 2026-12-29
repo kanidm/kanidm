@@ -534,13 +534,13 @@ asks for the next step.
 
 `consent`: the user decides whether the OAuth2 client may have access. `scopes` has every scope that would be granted,
 including those that the server adds. `pii_scopes` names the personal data that these give access to. `email` is the
-address that the client will receive, or `null` if it receives none. `resource` is the audience of the access
-token, if the client asked for one with [RFC 8707](../../integrations/oauth2.md#resource-indicators), or else `null`. An
-ID token is still for the client itself. The page shows the resource on its own, apart from the name of the application.
-A `dynamic_consent` step has the same field. The older consent page and API show it after the name instead. The consent
-token is valid for 5 minutes, and only for this transaction, user, session and OAuth2 client. Each `consent` step has a
-new token. If the resource is removed meanwhile, `_permit` refuses the consent token, and the next step returns to the
-application with `invalid_target`.
+address that the client will receive, or `null` if it receives none. `resources` has the audiences of the access token
+that the client asked for with [RFC 8707](../../integrations/oauth2.md#resource-indicators), and is empty if it didn't
+name any. An ID token is still for the client itself. The page shows the resources on their own, apart from the name of
+the application. A `dynamic_consent` step has the same field. The older consent page and API show it after the name
+instead. The consent token is valid for 5 minutes, and only for this transaction, user, session and OAuth2 client. Each
+`consent` step has a new token. If any of the resources is removed meanwhile, `_permit` refuses the consent token, and
+the next step returns to the application with `invalid_target`.
 
 ```json
 {
@@ -550,7 +550,7 @@ application with `invalid_target`.
   "scopes": ["email", "openid"],
   "pii_scopes": ["email", "email_verified"],
   "email": "alice@example.com",
-  "resource": null,
+  "resources": [],
   "consent_token": "..."
 }
 ```
@@ -980,9 +980,10 @@ A date with a time zone other than UTC is now stored in UTC, as dates from other
   fragment.
 - The resources that an application can ask for are under **Advanced**, because most applications don't use them. The
   server compares them character by character, so the client doesn't treat two addresses as equal, and shows them as
-  they are. It does not add `mail.example.com:993`, which the server accepts, but takes the host for a scheme. The command
-  line tool can add such an address. A server below domain level 1.14 has no such setting. That looks the same as not
-  having permission to see it, so the page leaves the card out in both cases.
+  they are. An entry can also be the [host name](../../integrations/oauth2.md#mail-servers) of a mail server, in the one
+  form that the server accepts. The client does not add `mail.example.com:993`, which the server accepts, but takes the
+  host for a scheme. The command line tool can add such an address. A server below domain level 1.14 has no such
+  setting. That looks the same as not having permission to see it, so the page leaves the card out in both cases.
 - A user can open the page of a client that they can sign in to. It says which parts they don't have permission to see.
 - A user who can't see groups can still give access to one by its exact name. The server names the groups that a client
   already has.
@@ -1029,8 +1030,8 @@ between pages, the browser asks to load the list again. Each app has a page at
 `/ui/oauth2-clients/{id}/apps/{registration}` with everybody who approved it, as far as the caller can see them. The
 replica that answered is under **Technical details**.
 
-An approval can be for one resource, which the page of the app shows. If the approval is blocked and the client no
-longer lists the resource, the page says so, and where to add it again. It only does so if the caller can see the
+An approval can be for specific resources, which the page of the app shows. If the approval is blocked and the client no
+longer lists any of them, the page says so, and where to add them again. It only does so if the caller can see the
 resources of the client. Other things can block an approval too, and the server does not say which one did.
 
 `can_revoke` reflects the current write scope and complete authority over the registration's open grants, regardless of

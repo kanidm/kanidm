@@ -105,8 +105,8 @@ pub enum AuthoriseStep {
         pii_scopes: BTreeSet<String>,
         /// The address that the application will receive, if it asked for one and there is one.
         email: Option<String>,
-        /// The only resource that the access token will be for, if the application asked for one.
-        resource: Option<String>,
+        /// The only resources that the access token will be for, if the application asked for any.
+        resources: BTreeSet<String>,
         consent_token: String,
     },
     /// Explicit consent for a self-registered application. Only service_name is administrator supplied.
@@ -118,8 +118,8 @@ pub enum AuthoriseStep {
         scopes: BTreeSet<String>,
         pii_scopes: BTreeSet<String>,
         background_access: bool,
-        /// The only resource that the access token will be for, if the application asked for one.
-        resource: Option<String>,
+        /// The only resources that the access token will be for, if the application asked for any.
+        resources: BTreeSet<String>,
         consent_token: String,
     },
     /// Return to the application. This is the only address that may be opened.
@@ -167,6 +167,14 @@ impl AuthoriseTransaction {
         } = request;
         // Policy validates the target before the transaction is stored for authentication or consent.
         unknown_keys.retain(|name, _| name == "resource");
+        if let Some(serde_json::Value::Array(resources)) = unknown_keys.get_mut("resource") {
+            let mut seen = BTreeSet::new();
+            resources.retain(|resource| {
+                resource
+                    .as_str()
+                    .is_none_or(|resource| seen.insert(resource.to_string()))
+            });
+        }
 
         AuthoriseTransaction {
             id: Uuid::new_v4(),
@@ -476,7 +484,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 client_name,
                 scopes,
                 pii_scopes,
-                resource,
+                resources,
                 consent_token,
             }) => Ok(AuthoriseStep::Consent {
                 client_name,
@@ -493,7 +501,7 @@ impl IdmServerProxyReadTransaction<'_> {
                     }),
                 scopes,
                 pii_scopes,
-                resource,
+                resources,
                 consent_token,
             }),
             Ok(AuthoriseResponse::DynamicConsentRequested {
@@ -504,7 +512,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 scopes,
                 pii_scopes,
                 background_access,
-                resource,
+                resources,
                 consent_token,
             }) => Ok(AuthoriseStep::DynamicConsent {
                 service_name,
@@ -514,7 +522,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 scopes,
                 pii_scopes,
                 background_access,
-                resource,
+                resources,
                 consent_token,
             }),
             Ok(AuthoriseResponse::AuthenticationRequired {
@@ -701,7 +709,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             Some(&transaction.request.scope),
         )
         .is_ok_and(|(_, granted_scopes)| granted_scopes == consent_req.scopes);
-        if !has_same_access || !o2rs.permits_resource(consent_req.resource.as_deref()) {
+        if !has_same_access || !o2rs.permits_resource(consent_req.resource.as_ref()) {
             security_info!("The access of the user has changed since they were asked for consent");
             return Err(OperationError::InvalidSessionState);
         }
@@ -933,6 +941,15 @@ mod tests {
             None => panic!("the code challenge is missing"),
         };
         let expected_challenge = challenge(&stored);
+        // Each one takes space in the cookie.
+        stored.unknown_keys.insert(
+            "resource".to_string(),
+            serde_json::json!([
+                "https://b.example.com",
+                "a.example.com",
+                "https://b.example.com"
+            ]),
+        );
 
         let first = AuthoriseTransaction::new(stored.clone(), seconds(NOW));
         let json = serde_json::to_string(&first).unwrap();
@@ -944,6 +961,10 @@ mod tests {
         assert_eq!(read.id(), first.id());
         assert_eq!(read.created_at, NOW);
         assert_eq!(read.client_id(), "test_resource_server");
+        assert_eq!(
+            read.request.unknown_keys["resource"],
+            serde_json::json!(["https://b.example.com", "a.example.com"])
+        );
         assert_eq!(read.request.response_type, ResponseType::Code);
         assert_eq!(read.request.state.as_deref(), Some("123"));
         assert_eq!(read.request.nonce.as_deref(), Some("abcdef"));

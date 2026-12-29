@@ -66,13 +66,14 @@ const makeGrant = (
   // A label is unverified text, including when it resembles a link or markup.
   unverified_label: "<Example client>",
   scopes: ["openid"],
+  resources: [] as string[],
   state,
   authorised_at: OBSERVED_AT - 30,
   issued_at: OBSERVED_AT - 20,
   ...(state === "revoked" ? { revoked_at: OBSERVED_AT - 10 } : {}),
   ...(state === "expired" ? { expires_at: OBSERVED_AT - 10 } : {}),
 });
-type Grant = ReturnType<typeof makeGrant> & { resource?: string };
+type Grant = ReturnType<typeof makeGrant>;
 type Policy = {
   allowed_profiles: ("interactive" | "background_dpop")[] | null;
   generation: string;
@@ -909,7 +910,7 @@ test("shows the resource of an approval, and says so if it was removed", async (
   const resource = "https://api.example.test/teams/Engineering%2FRead?version=1";
   const wiki = api.directory.entries.find((entry) => entry.id === WIKI.id) ?? {};
   Object.assign(wiki, { oauth2_rs_resource_indicators: resource });
-  const grant = { ...makeGrant(100), resource };
+  const grant = { ...makeGrant(100), resources: [resource] };
   const defaultGrant = {
     ...makeGrant(101, "active", DAVE, OTHER_REGISTRATION),
     unverified_label: "Default app",
@@ -947,6 +948,20 @@ test("shows the resource of an approval, and says so if it was removed", async (
     "The resource was removed from Team Wiki. To allow it again, add it under Advanced there.",
   );
   await checkAccessibility(page);
+
+  // An approval for several is only blocked once none of them is left.
+  const host = "mail.example.test";
+  mock.grants = [{ ...grant, resources: [resource, host], state: "blocked" }, defaultGrant];
+  await page.reload();
+  const several = main.getByRole("listitem").filter({ hasText: "Only for these resources" });
+  await expect(several).toContainText(`Only for these resources: ${resource}, ${host}`);
+  await expect(several).toContainText("The resources were removed from Team Wiki.");
+  Object.assign(wiki, { oauth2_rs_resource_indicators: host });
+  await page.reload();
+  await expect(several).toContainText("It isn't allowed at the moment");
+  await expect(several).not.toContainText("The resources were removed");
+  Object.assign(wiki, { oauth2_rs_resource_indicators: "https://api.example.test/" });
+  mock.grants = [{ ...grant, state: "blocked" }, defaultGrant];
 
   // Somebody who can't see the list isn't told that it was removed.
   const { readable } = api.directory;

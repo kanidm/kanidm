@@ -766,8 +766,13 @@ pub enum DbValueOauth2Session {
 #[skip_serializing_none]
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub struct DbValueOauth2DynamicGrant {
+    /// The only resource.
     #[serde(rename = "t", default)]
     pub(crate) resource: Option<String>,
+    /// All of the resources, if there are several. A build from before these can still read the
+    /// session. Its refresh token does not match there, so that build refuses it.
+    #[serde(rename = "ts", default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) resources: BTreeSet<String>,
     #[serde(rename = "v", default)]
     pub(crate) eligibility: Option<BTreeMap<Uuid, Cid>>,
     #[serde(rename = "b", default)]

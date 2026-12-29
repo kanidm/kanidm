@@ -183,6 +183,95 @@ async fn preparation_is_read_only_and_code_nonce_does_not_choose_owner(
     assert_eq!(stored_session(&a, grant).await, active);
 }
 
+/// A replica that knows of a removal relays to an owner that doesn't. The owner must not add the
+/// resource to the token again.
+#[qs_pair_test(oauth2_dcr_test_fixture = true)]
+async fn relayed_request_names_the_resources_that_are_left(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    const JMAP: &str = "https://mail.example.com/jmap";
+    const HOST: &str = "mail.example.com";
+    let set_resources = async |server: &IdmServer, resources: &[&str], ct| {
+        let mut changes = vec![Modify::Purged(Attribute::OAuth2RsResourceIndicators)];
+        changes.extend(resources.iter().map(|resource| {
+            Modify::Present(
+                Attribute::OAuth2RsResourceIndicators,
+                Value::ResourceIndicator(resource.to_string()),
+            )
+        }));
+        let mut tx = server.proxy_write(ct).await.unwrap();
+        tx.qs_write
+            .internal_modify_uuid(SERVICE, &ModifyList::new_list(changes))
+            .unwrap();
+        tx.commit().unwrap();
+    };
+
+    let ct = duration_from_epoch_now();
+    let (a, b, logins) = replicas(server_a, server_b, ct).await;
+    enable(&a, &logins, SERVICE, [SAM], ct).await;
+    set_resources(&a, &[JMAP, HOST], ct).await;
+    let client = register(&a, ct).await;
+    let pkce = PkceS256Secret::default();
+    let mut authorise = authorisation(&client, "read", &pkce);
+    authorise
+        .unknown_keys
+        .insert("resource".to_string(), serde_json::json!([JMAP, HOST]));
+    let sam = ident(&a, &logins.sam, ct).await;
+    let consent = consent_token(
+        a.proxy_read()
+            .await
+            .unwrap()
+            .check_oauth2_bound_authorisation(&sam, &authorise, &[], ct),
+    );
+    let code = permit(&a, &logins.sam, &consent, ct).await.unwrap();
+    replicate(&a, &b, ct).await;
+
+    let endpoint = {
+        let tx = a.proxy_read().await.unwrap();
+        let server = tx.oauth2rs.inner.rs_from_uuid(&SERVICE).unwrap();
+        server.token_endpoint.clone()
+    };
+    let key = dpop::TestKey::new();
+    let mut request = request(&client, code_grant(&code, &pkce));
+    let proof = key.proof(&endpoint, ct, "first", None).into_bytes();
+    // The owner decides if nothing is removed here, as it can know of a removal itself.
+    let Preparation::Relay(candidate) =
+        prepare(&b, &request, std::slice::from_ref(&proof), ct).await
+    else {
+        panic!("valid code must route");
+    };
+    assert_eq!(candidate.resources(), None);
+
+    set_resources(&b, &[HOST], ct + Duration::from_secs(1)).await;
+    let Preparation::Relay(candidate) =
+        prepare(&b, &request, std::slice::from_ref(&proof), ct).await
+    else {
+        panic!("valid code must route");
+    };
+    let resources = candidate.resources().unwrap();
+    assert_eq!(resources, [HOST]);
+
+    request
+        .grant_type
+        .set_resource_indicators(resources.to_vec());
+    let owner = a.oauth2_relay_identity().await.unwrap();
+    let RelayExecution::Executed(Err(TokenEndpointError::UseDpopNonce(nonce))) =
+        receive(&a, &owner, &request, &[proof], ct).await
+    else {
+        panic!("owner must challenge");
+    };
+    let proof = key
+        .proof(&endpoint, ct, "second", Some(&nonce))
+        .into_bytes();
+    let owner = a.oauth2_relay_identity().await.unwrap();
+    let RelayExecution::Executed(Ok(tokens)) = receive(&a, &owner, &request, &[proof], ct).await
+    else {
+        panic!("owner must issue the token");
+    };
+    assert_eq!(introspect(&a, &tokens, ct).await.aud, Some(HOST.into()));
+}
+
 #[qs_pair_test(oauth2_dcr_test_fixture = true)]
 async fn preparation_denials_always_use_complete_local_executor(
     server_a: &QueryServer,

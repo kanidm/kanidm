@@ -113,9 +113,25 @@ fn new_profile_storage_requires_provenance_and_preserves_historical_format() {
 fn resource_grant_round_trips_through_database_format() {
     let mut original = session(Some(DynamicProfile::Interactive), None, false);
     let resource = "https://mail.example.com/tenant-a?name=Example%2fTest";
-    original.dynamic.as_mut().unwrap().resource = Some(resource.to_string());
+    original.dynamic.as_mut().unwrap().resource = ResourceSet::new([resource.to_string()]);
     let json = serde_json::to_value(encoded(original.clone())).unwrap();
     assert_eq!(json["V5"]["d"]["t"], resource);
+    let stored = serde_json::from_value(json).unwrap();
+    let restored = ValueSetOauth2Session::from_dbvs2(vec![stored]).unwrap();
+    assert_eq!(
+        restored.as_oauth2session_map().unwrap().get(&SAM),
+        Some(&original)
+    );
+}
+
+#[test]
+fn grant_for_several_resources_round_trips_through_database_format() {
+    let mut original = session(Some(DynamicProfile::Interactive), None, false);
+    let resources = ["https://mail.example.com/jmap", "mail.example.com"];
+    original.dynamic.as_mut().unwrap().resource = ResourceSet::new(resources.map(str::to_string));
+    let json = serde_json::to_value(encoded(original.clone())).unwrap();
+    assert!(json["V5"]["d"].get("t").is_none());
+    assert_eq!(json["V5"]["d"]["ts"], serde_json::json!(resources));
     let stored = serde_json::from_value(json).unwrap();
     let restored = ValueSetOauth2Session::from_dbvs2(vec![stored]).unwrap();
     assert_eq!(

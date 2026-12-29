@@ -258,7 +258,7 @@ class MockAuthorise {
       client_name?: string;
       scopes?: string[];
       email?: string | null;
-      resource?: string;
+      resources?: string[];
     } = {},
   ): Handler {
     return (route) => {
@@ -268,7 +268,7 @@ class MockAuthorise {
         scopes,
         pii_scopes: ["email", "email_verified"],
         email: scopes.includes("email") ? (EMAILS.get(this.account.uuid) ?? null) : null,
-        resource: null,
+        resources: [],
         ...value,
       })(route);
     };
@@ -280,7 +280,7 @@ class MockAuthorise {
       background_access?: boolean;
       scopes?: string[];
       pii_scopes?: string[];
-      resource?: string;
+      resources?: string[];
     } = {},
   ): Handler {
     return this.#ask("dynamic_consent", {
@@ -289,7 +289,7 @@ class MockAuthorise {
       scopes: ["email", "openid", "projects.read"],
       pii_scopes: ["email", "email_verified"],
       background_access: true,
-      resource: null,
+      resources: [],
       ...value,
     });
   }

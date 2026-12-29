@@ -32,8 +32,8 @@ export type Step =
       /** The names of scopes that this client does not know. */
       other: string[];
       email: string | null;
-      /** The resource that the access token is for, or null if the application didn't name one. */
-      resource: string | null;
+      /** The resources that the access token is for. Empty if the application didn't name any. */
+      resources: string[];
     }
   | {
       name: "dynamic_consent";
@@ -44,7 +44,7 @@ export type Step =
       seen: SeenItem[];
       other: string[];
       backgroundAccess: boolean;
-      resource: string | null;
+      resources: string[];
     }
   | { name: "redirect"; location: AppLocation }
   | { name: "denied"; account: Account; operationId: string | null }
@@ -301,14 +301,13 @@ export class AuthoriseFlow {
             registration: data.registration,
             ...describeScopes(data.scopes),
             backgroundAccess: data.background_access,
-            resource: data.resource ?? null,
+            resources: data.resources,
           },
         };
       case "consent": {
-        const { email, scopes, consent_token } = data;
-        const resource = data.resource ?? null;
+        const { email, scopes, resources, consent_token } = data;
         const seen = describeScopes(scopes);
-        const step = { name: "consent" as const, account, email, resource, ...seen };
+        const step = { name: "consent" as const, account, email, resources, ...seen };
         return { ...next, step, consentToken: consent_token };
       }
     }

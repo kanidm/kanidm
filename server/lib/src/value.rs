@@ -9,6 +9,7 @@ use crate::{
     prelude::*,
     repl::cid::Cid,
     server::{identity::IdentityId, keys::KeyId},
+    utils::ResourceSet,
     valueset::{image::ImageValueThings, uuid_to_proto_string},
 };
 use compact_jwt::{crypto::JwsRs256Signer, JwsEs256Signer};
@@ -1500,7 +1501,7 @@ impl OAuth2DynamicProfile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OAuth2DynamicGrant {
     /// The optional RFC 8707 audience that this person approved.
-    pub(crate) resource: Option<String>,
+    pub(crate) resource: Option<ResourceSet>,
     pub(crate) profile: Option<OAuth2DynamicProfile>,
     /// Losses observed before this approval. Absence is incomplete legacy state.
     pub(crate) eligibility: Option<BTreeMap<Uuid, Cid>>,

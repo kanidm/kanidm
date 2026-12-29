@@ -1268,9 +1268,10 @@ pub enum Oauth2Opt {
         #[clap(name = "url")]
         origin: Url,
     },
-    /// Allow a specific resource indicator URI for this OAuth2 client.
+    /// Allow a specific resource for this OAuth2 client. This is a resource indicator URI, or the
+    /// host name of a server for a protocol such as IMAP or SMTP.
     AddResource { name: String, resource: String },
-    /// Remove a specific resource indicator URI from this OAuth2 client.
+    /// Remove a specific resource from this OAuth2 client.
     RemoveResource { name: String, resource: String },
     #[clap(name = "enable-pkce")]
     /// Enable PKCE on this oauth2 client. This defaults to being enabled.

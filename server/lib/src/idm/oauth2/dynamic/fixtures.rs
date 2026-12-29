@@ -393,34 +393,35 @@ impl Fixture {
         scopes: &str,
         ct: Duration,
     ) -> AccessTokenRequest {
-        self.approve_bound_request(server, client, scopes, None, ct)
+        self.approve_bound_request(server, client, scopes, &[], ct)
             .await
     }
 
-    pub async fn set_resource(&self, server: &IdmServer, resource: &str, ct: Duration) {
+    pub async fn set_resources(&self, server: &IdmServer, resources: &[&str], ct: Duration) {
+        let mut changes = vec![Modify::Purged(Attribute::OAuth2RsResourceIndicators)];
+        changes.extend(resources.iter().map(|resource| {
+            Modify::Present(
+                Attribute::OAuth2RsResourceIndicators,
+                Value::ResourceIndicator(resource.to_string()),
+            )
+        }));
         let mut tx = server.proxy_write(ct).await.unwrap();
         assert!(tx.qs_write.oauth2_dcr_test_fixture());
         tx.qs_write
-            .internal_modify_uuid(
-                SERVICE,
-                &ModifyList::new_purge_and_set(
-                    Attribute::OAuth2RsResourceIndicators,
-                    Value::ResourceIndicator(resource.to_string()),
-                ),
-            )
+            .internal_modify_uuid(SERVICE, &ModifyList::new_list(changes))
             .unwrap();
         tx.commit().unwrap();
     }
 
-    pub async fn bound_request_for_resource(
+    pub async fn bound_request_for_resources(
         &self,
         server: &IdmServer,
         client: &str,
-        resource: &str,
+        resources: &[&str],
         ct: Duration,
     ) -> AccessTokenRequest {
-        self.set_resource(server, resource, ct).await;
-        self.approve_bound_request(server, client, "read", Some(resource), ct)
+        self.set_resources(server, resources, ct).await;
+        self.approve_bound_request(server, client, "read", resources, ct)
             .await
     }
 
@@ -429,7 +430,7 @@ impl Fixture {
         server: &IdmServer,
         client: &str,
         scopes: &str,
-        target: Option<&str>,
+        targets: &[&str],
         ct: Duration,
     ) -> AccessTokenRequest {
         let pkce = PkceS256Secret::default();
@@ -437,10 +438,10 @@ impl Fixture {
         let mut tx = server.proxy_read().await.unwrap();
         assert!(tx.qs_read.oauth2_dcr_test_fixture());
         let mut request = authorisation(client, scopes, &pkce);
-        if let Some(target) = target {
+        if !targets.is_empty() {
             request
                 .unknown_keys
-                .insert("resource".to_string(), serde_json::json!(target));
+                .insert("resource".to_string(), serde_json::json!(targets));
         }
         let consent = consent_token(tx.check_oauth2_bound_authorisation(&ident, &request, &[], ct));
         drop(tx);
@@ -448,11 +449,7 @@ impl Fixture {
             .await
             .unwrap();
         let mut grant_type = code_grant(&code, &pkce);
-        if let (Some(target), GrantTypeReq::AuthorizationCode { resource, .. }) =
-            (target, &mut grant_type)
-        {
-            resource.push(target.to_string());
-        }
+        grant_type.set_resource_indicators(targets.iter().map(|uri| uri.to_string()).collect());
         AccessTokenRequest {
             client_post_auth: (client, None).into(),
             grant_type,

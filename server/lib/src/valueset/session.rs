@@ -7,6 +7,7 @@ use crate::{
     prelude::*,
     repl::cid::Cid,
     schema::SchemaAttribute,
+    utils::ResourceSet,
     value::{
         ApiToken, ApiTokenScope, AuthType, OAuth2DynamicGrant, OAuth2Session, Session,
         SessionExtMetadata, SessionScope, SessionState,
@@ -14,7 +15,7 @@ use crate::{
     valueset::{uuid_to_proto_string, DbValueSetV2, RevokedIds, ScimResolveStatus, ValueSet},
 };
 use kanidm_proto::scim_v1::server::{ScimApiToken, ScimAuthSession, ScimOAuth2Session};
-use std::collections::{btree_map::Entry as BTreeEntry, BTreeMap};
+use std::collections::{btree_map::Entry as BTreeEntry, BTreeMap, BTreeSet};
 use time::OffsetDateTime;
 
 #[derive(Debug, Clone)]
@@ -763,7 +764,9 @@ impl ValueSetOauth2Session {
                             issued_at: parse(&issued_at)?,
                             rs_uuid,
                             dynamic: Some(Box::new(OAuth2DynamicGrant {
-                                resource: dynamic.resource,
+                                resource: ResourceSet::new(
+                                    dynamic.resource.into_iter().chain(dynamic.resources),
+                                ),
                                 profile,
                                 binding: dynamic.binding,
                                 eligibility: dynamic.eligibility,
@@ -1028,6 +1031,13 @@ impl ValueSetT for ValueSetOauth2Session {
                             rs_uuid,
                         },
                         Some(grant) => {
+                            let mut resources: BTreeSet<String> =
+                                grant.resource.clone().map(Into::into).unwrap_or_default();
+                            let resource = if resources.len() == 1 {
+                                resources.pop_first()
+                            } else {
+                                None
+                            };
                             let historical = DbValueOauth2Session::V4 {
                                 refer,
                                 parent,
@@ -1035,7 +1045,8 @@ impl ValueSetT for ValueSetOauth2Session {
                                 issued_at,
                                 rs_uuid,
                                 dynamic: Box::new(DbValueOauth2DynamicGrant {
-                                    resource: grant.resource.clone(),
+                                    resource,
+                                    resources,
                                     binding: grant.binding,
                                     eligibility: grant.eligibility.clone(),
                                     writer: grant.writer,
@@ -2228,7 +2239,7 @@ mod tests {
 
     #[test]
     fn test_scim_oauth2_sessions_hide_pending_without_changing_storage() {
-        use crate::{be::dbvalue::DbValueSetV2, value::OAuth2DynamicGrant};
+        use crate::{be::dbvalue::DbValueSetV2, utils::ResourceSet, value::OAuth2DynamicGrant};
         let pending_id = Uuid::new_v4();
         let settled_id = Uuid::new_v4();
         let manual_id = Uuid::new_v4();
@@ -2239,7 +2250,7 @@ mod tests {
             parent: Some(UUID_SYSTEM),
             rs_uuid: resource_server,
             dynamic: Some(Box::new(OAuth2DynamicGrant {
-                resource: pending.then(|| "imaps://mail.example.com".to_string()),
+                resource: ResourceSet::new(pending.then(|| "imaps://mail.example.com".to_string())),
                 profile: None,
                 eligibility: Some(Default::default()),
                 binding: None,

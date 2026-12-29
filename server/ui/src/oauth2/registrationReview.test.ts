@@ -17,6 +17,7 @@ function grant(id: string, state: Grant["state"], holder = person): Grant {
     registration,
     person: holder,
     scopes: ["openid"],
+    resources: [],
     state,
     authorised_at: now - 50,
     issued_at: now - 40,

@@ -19,6 +19,7 @@ mod bound;
 mod profile_storage;
 mod profiles;
 mod relay;
+mod resources;
 mod restore;
 mod routing;
 
@@ -699,7 +700,7 @@ async fn resource_indicators_are_denied_without_spending_grants(
     .unwrap();
     let introspection = introspect(idms, &next, ct + Duration::from_secs(2)).await;
     assert!(introspection.active);
-    assert_eq!(introspection.aud.as_deref(), Some("service"));
+    assert_eq!(introspection.aud, Some("service".into()));
 }
 
 #[idm_test(oauth2_dcr_test_fixture = true)]
@@ -1126,7 +1127,7 @@ async fn browser_dynamic_consent(idms: &IdmServer, _delayed: &mut IdmServerDelay
             "unverified_label": "Mail app", "registration": registration_of(&client),
             "account": {"uuid": SAM, "spn": "sam@example.com"}, "scopes": ["email", "openid", "read"],
             "pii_scopes": ["email", "email_verified"], "background_access": true,
-            "resource": null, "consent_token": consent_token,
+            "resources": [], "consent_token": consent_token,
         })
     );
 
@@ -1221,21 +1222,21 @@ async fn browser_consent_has_the_resource(idms: &IdmServer, _delayed: &mut IdmSe
                     .insert("resource".to_string(), uri.into());
             }
             let tx = AuthoriseTransaction::new(request, ct);
-            let (name, resource) = match browser_step(idms, &sam, &tx, ct).await {
+            let (name, resources) = match browser_step(idms, &sam, &tx, ct).await {
                 AuthoriseStep::Consent {
                     client_name,
-                    resource,
+                    resources,
                     ..
-                } => (client_name, resource),
+                } => (client_name, resources),
                 AuthoriseStep::DynamicConsent {
                     service_name,
-                    resource,
+                    resources,
                     ..
-                } => (service_name, resource),
+                } => (service_name, resources),
                 _ => panic!("expected consent"),
             };
             assert_eq!(name, "service");
-            assert_eq!(resource.as_deref(), requested);
+            assert!(resources.iter().map(String::as_str).eq(requested));
         }
     }
 
@@ -1585,7 +1586,7 @@ async fn clients_are_isolated_and_identified(idms: &IdmServer, _delayed: &mut Id
         let response = introspect(idms, tokens, ct).await;
         assert!(response.active);
         assert_eq!(response.client_id.as_ref(), Some(client_id));
-        assert_eq!(response.aud.as_deref(), Some("service"));
+        assert_eq!(response.aud, Some("service".into()));
         assert_eq!(response.sub, Some(SAM.to_string()));
         assert!(!response.scope.contains("supplement"));
         // They have to fit in a header.

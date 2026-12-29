@@ -366,11 +366,12 @@ fn status_and_grants_work_with_a_read_only_session() {
         "next": {"registration": REGISTRATION, "person": PERSON, "grant": OTHER_GRANT},
     });
     let after = format!("{REGISTRATION},{PERSON},{GRANT}");
-    for resource in [None, Some("imaps://mail.example.com")] {
+    for resources in [
+        json!([]),
+        json!(["https://mail.example.com/jmap", "mail.example.com"]),
+    ] {
         let mut page = page.clone();
-        if let Some(resource) = resource {
-            page["grants"][0]["resource"] = json!(resource);
-        }
+        page["grants"][0]["resources"] = resources;
         let mut server_page = page.clone();
         server_page["registrations"][0]["can_revoke"] = json!(false);
         let result = cli.run(

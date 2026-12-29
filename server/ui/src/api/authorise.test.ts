@@ -96,6 +96,7 @@ describe("requests", () => {
         account: ACCOUNT,
         scopes: [],
         email: null,
+        resources: [],
         consent_token: "token",
       });
       await expect(decide(TX, "permit", "token")).rejects.toBeInstanceOf(InvalidResponseError);
@@ -109,12 +110,14 @@ describe("requests", () => {
       account: ACCOUNT,
       scopes: [],
       email: null,
+      resources: [],
     };
     for (const body of [
       { ...consent, client_name: 1, consent_token: "secret-token" },
       { ...consent, account: undefined, consent_token: "secret-token" },
       { ...consent, consent_token: ["secret-token"] },
       { ...consent, consent_token: "" },
+      { ...consent, resources: undefined, consent_token: "secret-token" },
       { step: "redirect", location: "data:text/html,secret-token" },
       { step: "secret-token" },
     ]) {

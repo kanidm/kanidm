@@ -1748,7 +1748,7 @@ impl QueryServerWriteV1 {
     pub(crate) async fn handle_oauth2_token_request(
         &self,
         client_auth_info: ClientAuthInfo,
-        token_req: AccessTokenRequest,
+        mut token_req: AccessTokenRequest,
         dpop: Vec<Vec<u8>>,
         eventid: Uuid,
     ) -> crate::https::oauth2::TokenEndpointOutcome {
@@ -1766,6 +1766,12 @@ impl QueryServerWriteV1 {
             (domain, preparation)
         });
         if let Ok((domain, Preparation::Relay(candidate))) = prepared {
+            let requested = token_req.grant_type.resource_indicators().to_vec();
+            if let Some(resources) = candidate.resources() {
+                token_req
+                    .grant_type
+                    .set_resource_indicators(resources.to_vec());
+            }
             match self
                 .oauth_relay
                 .deliver(domain, candidate.target(), &token_req, &dpop, eventid)
@@ -1780,6 +1786,7 @@ impl QueryServerWriteV1 {
                 {
                     // Only refresh can obtain a fresh local nonce after a proven
                     // non-execution. The normal validator performs that challenge.
+                    token_req.grant_type.set_resource_indicators(requested);
                 }
                 Delivery::BeforeExecution | Delivery::NotExecuted => {
                     return TokenEndpointOutcome::Relayed(PublicTokenResponse::server_failure())

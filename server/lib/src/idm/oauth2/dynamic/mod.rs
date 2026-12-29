@@ -609,7 +609,7 @@ impl Client {
 #[derive(Serialize, Deserialize)]
 struct Consent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    resource: Option<String>,
+    resource: Option<ResourceSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<OAuth2DynamicProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -686,7 +686,7 @@ impl Consent {
 #[derive(Serialize, Deserialize)]
 struct Code {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    resource: Option<String>,
+    resource: Option<ResourceSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<OAuth2DynamicProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -712,7 +712,7 @@ struct Code {
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct DynamicAccess {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) resource: Option<String>,
+    pub(super) resource: Option<ResourceSet>,
     pub client_id: String,
     pub scopes: BTreeSet<String>,
     pub session_id: Uuid,
@@ -728,7 +728,7 @@ pub(crate) struct DynamicAccess {
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct DynamicRefresh {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) resource: Option<String>,
+    pub(super) resource: Option<ResourceSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) profile: Option<OAuth2DynamicProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -750,6 +750,29 @@ pub(super) struct DynamicContext {
     pub grant: OAuth2DynamicGrant,
     /// When the stored session currently expires.
     pub expires: Option<OffsetDateTime>,
+}
+
+/// Whether a code or refresh token is from this grant. The grant only ever loses resources, so an
+/// earlier token can have more. If only one of them has the default audience, they don't match.
+fn is_from_grant(token: Option<&ResourceSet>, grant: Option<&ResourceSet>) -> bool {
+    match (token, grant) {
+        (Some(token), Some(grant)) => grant.is_subset(token.as_ref()),
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    }
+}
+
+/// The resources of an access token that its grant still has. The outer [`None`] is a token that
+/// has nothing in common with the grant, the inner one is the default audience.
+fn within_grant(
+    token: Option<&ResourceSet>,
+    grant: Option<&ResourceSet>,
+) -> Option<Option<ResourceSet>> {
+    match (token, grant) {
+        (Some(token), Some(grant)) => token.intersection(grant.as_ref()).map(Some),
+        (None, None) => Some(None),
+        (Some(_), None) | (None, Some(_)) => None,
+    }
 }
 
 struct LiveGrant {
@@ -1129,7 +1152,7 @@ impl IdmServerProxyReadTransaction<'_> {
         o2rs: &Oauth2RS,
         token: &DynamicAccess,
         ct: Duration,
-    ) -> Result<Option<LiveGrant>, Oauth2Error> {
+    ) -> Result<Option<(LiveGrant, Option<ResourceSet>)>, Oauth2Error> {
         ensure_serving(&mut self.qs_read).map_err(serving_oauth_error)?;
         if token.exp <= ct.as_secs() as i64 {
             return Ok(None);
@@ -1144,11 +1167,9 @@ impl IdmServerProxyReadTransaction<'_> {
             ct,
         )
         .map(|live| {
-            live.filter(|live| {
-                !live.grant.pending
-                    && live.grant.resource == token.resource
-                    && o2rs.permits_resource(token.resource.as_deref())
-            })
+            let live = live.filter(|live| !live.grant.pending)?;
+            let resource = within_grant(token.resource.as_ref(), live.grant.resource.as_ref())?;
+            Some((live, resource))
         })
         .map_err(serving_oauth_error)
     }
@@ -1159,7 +1180,10 @@ impl IdmServerProxyReadTransaction<'_> {
         token: DynamicAccess,
         ct: Duration,
     ) -> Result<AccessTokenIntrospectResponse, Oauth2Error> {
-        let Some(live) = self.live_access(o2rs, &token, ct)? else {
+        let Some((live, resource)) = self.live_access(o2rs, &token, ct)? else {
+            return Ok(AccessTokenIntrospectResponse::inactive(token.session_id));
+        };
+        let Ok(resource) = o2rs.current_resource(resource.as_ref()) else {
             return Ok(AccessTokenIntrospectResponse::inactive(token.session_id));
         };
         let username = if o2rs.prefer_short_username {
@@ -1179,7 +1203,7 @@ impl IdmServerProxyReadTransaction<'_> {
             exp: Some(token.exp),
             nbf: Some(token.nbf),
             sub: Some(token.uuid.to_string()),
-            aud: Some(token.resource.unwrap_or_else(|| o2rs.name.clone())),
+            aud: Some(o2rs.audience(resource)),
             iss: Some(o2rs.iss.to_string()),
             jti: token.session_id,
         })
@@ -1191,10 +1215,10 @@ impl IdmServerProxyReadTransaction<'_> {
         token: DynamicAccess,
         ct: Duration,
     ) -> Result<OidcToken, Oauth2Error> {
-        let live = self
+        let (live, resource) = self
             .live_access(o2rs, &token, ct)?
             .ok_or(Oauth2Error::InvalidToken)?;
-        if !o2rs.accepts_userinfo_audience(token.resource.as_deref()) {
+        if !o2rs.accepts_userinfo_audience(resource.as_ref()) {
             return Err(Oauth2Error::InvalidToken);
         }
         if !token.scopes.contains(OAUTH2_SCOPE_OPENID) {
@@ -1393,7 +1417,7 @@ impl DynamicClient {
         ident: &Identity,
         auth_req: &AuthorisationRequest,
         code_challenge: Option<Vec<u8>>,
-        resource: Option<&str>,
+        resource: Option<ResourceSet>,
         response_mode: SupportedResponseMode,
         consent_key: &JweA256KWEncipher,
         transaction: Option<Uuid>,
@@ -1436,7 +1460,7 @@ impl DynamicClient {
         }
 
         let consent = Consent {
-            resource: resource.map(str::to_owned),
+            resource: resource.clone(),
             profile: client.profile(),
             code_proof: client.code_proof,
             issuer: o2rs.iss.clone(),
@@ -1467,7 +1491,7 @@ impl DynamicClient {
         Ok(AuthoriseResponse::DynamicConsentRequested {
             background_access: client.registration.profile != Some(DynamicProfile::Interactive),
             service_name: o2rs.displayname.clone(),
-            resource: resource.map(str::to_string),
+            resources: resource.map(Into::into).unwrap_or_default(),
             unverified_label: client.registration.label.clone(),
             registration: client.registration.registration,
             account,
@@ -1522,7 +1546,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             .filter(|o2rs| o2rs.iss == consent.issuer)
             .cloned()
             .ok_or(OperationError::InvalidRequestState)?;
-        if !o2rs.permits_resource(consent.resource.as_deref()) {
+        if !o2rs.permits_resource(consent.resource.as_ref()) {
             // The next step of a browser transaction tells the application.
             return Err(if transaction.is_some() {
                 OperationError::InvalidSessionState
@@ -1789,7 +1813,7 @@ impl Client {
                 TokenProof::Code(code) => {
                     self.evidence_matches(code.profile)
                         && code.binding == live.grant.binding
-                        && code.resource == live.grant.resource
+                        && is_from_grant(code.resource.as_ref(), live.grant.resource.as_ref())
                         && code_proof_valid(code.profile, code.code_proof, code.binding, true)
                         && (self.registration.dpop_bound_access_tokens != Some(true)
                             || code.code_proof != Some(CodeProof::None))
@@ -1797,7 +1821,7 @@ impl Client {
                 TokenProof::Refresh(token, _) => {
                     self.evidence_matches(token.profile)
                         && token.binding == live.grant.binding
-                        && token.resource == live.grant.resource
+                        && is_from_grant(token.resource.as_ref(), live.grant.resource.as_ref())
                 }
             };
         if !evidence_valid
@@ -1806,10 +1830,7 @@ impl Client {
         {
             return Err(Oauth2Error::InvalidGrant);
         }
-        o2rs.check_granted_resource(
-            request.resource_indicators(),
-            live.grant.resource.as_deref(),
-        )?;
+        o2rs.select_granted_resource(request.resource_indicators(), live.grant.resource.as_ref())?;
         let writer = live.grant.writer.ok_or(Oauth2Error::InvalidGrant)?;
         Ok((GrantRoute { writer, grant }, live, proof))
     }
@@ -1854,6 +1875,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             security_info!(grant = %route.grant, "This replica cannot issue tokens for this dynamic grant");
             return Err(Oauth2Error::InvalidGrant);
         }
+        let resources = token_req.grant_type.resource_indicators();
         match proof {
             TokenProof::Code(code) => {
                 // Restart abandons pending approvals, while settled-code reuse
@@ -1861,10 +1883,10 @@ impl IdmServerProxyWriteTransaction<'_> {
                 if live.grant.pending {
                     self.check_dynamic_code_owner(&route, &code)?;
                 }
-                self.exchange_dynamic_code(&o2rs, &client, live, code, ct)
+                self.exchange_dynamic_code(&o2rs, &client, live, code, resources, ct)
             }
             TokenProof::Refresh(token, requested) => {
-                self.refresh_dynamic(&o2rs, &client, live, token, requested, ct)
+                self.refresh_dynamic(&o2rs, &client, live, token, requested, resources, ct)
             }
         }
     }
@@ -1887,6 +1909,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         client: &Client,
         live: LiveGrant,
         code: Code,
+        resources: &[String],
         ct: Duration,
     ) -> Result<AccessTokenResponse, Oauth2Error> {
         if !live.grant.pending {
@@ -1896,13 +1919,16 @@ impl IdmServerProxyWriteTransaction<'_> {
             return Err(Oauth2Error::InvalidGrant);
         }
 
+        let access_resource =
+            o2rs.select_granted_resource(resources, live.grant.resource.as_ref())?;
         let mut grant = live.grant;
         grant.pending = false;
         let session_ctx = OAuth2SessionContext {
             auth_time: code.auth_time,
             nonce: code.nonce,
             account_uuid: code.person,
-            resource: code.resource,
+            resource: grant.resource.clone(),
+            access_resource,
             dynamic: Some(DynamicContext {
                 client_id: client.id.clone(),
                 stable_refresh: None,
@@ -1927,6 +1953,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         live: LiveGrant,
         token: DynamicRefresh,
         requested: Option<&BTreeSet<String>>,
+        resources: &[String],
         ct: Duration,
     ) -> Result<AccessTokenResponse, Oauth2Error> {
         // The same rule as for manual clients.
@@ -1941,11 +1968,14 @@ impl IdmServerProxyWriteTransaction<'_> {
             Some(_) => return Err(Oauth2Error::InvalidScope),
             None => token.scopes,
         };
+        let access_resource =
+            o2rs.select_granted_resource(resources, live.grant.resource.as_ref())?;
         let session_ctx = OAuth2SessionContext {
             auth_time: token.auth_time,
             nonce: token.nonce,
             account_uuid: token.uuid,
-            resource: token.resource,
+            resource: live.grant.resource.clone(),
+            access_resource,
             dynamic: Some(DynamicContext {
                 client_id: client.id.clone(),
                 stable_refresh: None,

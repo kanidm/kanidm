@@ -48,7 +48,8 @@ const Grant = v.object({
   person_name: v.nullish(v.string()),
   unverified_label: v.nullish(v.string()),
   scopes: v.array(v.string()),
-  resource: v.nullish(v.string()),
+  /** Empty if the app didn't name any, so that its access is for the client itself. */
+  resources: v.array(v.string()),
   state: v.picklist(["pending", "active", "blocked", "expired", "revoked"]),
   authorised_at: SignedTimestamp,
   issued_at: SignedTimestamp,

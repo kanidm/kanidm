@@ -16,6 +16,7 @@ import { useSite } from "@/layout/SiteLogo";
 import { WithOperationId } from "@/layout/errorText";
 import { SignIn } from "@/login/SignIn";
 import { VerifyIdentity } from "@/login/VerifyIdentity";
+import { listOf } from "@/oauth2/values";
 import { accountOf, refreshSession, siteQuery } from "@/session/queries";
 import { ErrorPage } from "./ErrorPage";
 
@@ -174,14 +175,14 @@ function Access({
   seen,
   email = null,
   other,
-  resource,
+  resources,
   later,
 }: {
   title: string;
   seen: SeenItem[];
   email?: string | null;
   other: string[];
-  resource: string | null;
+  resources: string[];
   later: string;
 }) {
   const { t } = useTranslation();
@@ -207,11 +208,11 @@ function Access({
           {t("consent.other")} <span className="font-mono text-sm">{other.join(", ")}</span>
         </p>
       )}
-      {resource && (
+      {resources.length > 0 && (
         <p>
           {t("consent.resource")}{" "}
           <bdi dir="ltr" className="font-mono text-sm">
-            {resource}
+            {listOf(resources)}
           </bdi>
         </p>
       )}
@@ -285,7 +286,7 @@ function Consent({ flow, state, step }: StepProps<"consent" | "dynamic_consent">
             title={t("dynamicConsent.seen")}
             seen={step.seen}
             other={step.other}
-            resource={step.resource}
+            resources={step.resources}
             later={
               step.backgroundAccess
                 ? t("dynamicConsent.background")
@@ -299,7 +300,7 @@ function Consent({ flow, state, step }: StepProps<"consent" | "dynamic_consent">
           seen={step.seen}
           email={step.email}
           other={step.other}
-          resource={step.resource}
+          resources={step.resources}
           later={t("consent.later")}
         />
       )}

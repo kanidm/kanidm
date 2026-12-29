@@ -267,6 +267,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         {
             return Err(BoundTokenError::InvalidDpopProof);
         }
+        let resources = request.grant_type.resource_indicators();
         match token {
             TokenProof::Code(code) => {
                 if route.writer != host {
@@ -285,7 +286,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                     Oauth2Error::InvalidGrant => BoundTokenError::InvalidDpopProof,
                     other => BoundTokenError::OAuth2(other),
                 })?;
-                self.exchange_dynamic_code(&server, &client, live, code, ct)
+                self.exchange_dynamic_code(&server, &client, live, code, resources, ct)
                     .map_err(Into::into)
             }
             TokenProof::Refresh(token, requested) => {
@@ -296,6 +297,8 @@ impl IdmServerProxyWriteTransaction<'_> {
                     return Err(Oauth2Error::InvalidGrant.into());
                 }
                 let scopes = check_bound_refresh(&live, &token, requested, binding)?;
+                let access_resource =
+                    server.select_granted_resource(resources, live.grant.resource.as_ref())?;
                 let GrantTypeReq::RefreshToken { refresh_token, .. } = &request.grant_type else {
                     return Err(Oauth2Error::InvalidGrant.into());
                 };
@@ -313,7 +316,8 @@ impl IdmServerProxyWriteTransaction<'_> {
                         auth_time: token.auth_time,
                         nonce: token.nonce,
                         account_uuid: token.uuid,
-                        resource: token.resource,
+                        resource: live.grant.resource.clone(),
+                        access_resource,
                         dynamic: Some(DynamicContext {
                             client_id: client.id,
                             grant: live.grant,

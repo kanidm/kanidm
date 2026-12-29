@@ -33,7 +33,7 @@ use crypto_glue::{
 use hashbrown::{HashMap, HashSet};
 pub use kanidm_proto::oauth2::{
     AccessTokenIntrospectRequest, AccessTokenIntrospectResponse, AccessTokenRequest,
-    AccessTokenResponse, AccessTokenType, AuthorisationRequest, ClaimType, ClientAuth,
+    AccessTokenResponse, AccessTokenType, Audience, AuthorisationRequest, ClaimType, ClientAuth,
     ClientPostAuth, CodeChallengeMethod, DeviceAuthorizationResponse, DisplayValue,
     EndpointAuthMethod, ErrorResponse, GrantType, GrantTypeReq, IdTokenSignAlg, OAuth2RFC9068Token,
     OAuth2RFC9068TokenExtensions, Oauth2Rfc8414MetadataResponse, OidcDiscoveryResponse,
@@ -60,7 +60,7 @@ use uri::{OAUTH2_TOKEN_INTROSPECT_ENDPOINT, OAUTH2_TOKEN_REVOKE_ENDPOINT};
 use url::{Host, Origin, Url};
 use utoipa::ToSchema;
 
-use crate::utils::valid_resource_indicator;
+use crate::utils::{valid_resource_identifier, ResourceSet};
 
 mod transaction;
 pub use transaction::{
@@ -213,7 +213,10 @@ struct OAuth2SessionContext {
     pub(crate) auth_time: Option<OffsetDateTime>,
     pub(crate) nonce: Option<String>,
     pub(crate) account_uuid: Uuid,
-    resource: Option<String>,
+    /// Everything that the grant is for. The refresh token keeps this.
+    resource: Option<ResourceSet>,
+    /// What this access token is for.
+    access_resource: Option<ResourceSet>,
     dynamic: Option<DynamicContext>,
 }
 
@@ -228,7 +231,7 @@ enum SupportedResponseMode {
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 struct ConsentToken {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    resource: Option<String>,
+    resource: Option<ResourceSet>,
     /// Keep the issuer for an in-flight consent even if registration is disabled meanwhile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     issuer: Option<Url>,
@@ -290,7 +293,7 @@ impl ConsentToken {
 #[derive(Serialize, Deserialize, Debug)]
 struct TokenExchangeCode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    resource: Option<String>,
+    resource: Option<ResourceSet>,
     // We don't need the client_id here, because it's signed with an RS specific
     // key which gives us the assurance that it's the correct combination.
     pub account_uuid: Uuid,
@@ -316,7 +319,7 @@ struct TokenExchangeCode {
 pub(crate) enum Oauth2TokenType {
     Access {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        resource: Option<String>,
+        resource: Option<ResourceSet>,
         scopes: BTreeSet<String>,
         session_id: Uuid,
         parent_session_id: Option<Uuid>,
@@ -330,7 +333,7 @@ pub(crate) enum Oauth2TokenType {
     },
     Refresh {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        resource: Option<String>,
+        resource: Option<ResourceSet>,
         scopes: BTreeSet<String>,
         session_id: Uuid,
         parent_session_id: Option<Uuid>,
@@ -345,7 +348,7 @@ pub(crate) enum Oauth2TokenType {
     // This is a token created through client-credentials grant.
     ClientAccess {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        resource: Option<String>,
+        resource: Option<ResourceSet>,
         scopes: BTreeSet<String>,
         session_id: Uuid,
         uuid: Uuid,
@@ -401,8 +404,8 @@ pub enum AuthoriseResponse {
         pii_scopes: BTreeSet<String>,
         // The users displayname (?)
         // pub display_name: String,
-        // The only resource that the access token will be for, if the client asked for one
-        resource: Option<String>,
+        // The only resources that the access token will be for, if the client asked for any
+        resources: BTreeSet<String>,
         // The token we need to be given back to allow this to proceed
         consent_token: String,
     },
@@ -419,8 +422,8 @@ pub enum AuthoriseResponse {
         scopes: BTreeSet<String>,
         pii_scopes: BTreeSet<String>,
         background_access: bool,
-        // The only resource that the access token will be for, if the client asked for one
-        resource: Option<String>,
+        // The only resources that the access token will be for, if the client asked for any
+        resources: BTreeSet<String>,
         consent_token: String,
     },
     Permitted(AuthorisePermitSuccess),
@@ -673,10 +676,12 @@ impl Oauth2RS {
         let resources = self
             .allowed_resources
             .iter()
+            // RFC 9728 only has HTTPS URLs. A host name is only here if an administrator
+            // registered it for a client that follows draft-ietf-mailmaint-oauth-public.
             .filter(|resource| {
                 resource
                     .split_once(':')
-                    .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"))
+                    .is_none_or(|(scheme, _)| scheme.eq_ignore_ascii_case("https"))
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -1228,6 +1233,16 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
 
                 let has_custom_image = ent.get_ava_single_image(Attribute::Image).is_some();
 
+                let mut allowed_resources = ent
+                    .get_ava_set(Attribute::OAuth2RsResourceIndicators)
+                    .and_then(|values| values.as_resource_indicator_set())
+                    .cloned()
+                    .unwrap_or_default();
+                // Writes refuse this, but two replicas can each have made half of the change.
+                if allowed_resources.remove(&client_id) {
+                    error!(%client_id, "Ignoring the name of an OAuth2 client as its own resource");
+                }
+
                 let refresh_token_expiry = ent
                     .get_ava_single_uint32(Attribute::OAuth2RefreshTokenExpiry)
                     .unwrap_or(OAUTH_REFRESH_TOKEN_EXPIRY);
@@ -1288,11 +1303,7 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
                     opaque_origins,
                     redirect_uris,
                     origin_secure_required,
-                    allowed_resources: ent
-                        .get_ava_set(Attribute::OAuth2RsResourceIndicators)
-                        .and_then(|values| values.as_resource_indicator_set())
-                        .cloned()
-                        .unwrap_or_default(),
+                    allowed_resources,
                     scope_maps,
                     sup_scope_maps,
                     client_scopes,
@@ -1564,7 +1575,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             ),
             GrantTypeReq::ClientCredentials { scope, resource } => {
                 if client_authentication_valid {
-                    let resource = o2rs.select_resource(resource)?.map(str::to_owned);
+                    let resource = o2rs.select_resource(resource)?;
                     self.check_oauth2_token_client_credentials(&o2rs, scope.as_ref(), resource, ct)
                 } else {
                     security_info!(
@@ -1758,7 +1769,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             })?;
 
         let issuer = consent_req.response_issuer(&mut self.qs_write, o2rs)?;
-        if !o2rs.permits_resource(consent_req.resource.as_deref()) {
+        if !o2rs.permits_resource(consent_req.resource.as_ref()) {
             return Err(OperationError::InvalidRequestState);
         }
         // Extract the state, code challenge, redirect_uri
@@ -1904,7 +1915,8 @@ impl IdmServerProxyWriteTransaction<'_> {
             return Err(Oauth2Error::InvalidOrigin);
         }
 
-        o2rs.check_granted_resource(resources, code_xchg.resource.as_deref())?;
+        let access_resource =
+            o2rs.select_granted_resource(resources, code_xchg.resource.as_ref())?;
 
         /*
         // Check that the UAT we are issuing for still is valid.
@@ -1933,6 +1945,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             nonce: code_xchg.nonce,
             account_uuid: code_xchg.account_uuid,
             resource: code_xchg.resource,
+            access_resource,
             dynamic: None,
         };
 
@@ -2015,7 +2028,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                     return Err(Oauth2Error::InvalidGrant);
                 };
 
-                o2rs.check_granted_resource(resources, resource.as_deref())?;
+                let access_resource = o2rs.select_granted_resource(resources, resource.as_ref())?;
 
                 // Check the not issued before of the session relative to this refresh iat
                 let oauth2_session = entry
@@ -2083,6 +2096,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                     nonce,
                     account_uuid,
                     resource,
+                    access_resource,
                     dynamic: None,
                 };
 
@@ -2207,6 +2221,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             account_uuid: apit.account_id,
             nonce: None,
             resource: None,
+            access_resource: None,
             dynamic: None,
         };
 
@@ -2224,7 +2239,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         &mut self,
         o2rs: &Oauth2RS,
         req_scopes: Option<&BTreeSet<String>>,
-        resource: Option<String>,
+        resource: Option<ResourceSet>,
         ct: Duration,
     ) -> Result<AccessTokenResponse, Oauth2Error> {
         let req_scopes = req_scopes.cloned().unwrap_or_default();
@@ -2348,7 +2363,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         scopes: BTreeSet<String>,
         parent_session_id: Option<Uuid>,
         session_id: Uuid,
-        session_ctx: OAuth2SessionContext,
+        mut session_ctx: OAuth2SessionContext,
     ) -> Result<AccessTokenResponse, Oauth2Error> {
         let odt_ct = OffsetDateTime::UNIX_EPOCH + ct;
         let iat = ct.as_secs() as i64;
@@ -2398,11 +2413,8 @@ impl IdmServerProxyWriteTransaction<'_> {
         // Just reflect the access token expiry.
         let exp = expiry.unix_timestamp();
 
-        // The service that accepts the access token. Several dynamic clients can share it.
-        let aud = session_ctx
-            .resource
-            .clone()
-            .unwrap_or_else(|| o2rs.name.clone());
+        // The services that accept the access token. Several dynamic clients can share them.
+        let aud = o2rs.jwt_audience(session_ctx.access_resource.clone());
 
         // The client that the tokens are issued to.
         let client_id = match &session_ctx.dynamic {
@@ -2537,7 +2549,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 let auth_time = auth_time.map(|at| at.unix_timestamp());
                 let access_token_raw = match (&session_ctx.dynamic, parent_session_id) {
                     (None, _) => Oauth2TokenType::Access {
-                        resource: session_ctx.resource.clone(),
+                        resource: session_ctx.access_resource.clone(),
                         scopes: scopes.clone(),
                         session_id,
                         parent_session_id,
@@ -2550,7 +2562,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                     },
                     (Some(_), Some(parent_session_id)) => {
                         Oauth2TokenType::DynamicAccess(DynamicAccess {
-                            resource: session_ctx.resource.clone(),
+                            resource: session_ctx.access_resource.clone(),
                             client_id,
                             scopes: scopes.clone(),
                             session_id,
@@ -2604,6 +2616,13 @@ impl IdmServerProxyWriteTransaction<'_> {
                 scope,
                 id_token,
             });
+        }
+
+        // A renewed grant can last longer than any that was issued before a resource was removed. It
+        // must not get that resource back if an administrator adds it again.
+        session_ctx.resource = o2rs.current_resource(session_ctx.resource.as_ref())?;
+        if let Some(dynamic) = &mut session_ctx.dynamic {
+            dynamic.grant.resource = session_ctx.resource.clone();
         }
 
         let interactive = session_ctx.dynamic.as_ref().is_some_and(|ctx| {
@@ -2807,55 +2826,111 @@ impl IdmServerProxyWriteTransaction<'_> {
 }
 
 impl Oauth2RS {
-    /// Enforce exact matching so distinct paths and tenants remain distinct audiences.
-    fn permits_resource(&self, resource: Option<&str>) -> bool {
-        resource.is_none_or(|uri| self.allowed_resources.contains(uri))
+    /// Every resource is allowed, or there are none. Enforce exact matching so distinct paths and
+    /// tenants remain distinct audiences. Clients match the location of a server with a resource
+    /// more loosely, but what they then ask for is the resource.
+    fn permits_resource(&self, resource: Option<&ResourceSet>) -> bool {
+        resource.is_none_or(|resources| resources.is_subset(&self.allowed_resources))
     }
 
-    fn select_authorisation_resource<'r>(
+    /// The part of a grant or token that is still allowed. If an administrator removed all of its
+    /// resources, this is an error and never the default audience.
+    fn current_resource(
         &self,
-        request: &'r AuthorisationRequest,
-    ) -> Result<Option<&'r str>, Oauth2Error> {
+        granted: Option<&ResourceSet>,
+    ) -> Result<Option<ResourceSet>, Oauth2Error> {
+        granted
+            .map(|resources| {
+                resources
+                    .intersection(&self.allowed_resources)
+                    .ok_or(Oauth2Error::InvalidTarget)
+            })
+            .transpose()
+    }
+
+    fn select_authorisation_resource(
+        &self,
+        request: &AuthorisationRequest,
+    ) -> Result<Option<ResourceSet>, Oauth2Error> {
         use serde_json::Value;
 
-        let resource = match request.unknown_keys.get("resource") {
+        let values = match request.unknown_keys.get("resource") {
             None => return Ok(None),
-            Some(Value::String(uri)) => uri,
-            Some(Value::Array(values)) => match values.as_slice() {
-                [Value::String(uri)] => uri,
-                _ => return Err(Oauth2Error::InvalidTarget),
-            },
+            Some(Value::String(resource)) => vec![resource.clone()],
+            Some(Value::Array(values)) if !values.is_empty() => values
+                .iter()
+                .map(|value| value.as_str().map(str::to_owned))
+                .collect::<Option<_>>()
+                .ok_or(Oauth2Error::InvalidTarget)?,
             Some(_) => return Err(Oauth2Error::InvalidTarget),
         };
-        self.select_resource(std::slice::from_ref(resource))
+        self.select_resource(&values)
     }
 
-    fn select_resource<'r>(&self, values: &'r [String]) -> Result<Option<&'r str>, Oauth2Error> {
-        match values {
-            [] => Ok(None),
-            [uri] if valid_resource_indicator(uri) && self.permits_resource(Some(uri)) => {
-                Ok(Some(uri))
-            }
-            _ => Err(Oauth2Error::InvalidTarget),
+    /// What a request asks for, or None if it doesn't name a resource. A single one that isn't
+    /// allowed refuses the request, so that a client never gets less than it expects.
+    fn select_resource(&self, values: &[String]) -> Result<Option<ResourceSet>, Oauth2Error> {
+        if values.iter().all(|resource| {
+            valid_resource_identifier(resource) && self.allowed_resources.contains(resource)
+        }) {
+            Ok(ResourceSet::new(values.iter().cloned()))
+        } else {
+            Err(Oauth2Error::InvalidTarget)
         }
     }
 
-    fn check_granted_resource(
+    /// The resources of a new access token, which can be fewer than those of its grant, but never
+    /// others. Without any in the request, these are all of the grant.
+    fn select_granted_resource(
         &self,
         values: &[String],
-        granted: Option<&str>,
-    ) -> Result<(), Oauth2Error> {
+        granted: Option<&ResourceSet>,
+    ) -> Result<Option<ResourceSet>, Oauth2Error> {
         let requested = self.select_resource(values)?;
-        if !self.permits_resource(granted) || requested.is_some_and(|uri| Some(uri) != granted) {
-            return Err(Oauth2Error::InvalidTarget);
+        let current = self.current_resource(granted)?;
+        match (requested, current) {
+            (None, current) => Ok(current),
+            (Some(requested), Some(current)) if requested.is_subset(current.as_ref()) => {
+                Ok(Some(requested))
+            }
+            (Some(_), _) => Err(Oauth2Error::InvalidTarget),
         }
-        Ok(())
     }
 
-    fn accepts_userinfo_audience(&self, resource: Option<&str>) -> bool {
-        resource.is_none_or(|uri| {
-            self.permits_resource(Some(uri)) && self.userinfo_endpoint.as_str() == uri
+    fn accepts_userinfo_audience(&self, resource: Option<&ResourceSet>) -> bool {
+        let userinfo = self.userinfo_endpoint.as_str();
+        resource.is_none_or(|resources| {
+            resources.contains(userinfo) && self.allowed_resources.contains(userinfo)
         })
+    }
+
+    /// The audience to report to a service that introspects a token.
+    fn audience(&self, resource: Option<ResourceSet>) -> Audience {
+        resource.map_or_else(|| self.name.as_str().into(), Audience::from)
+    }
+
+    /// The audience of a signed token, from which [`Self::jwt_resource`] can tell the resources
+    /// again. A string without a colon is the name of an OAuth2 client, so a host name on its own
+    /// is in an array.
+    fn jwt_audience(&self, resource: Option<ResourceSet>) -> Audience {
+        match (resource.is_some(), self.audience(resource)) {
+            (true, Audience::One(resource)) if !resource.contains(':') => {
+                Audience::Many(vec![resource])
+            }
+            (_, audience) => audience,
+        }
+    }
+
+    /// The resources that a signed token is for. The name of a client can't contain a colon. It can
+    /// differ from the current name, so that a renamed client can still validate its tokens.
+    fn jwt_resource(audience: Audience) -> Result<Option<ResourceSet>, Oauth2Error> {
+        match audience {
+            Audience::One(name) if !name.contains(':') => Ok(None),
+            audience => audience
+                .try_into()
+                .map(Some)
+                .map_err(|_| Oauth2Error::InvalidRequest),
+        }
     }
 }
 
@@ -3158,7 +3233,7 @@ impl IdmServerProxyReadTransaction<'_> {
 
             // Setup for the permit success
             let xchg_code = TokenExchangeCode {
-                resource: resource.map(str::to_owned),
+                resource,
                 account_uuid,
                 session_id,
                 expiry,
@@ -3254,7 +3329,7 @@ impl IdmServerProxyReadTransaction<'_> {
             // This session handle is what we use in "permit" to generate the redirect.
 
             let consent_req = ConsentToken {
-                resource: resource.map(str::to_owned),
+                resource: resource.clone(),
                 issuer,
                 client_id: auth_req.client_id.clone(),
                 client_uuid: o2rs.uuid,
@@ -3292,7 +3367,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 client_name: o2rs.displayname.clone(),
                 scopes: granted_scopes.into_iter().collect(),
                 pii_scopes,
-                resource: resource.map(str::to_string),
+                resources: resource.map(Into::into).unwrap_or_default(),
                 consent_token,
             })
         }
@@ -3455,12 +3530,9 @@ impl IdmServerProxyReadTransaction<'_> {
                 },
         } = access_token;
 
-        // Legacy audiences are OAuth2 client names, which cannot contain a colon.
-        // Use that distinction so a renamed client can still validate its tokens.
-        let resource = aud.contains(':').then_some(aud);
-        if !o2rs.permits_resource(resource.as_deref()) {
+        let Ok(resource) = o2rs.current_resource(Oauth2RS::jwt_resource(aud)?.as_ref()) else {
             return Ok(AccessTokenIntrospectResponse::inactive(jti));
-        }
+        };
 
         if is_dynamic(&token_client_id) {
             let o2rs = o2rs.clone();
@@ -3489,6 +3561,7 @@ impl IdmServerProxyReadTransaction<'_> {
         let prefer_short_username = o2rs.prefer_short_username;
         let client_id = o2rs.name.clone();
         let iss = o2rs.iss.to_string();
+        let aud = o2rs.audience(resource);
 
         // Is the user expired, or the OAuth2 session invalid?
         let valid = self
@@ -3522,14 +3595,14 @@ impl IdmServerProxyReadTransaction<'_> {
         Ok(AccessTokenIntrospectResponse {
             active: true,
             scope,
-            client_id: Some(client_id.clone()),
+            client_id: Some(client_id),
             username: preferred_username,
             token_type,
             iat: Some(iat),
             exp: Some(exp),
             nbf: Some(nbf),
             sub: Some(sub.to_string()),
-            aud: resource.or(Some(client_id)),
+            aud: Some(aud),
             iss: Some(iss),
             jti,
         })
@@ -3597,9 +3670,9 @@ impl IdmServerProxyReadTransaction<'_> {
                 iat,
                 nbf,
             } => {
-                if !o2rs.permits_resource(resource.as_deref()) {
+                let Ok(resource) = o2rs.current_resource(resource.as_ref()) else {
                     return Ok(AccessTokenIntrospectResponse::inactive(session_id));
-                }
+                };
 
                 // Has this token expired?
                 if exp <= ct.as_secs() as i64 {
@@ -3610,6 +3683,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 let prefer_short_username = o2rs.prefer_short_username;
                 let client_id = o2rs.name.clone();
                 let iss = o2rs.iss.to_string();
+                let aud = o2rs.audience(resource);
 
                 // We can't do the same validity check for the client as we do with an account
                 let valid = self
@@ -3639,14 +3713,14 @@ impl IdmServerProxyReadTransaction<'_> {
                 Ok(AccessTokenIntrospectResponse {
                     active: true,
                     scope,
-                    client_id: Some(client_id.clone()),
+                    client_id: Some(client_id),
                     username,
                     token_type,
                     iat: Some(iat),
                     exp: Some(exp),
                     nbf: Some(nbf),
                     sub: Some(uuid.to_string()),
-                    aud: resource.or(Some(client_id)),
+                    aud: Some(aud),
                     iss: Some(iss),
                     jti: session_id,
                 })
@@ -3734,7 +3808,7 @@ impl IdmServerProxyReadTransaction<'_> {
             return Err(Oauth2Error::InvalidToken);
         };
 
-        if !o2rs.accepts_userinfo_audience(resource.as_deref()) {
+        if !o2rs.accepts_userinfo_audience(resource.as_ref()) {
             return Err(Oauth2Error::InvalidToken);
         }
 
@@ -3847,10 +3921,8 @@ impl IdmServerProxyReadTransaction<'_> {
                 },
         } = access_token;
 
-        // Legacy audiences are OAuth2 client names, which cannot contain a colon.
-        // Use that distinction so a renamed client can still validate its tokens.
-        let resource = aud.contains(':').then_some(aud);
-        if !o2rs.accepts_userinfo_audience(resource.as_deref()) {
+        let resource = Oauth2RS::jwt_resource(aud)?;
+        if !o2rs.accepts_userinfo_audience(resource.as_ref()) {
             return Err(Oauth2Error::InvalidToken);
         }
 
@@ -9368,6 +9440,7 @@ mod tests {
                         account_uuid: sa.account,
                         dynamic: None,
                         resource: None,
+                        access_resource: None,
                     },
                 )
                 .unwrap();
@@ -9546,8 +9619,8 @@ mod tests {
 
         let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
         for resources in [
-            &[RESOURCE, OTHER_ALLOWED_RESOURCE][..],
             &["https://api.example.com/unknown"][..],
+            &[RESOURCE, "https://api.example.com/unknown"][..],
         ] {
             let token_req = token_request(resources);
             assert_eq!(
@@ -9564,6 +9637,10 @@ mod tests {
         let oauth2_token = idms_prox_write
             .check_oauth2_token_exchange(&ClientAuthInfo::none(), &token_request(&[RESOURCE]), ct)
             .expect("Failed to perform OAuth2 token exchange");
+        let both = token_request(&[RESOURCE, OTHER_ALLOWED_RESOURCE, RESOURCE]);
+        let both_token = idms_prox_write
+            .check_oauth2_token_exchange(&ClientAuthInfo::none(), &both, ct)
+            .expect("Failed to issue an OAuth2 access token for two resources");
 
         assert!(idms_prox_write.commit().is_ok());
 
@@ -9574,6 +9651,23 @@ mod tests {
         let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         let intr_request = AccessTokenIntrospectRequest {
+            token: both_token.access_token,
+            token_type_hint: None,
+            client_post_auth: ClientPostAuth::default(),
+        };
+        let intr_response = idms_prox_read
+            .check_oauth2_token_introspect(&intr_request, ct)
+            .expect("Failed to inspect the token for two resources");
+        assert!(intr_response.active);
+        assert_eq!(
+            intr_response.aud,
+            Some(Audience::Many(vec![
+                OTHER_ALLOWED_RESOURCE.to_string(),
+                RESOURCE.to_string()
+            ]))
+        );
+
+        let intr_request = AccessTokenIntrospectRequest {
             token: default_token.access_token,
             token_type_hint: None,
             client_post_auth: ClientPostAuth::default(),
@@ -9582,7 +9676,7 @@ mod tests {
             .check_oauth2_token_introspect(&intr_request, ct)
             .expect("Failed to inspect default token");
         assert!(intr_response.active);
-        assert_eq!(intr_response.aud.as_deref(), Some("test_resource_server"));
+        assert_eq!(intr_response.aud, Some("test_resource_server".into()));
 
         let intr_request = AccessTokenIntrospectRequest {
             token: oauth2_token.access_token.clone(),
@@ -9595,7 +9689,7 @@ mod tests {
 
         eprintln!("👉  {intr_response:?}");
         assert!(intr_response.active);
-        assert_eq!(intr_response.aud.as_deref(), Some(RESOURCE));
+        assert_eq!(intr_response.aud, Some(RESOURCE.into()));
         assert_eq!(intr_response.scope, btreeset!["supplement".to_string()]);
         assert_eq!(
             intr_response.client_id.as_deref(),

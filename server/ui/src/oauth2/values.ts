@@ -88,6 +88,15 @@ const AUTHORITY = /^(?:[\w.~:[\]!$&'()+,;=-]|%[0-9a-f]{2})+$/i;
 const NEEDS_HOST = /^(?:https?|ftp|wss?)$/i;
 
 /**
+ * The name of a server, which mail applications use for protocols such as IMAP. The server only
+ * accepts one form, because applications have to send the same text.
+ */
+const HOST_NAME =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?!\d+$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const isHostName = (text: string): boolean =>
+  HOST_NAME.test(text) && parseUrl(`https://${text}`)?.hostname === text;
+
+/**
  * Why the server would refuse a resource, or null if it would not. Applications have to send exactly
  * the same text, so this doesn't treat any addresses as equal.
  */
@@ -97,6 +106,9 @@ export function resourceProblem(
 ): "invalid" | "fragment" | "exists" | null {
   if (text.includes("#")) {
     return "fragment";
+  }
+  if (isHostName(text)) {
+    return existing.includes(text) ? "exists" : null;
   }
   const [, scheme = "", authority, rest = ""] = RESOURCE.exec(text) ?? [];
   const isValid =

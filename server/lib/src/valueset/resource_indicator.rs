@@ -1,13 +1,13 @@
 use crate::{
     prelude::*,
     schema::SchemaAttribute,
-    utils::valid_resource_indicator,
+    utils::valid_resource_identifier,
     valueset::{DbValueSetV2, ScimResolveStatus, ValueSet, ValueSetResolveStatus, ValueSetScimPut},
 };
 use kanidm_proto::scim_v1::{client::ScimStrings, JsonValue};
 use std::collections::BTreeSet;
 
-/// RFC 8707 resource indicators. These are compared character by character, so unlike a
+/// RFC 8707 resource indicators, and host names in their place. These are compared character by character, so unlike a
 /// [`Url`], they are never normalised.
 #[derive(Debug, Clone)]
 pub struct ValueSetResourceIndicator {
@@ -122,7 +122,7 @@ impl ValueSetT for ValueSetResourceIndicator {
     }
 
     fn validate(&self, _schema_attr: &SchemaAttribute) -> bool {
-        self.set.iter().all(|uri| valid_resource_indicator(uri))
+        self.set.iter().all(|uri| valid_resource_identifier(uri))
     }
 
     fn to_proto_string_clone_iter(&self) -> Box<dyn Iterator<Item = String> + '_> {
@@ -221,7 +221,12 @@ mod tests {
     #[test]
     fn test_resource_indicator_validation() {
         let schema_attr = SchemaAttribute::default();
-        for (uri, valid) in [(ROOT, true), ("mail.example.test", false), ("", false)] {
+        for (uri, valid) in [
+            (ROOT, true),
+            ("mail.example.test", true),
+            ("Mail.example.test", false),
+            ("", false),
+        ] {
             let vs = ValueSetResourceIndicator::new(uri.to_string());
             assert_eq!(vs.validate(&schema_attr), valid, "{uri}");
         }

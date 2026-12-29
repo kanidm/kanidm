@@ -336,19 +336,19 @@ test("manage an OAuth2 client", async ({ page, accounts }) => {
   await expect(advanced).toContainText("Not required (less secure)");
   await expect(advanced).toContainText("1.5 hours");
 
-  const [api, mail] = ["https://api.example/v1", "imaps://mail.example:993"];
-  for (const address of [api, mail]) {
+  const [api, mail, host] = ["https://api.example/v1", "imaps://mail.example:993", "mail.example"];
+  for (const address of [api, mail, host]) {
     await button(page, "Add resource").click();
     await field(page, "Address").fill(address);
     await button(page, "Add").click();
-    await expect(items("Resources").filter({ hasText: address })).toBeVisible();
+    await expect(items("Resources").getByText(address, { exact: true })).toBeVisible();
     // The server has another format for one than for several.
     await page.reload();
-    await expect(items("Resources").filter({ hasText: address })).toBeVisible();
+    await expect(items("Resources").getByText(address, { exact: true })).toBeVisible();
   }
   await button(page, `Remove ${api}`).click();
   await button(page, "Remove").click();
-  await expect(items("Resources")).toHaveText([`${mail}Remove`]);
+  await expect(items("Resources")).toHaveText([`${mail}Remove`, `${host}Remove`]);
 
   // The server creates a key for the other algorithm, and keeps the one that it used before.
   const inUse = items("Keys").filter({ hasText: "In use" });

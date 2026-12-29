@@ -206,13 +206,7 @@ fn parse_access_token_request(
     let encoded = serde_urlencoded::to_string(form).map_err(|_| Oauth2Error::InvalidRequest)?;
     let mut request: AccessTokenRequest =
         serde_urlencoded::from_str(&encoded).map_err(|_| Oauth2Error::InvalidRequest)?;
-    match &mut request.grant_type {
-        kanidm_proto::oauth2::GrantTypeReq::AuthorizationCode { resource, .. }
-        | kanidm_proto::oauth2::GrantTypeReq::RefreshToken { resource, .. }
-        | kanidm_proto::oauth2::GrantTypeReq::ClientCredentials { resource, .. }
-        | kanidm_proto::oauth2::GrantTypeReq::DeviceCode { resource, .. } => *resource = resources,
-        _ => {}
-    }
+    request.grant_type.set_resource_indicators(resources);
     Ok(request)
 }
 

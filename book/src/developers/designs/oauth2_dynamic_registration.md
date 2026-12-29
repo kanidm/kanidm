@@ -442,10 +442,10 @@ registration can receive new consent. Check the inventory again after replicatio
 
 Start disabled on every existing and new resource server. Enabling DCR requires an authorised administrator and a
 nonempty scope ceiling. The parent supplies the default access-token audience. An authorization request can select one
-exact URI from the parent's [resource indicator allowlist](../../integrations/oauth2.md#resource-indicators). The grant
-retains that URI through code exchange and refresh, and introspection reports it as the access-token audience. The
-registration endpoint resolves the parent from its URL and server configuration. A known registration URL stays
-unavailable while its parent's DCR policy is disabled.
+or more exact entries from the parent's [resource allowlist](../../integrations/oauth2.md#resource-indicators). The
+grant retains them through code exchange and refresh, where the client can ask for an access token for only some of
+them. Introspection reports those as the access-token audience. The registration endpoint resolves the parent from its
+URL and server configuration. A known registration URL stays unavailable while its parent's DCR policy is disabled.
 
 The existing `oauth2_public_post` in `server/core/src/https/v1_oauth2.rs` creates a resource server and account through
 the administrative entry API. Keep that API privileged. Registration issues only a self-contained client ID. The caller
@@ -598,7 +598,7 @@ returns a distinct step. A client that does not understand this step must stop.
   "scopes": ["email", "openid", "read"],
   "pii_scopes": ["email", "email_verified"],
   "background_access": true,
-  "resource": null,
+  "resources": [],
   "consent_token": "..."
 }
 ```
@@ -608,10 +608,10 @@ interrupted, discard the previous decision and resume the transaction for the co
 
 Display the application label as unverified text. It may be null. The registration UUID identifies this installation's
 registration and conveys no trust. Derive background access from the selected profile and explain it before approval.
-Show `resource`, which is the audience of the access token, unless it is null.
-Keep the consent token in memory and send only `{"consent_token":"..."}` to `_permit` or `_reject`. A token belongs to
-exactly one transaction, registration, person and login session. The bearer API and the old web views cannot decide a
-browser transaction. Starting a new authorisation after a lost response requires explicit consent again.
+Show `resources`, which are the audiences of the access token, unless there are none. Keep the consent token in memory
+and send only `{"consent_token":"..."}` to `_permit` or `_reject`. A token belongs to exactly one transaction,
+registration, person and login session. The bearer API and the old web views cannot decide a browser transaction.
+Starting a new authorisation after a lost response requires explicit consent again.
 
 The signed transaction creation time determines whether the registration could start that authorisation. The existing
 15-minute transaction, five-minute consent and 4096-byte cookie limits still apply. The server rechecks registration and

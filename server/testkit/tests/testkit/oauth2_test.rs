@@ -10,8 +10,9 @@ use kanidm_proto::{
     internal::Oauth2ClaimMapJoin,
     oauth2::{
         AccessTokenIntrospectRequest, AccessTokenIntrospectResponse, AccessTokenRequest,
-        AccessTokenResponse, AccessTokenType, ClientPostAuth, GrantTypeReq, OAuth2RFC9068Token,
-        OAuth2RFC9068TokenExtensions, OidcDiscoveryResponse, TokenRevokeRequest,
+        AccessTokenResponse, AccessTokenType, Audience, ClientPostAuth, GrantTypeReq,
+        OAuth2RFC9068Token, OAuth2RFC9068TokenExtensions, OidcDiscoveryResponse,
+        TokenRevokeRequest,
     },
 };
 use kanidmd_core::config::ServerRole;
@@ -429,7 +430,7 @@ async fn test_oauth2_openid_basic_flow_impl(
     assert!(tir.iat.is_some());
     assert!(tir.nbf.is_some());
     assert!(tir.sub.is_some());
-    assert_eq!(tir.aud.as_deref(), Some(TEST_INTEGRATION_RS_ID));
+    assert_eq!(tir.aud, Some(TEST_INTEGRATION_RS_ID.into()));
     assert!(tir.iss.is_some());
     assert!(!tir.jti.to_string().is_empty());
 
@@ -600,6 +601,7 @@ async fn test_oauth2_openid_basic_flow_impl(
 async fn static_resource_indicator_restricts_access_token_audience(rsclient: &KanidmClient) {
     const RESOURCE: &str = "imaps://mail.example.com";
     const OTHER_RESOURCE: &str = "https://mail.example.com/jmap/";
+    const HOST: &str = "mail.example.com";
     const MAIL_SCOPE: &str = "urn:ietf:params:oauth:scope:mail";
 
     rsclient
@@ -701,7 +703,7 @@ async fn static_resource_indicator_restricts_access_token_audience(rsclient: &Ka
     let inspect = async |tokens: &AccessTokenResponse, signed_access_token: bool| {
         let claims = introspect(&tokens.access_token).await;
         assert!(claims.active);
-        assert_eq!(claims.aud.as_deref(), Some(RESOURCE));
+        assert_eq!(claims.aud, Some(RESOURCE.into()));
         assert_eq!(claims.client_id.as_deref(), Some(TEST_INTEGRATION_RS_ID));
         if let Some(id_token) = tokens.id_token.as_ref() {
             let unverified = OidcUnverified::from_str(id_token).unwrap();
@@ -712,7 +714,7 @@ async fn static_resource_indicator_restricts_access_token_audience(rsclient: &Ka
             let verified: OAuth2RFC9068Token<OAuth2RFC9068TokenExtensions> =
                 verifier.verify(&compact).unwrap().from_json().unwrap();
             assert_eq!(compact.header().typ.as_deref(), Some("at+jwt"));
-            assert_eq!(verified.aud, RESOURCE);
+            assert_eq!(verified.aud, RESOURCE.into());
             assert_eq!(verified.client_id, TEST_INTEGRATION_RS_ID);
         }
     };
@@ -741,7 +743,7 @@ async fn static_resource_indicator_restricts_access_token_audience(rsclient: &Ka
             ])
             .await;
         assert_eq!(consent["step"], "consent");
-        assert_eq!(consent["resource"], RESOURCE);
+        assert_eq!(consent["resources"], serde_json::json!([RESOURCE]));
         let code = callback
             .query_pairs()
             .find(|(name, _)| name == "code")
@@ -851,7 +853,7 @@ async fn static_resource_indicator_restricts_access_token_audience(rsclient: &Ka
     let mut form = [
         ("grant_type", "client_credentials"),
         ("scope", MAIL_SCOPE),
-        ("resource", "mail.example.com"),
+        ("resource", HOST),
     ];
     let response = send_token(&form).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -868,6 +870,94 @@ async fn static_resource_indicator_restricts_access_token_audience(rsclient: &Ka
     assert!(tokens.id_token.is_none());
     assert_eq!(tokens.scope, BTreeSet::from([MAIL_SCOPE.to_string()]));
     inspect(&tokens, false).await;
+
+    // A host name only works once it is registered. In a signed token it is always in an array,
+    // because a string can be the name of an OAuth2 client.
+    rsclient
+        .idm_oauth2_client_add_resource(TEST_INTEGRATION_RS_ID, HOST)
+        .await
+        .unwrap();
+    let both = Audience::Many(vec![OTHER_RESOURCE.to_string(), HOST.to_string()]);
+    let pkce = PkceS256Secret::default();
+    let challenge = general_purpose::URL_SAFE_NO_PAD.encode(pkce.to_challenge());
+    let code_verifier = pkce.to_verifier();
+    let (consent, callback) = Window::with_token(&browser, &person_token)
+        .give_consent(&[
+            ("response_type", "code"),
+            ("client_id", TEST_INTEGRATION_RS_ID),
+            ("redirect_uri", TEST_INTEGRATION_RS_REDIRECT_URL),
+            ("scope", MAIL_SCOPE),
+            ("resource", HOST),
+            ("resource", OTHER_RESOURCE),
+            ("resource", HOST),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+        ])
+        .await;
+    assert_eq!(
+        consent["resources"],
+        serde_json::json!([OTHER_RESOURCE, HOST])
+    );
+    let code = callback
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .unwrap()
+        .1;
+    let mut tokens: AccessTokenResponse = send_token(&[
+        ("grant_type", "authorization_code"),
+        ("code", code.as_ref()),
+        ("redirect_uri", TEST_INTEGRATION_RS_REDIRECT_URL),
+        ("code_verifier", code_verifier.as_str()),
+    ])
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    for (requested, signed, introspected) in [
+        (None, both.clone(), both.clone()),
+        (
+            Some(HOST),
+            Audience::Many(vec![HOST.to_string()]),
+            HOST.into(),
+        ),
+        (
+            Some(OTHER_RESOURCE),
+            OTHER_RESOURCE.into(),
+            OTHER_RESOURCE.into(),
+        ),
+        (None, both.clone(), both),
+    ] {
+        let refresh = tokens.refresh_token.unwrap();
+        let mut form = vec![
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh.as_str()),
+        ];
+        form.extend(requested.map(|resource| ("resource", resource)));
+        let response = send_token(&form).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        tokens = response.json().await.unwrap();
+        let compact = JwsCompact::from_str(&tokens.access_token).unwrap();
+        let verified: OAuth2RFC9068Token<OAuth2RFC9068TokenExtensions> =
+            verifier.verify(&compact).unwrap().from_json().unwrap();
+        assert_eq!(verified.aud, signed);
+        let claims = introspect(&tokens.access_token).await;
+        assert!(claims.active);
+        assert_eq!(claims.aud, Some(introspected));
+    }
+
+    // The rest of the audience stays when an administrator removes a part of it.
+    for (resource, audience) in [(OTHER_RESOURCE, Some(HOST.into())), (HOST, None)] {
+        rsclient
+            .idm_oauth2_client_remove_resource(TEST_INTEGRATION_RS_ID, resource)
+            .await
+            .unwrap();
+        let claims = introspect(&tokens.access_token).await;
+        assert_eq!(claims.active, audience.is_some());
+        assert_eq!(claims.aud, audience);
+    }
 }
 
 /// Test an OAuth 2.0/OpenID confidential client Authorisation Code flow, with

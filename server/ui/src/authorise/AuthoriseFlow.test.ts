@@ -60,6 +60,7 @@ const consent =
         scopes,
         pii_scopes: [],
         email: scopes.includes("email") ? (EMAILS.get(current.uuid) ?? null) : null,
+        resources: [],
         consent_token,
       },
       current,
@@ -73,15 +74,16 @@ const dynamic = {
   scopes: ["projects.read"],
   pii_scopes: [],
   background_access: false,
+  resources: [],
   consent_token: "first-token",
 };
-const consentTo = (resource: string | null | undefined) =>
+const consentTo = (resources: string[]) =>
   respondAs({
     step: "consent",
     scopes: [],
     pii_scopes: [],
     email: null,
-    resource,
+    resources,
     consent_token: "t",
   });
 const redirect = respond({ step: "redirect", location: LOCATION });
@@ -159,7 +161,7 @@ describe("the first step", () => {
     expect(flow.getState().step).toEqual({
       name: "consent",
       account: idOf(ALICE),
-      resource: null,
+      resources: [],
       seen: ["name", "email"],
       other: ["read"],
       email: "alice@mail.example",
@@ -174,7 +176,7 @@ describe("the first step", () => {
     expect(flow.getState().step).toEqual({
       name: "consent",
       account: idOf(BOB),
-      resource: null,
+      resources: [],
       seen: ["name", "groups"],
       other: [],
       email: null,
@@ -231,7 +233,7 @@ describe("the first step", () => {
     expect(flow.getState().step).toEqual({
       name: "consent",
       account: idOf(BOB),
-      resource: null,
+      resources: [],
       seen: ["name", "email", "groups"],
       other: [],
       email: "bob@mail.example",
@@ -310,12 +312,15 @@ describe("dynamic consent", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, null, "https://api.example/v1"])("the resource is %s", async (resource) => {
-    for (const step of [respondAs({ ...dynamic, resource }), consentTo(resource)]) {
-      const flow = await begin(step);
-      expect(flow.getState().step).toMatchObject({ resource: resource ?? null });
-    }
-  });
+  it.each([[[]], [["https://api.example/v1"]], [["https://mail.example/jmap", "mail.example"]]])(
+    "the resources are %j",
+    async (resources) => {
+      for (const step of [respondAs({ ...dynamic, resources }), consentTo(resources)]) {
+        const flow = await begin(step);
+        expect(flow.getState().step).toMatchObject({ resources });
+      }
+    },
+  );
 
   it("a decision for a previous step cannot approve a replacement", async () => {
     const flow = await begin(respond(dynamic));

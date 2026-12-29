@@ -235,8 +235,8 @@ pub struct Grant {
     /// The name that the application chose for itself.
     pub unverified_label: Option<String>,
     pub scopes: BTreeSet<String>,
-    /// The resource URI authorised for this grant. Absent for the default audience.
-    pub resource: Option<String>,
+    /// The resources authorised for this grant. Empty for the default audience.
+    pub resources: BTreeSet<String>,
     pub state: GrantState,
     pub authorised_at: i64,
     /// When tokens were last issued. This doesn't show when they were used.

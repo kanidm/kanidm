@@ -321,10 +321,10 @@ struct Pair {
     request: AccessTokenRequest,
 }
 async fn pair() -> Pair {
-    pair_with_resource(None).await
+    pair_with_resources(&[]).await.0
 }
 
-async fn pair_with_resource(resource: Option<&str>) -> Pair {
+async fn pair_with_resources(resources: &[&str]) -> (Pair, Fixture) {
     let a = fixture_server().await;
     let fixture = Fixture::initialise(&a, duration_from_epoch_now()).await;
     let b = fixture_server().await;
@@ -333,20 +333,19 @@ async fn pair_with_resource(resource: Option<&str>) -> Pair {
         .enable_and_register(&a, duration_from_epoch_now())
         .await;
     let now = duration_from_epoch_now();
-    let request = match resource {
-        Some(resource) => {
-            fixture
-                .bound_request_for_resource(&a, &client, resource, now)
-                .await
-        }
-        None => fixture.bound_request(&a, &client, now).await,
+    let request = if resources.is_empty() {
+        fixture.bound_request(&a, &client, now).await
+    } else {
+        fixture
+            .bound_request_for_resources(&a, &client, resources, now)
+            .await
     };
     replicate(&a, &b).await;
     let mut a = Node::new(a).await;
     let mut b = Node::new(b).await;
     a.start(&[&b]).await;
     b.start(&[&a]).await;
-    Pair { a, b, request }
+    (Pair { a, b, request }, fixture)
 }
 #[tokio::test]
 async fn public_http_challenges_and_consumes_once_over_real_pinned_tls() {
@@ -421,7 +420,7 @@ async fn public_http_challenges_and_consumes_once_over_real_pinned_tls() {
 #[tokio::test]
 async fn resource_audience_survives_relayed_code_and_refresh() {
     const RESOURCE: &str = "imaps://mail.example.com";
-    let Pair { a, b, request } = pair_with_resource(Some(RESOURCE)).await;
+    let (Pair { a, b, request }, _) = pair_with_resources(&[RESOURCE]).await;
     let key = TestKey::new();
     let (initial, nonce) = settle(&b, &request, &key).await;
     assert_eq!((a.executions(), b.attempts()), (2, 2));
@@ -461,8 +460,35 @@ async fn resource_audience_survives_relayed_code_and_refresh() {
             )
             .unwrap();
         assert!(result.active);
-        assert_eq!(result.aud.as_deref(), Some(RESOURCE));
+        assert_eq!(result.aud, Some(RESOURCE.into()));
     }
+}
+
+#[tokio::test]
+async fn relayed_code_does_not_restore_a_removed_resource() {
+    let resources = ["https://mail.example.com/jmap", "mail.example.com"];
+    let (pair, fixture) = pair_with_resources(&resources).await;
+    let Pair { a, b, mut request } = pair;
+    request.grant_type.set_resource_indicators(Vec::new());
+    // The owner doesn't know of this yet.
+    fixture
+        .set_resources(&b.idms, &resources[1..], duration_from_epoch_now())
+        .await;
+    let (tokens, _) = settle(&b, &request, &TestKey::new()).await;
+    assert_eq!((a.executions(), b.attempts()), (2, 2));
+
+    let mut read = a.idms.proxy_read().await.unwrap();
+    let result = read
+        .check_oauth2_token_introspect(
+            &kanidm_proto::oauth2::AccessTokenIntrospectRequest {
+                token: tokens.access_token,
+                token_type_hint: None,
+                client_post_auth: Default::default(),
+            },
+            duration_from_epoch_now(),
+        )
+        .unwrap();
+    assert_eq!(result.aud, Some(resources[1].into()));
 }
 
 #[tokio::test]

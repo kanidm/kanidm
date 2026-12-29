@@ -574,6 +574,7 @@ test.describe("advanced", () => {
     for (const [address, problem] of [
       ["", "Enter a full address"],
       ["mail.example.com:993", "Enter a full address"],
+      ["Mail.example.com", "its name in lowercase"],
       ["https://api.example.com/#a", "Leave out the #"],
     ] as const) {
       await field(page, "Address").fill(address);
@@ -601,11 +602,16 @@ test.describe("advanced", () => {
     );
     await button(page, "Remove").click();
     await expect(resources).toHaveText(["https://api.example.com/v1/Remove"]);
+    await button(page, "Add resource").click();
+    await field(page, "Address").fill("mail.example.com");
+    await button(page, "Add").click();
+    await expect(resources).toHaveCount(2);
     const path = `${API}/_attr/oauth2_rs_resource_indicators`;
     expect(api.directory.changes).toEqual([
       ["POST", path, ["https://api.example.com/v1"]],
       ["POST", path, ["https://api.example.com/v1/"]],
       ["DELETE", path, ["https://api.example.com/v1"]],
+      ["POST", path, ["mail.example.com"]],
     ]);
   });
 

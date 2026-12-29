@@ -230,6 +230,17 @@ impl GrantTypeReq {
             Self::TokenExchange { .. } => &[],
         }
     }
+
+    /// Replace what [`Self::resource_indicators`] returns. A token exchange has none.
+    pub fn set_resource_indicators(&mut self, resources: Vec<String>) {
+        match self {
+            Self::AuthorizationCode { resource, .. }
+            | Self::RefreshToken { resource, .. }
+            | Self::ClientCredentials { resource, .. }
+            | Self::DeviceCode { resource, .. } => *resource = resources,
+            Self::TokenExchange { .. } => {}
+        }
+    }
 }
 
 /// An Access Token request. This requires a set of grant-type parameters to satisfy the request.
@@ -271,6 +282,22 @@ impl From<GrantTypeReq> for AccessTokenRequest {
     }
 }
 
+/// The recipients of an access token, which are one string or an array of them in both a JWT
+/// ([RFC 7519 section 4.1.3](https://www.rfc-editor.org/rfc/rfc7519#section-4.1.3)) and an
+/// introspection response ([RFC 7662 section 2.2](https://www.rfc-editor.org/rfc/rfc7662#section-2.2)).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum Audience {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl From<&str> for Audience {
+    fn from(audience: &str) -> Self {
+        Audience::One(audience.to_string())
+    }
+}
+
 #[derive(Serialize, Debug, Clone, Deserialize)]
 #[skip_serializing_none]
 pub struct OAuth2RFC9068Token<V>
@@ -282,7 +309,7 @@ where
     /// Unique id of the subject
     pub sub: Uuid,
     /// Audience of the access token
-    pub aud: String,
+    pub aud: Audience,
     /// Expiry in UTC epoch seconds
     pub exp: i64,
     /// Not valid before.
@@ -471,7 +498,7 @@ pub struct AccessTokenIntrospectResponse {
     pub iat: Option<i64>,
     pub nbf: Option<i64>,
     pub sub: Option<String>,
-    pub aud: Option<String>,
+    pub aud: Option<Audience>,
     pub iss: Option<String>,
     // JWT ID <https://www.rfc-editor.org/rfc/rfc7519#section-4.1.7> set to session ID
     pub jti: Uuid,
@@ -693,7 +720,8 @@ pub struct OidcDiscoveryResponse {
     /// RFC 9207 §3. This describes the issuer as a whole, across all clients.
     pub authorization_response_iss_parameter_supported: Option<bool>,
     pub scopes_supported: Option<Vec<String>>,
-    /// HTTPS resource identifiers advertised under RFC 9728 Section 4.
+    /// HTTPS resource identifiers advertised under RFC 9728 Section 4, and the host names that an
+    /// administrator registered for protocols such as IMAP and SMTP.
     pub protected_resources: Option<Vec<String>>,
     // https://datatracker.ietf.org/doc/html/rfc6749#section-3.1.1
     pub response_types_supported: Vec<ResponseType>,
@@ -780,7 +808,8 @@ pub struct Oauth2Rfc8414MetadataResponse {
     pub authorization_response_iss_parameter_supported: Option<bool>,
 
     pub scopes_supported: Option<Vec<String>>,
-    /// HTTPS resource identifiers advertised under RFC 9728 Section 4.
+    /// HTTPS resource identifiers advertised under RFC 9728 Section 4, and the host names that an
+    /// administrator registered for protocols such as IMAP and SMTP.
     pub protected_resources: Option<Vec<String>>,
 
     // For Oauth2 should be Code, Token.

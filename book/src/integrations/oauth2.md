@@ -369,10 +369,10 @@ Supplemental URLs are shown in the OAuth2 client configuration in the `oauth2_rs
 
 ## Resource indicators
 
-On domain level 1.14, an OAuth2 administrator can allow a service to request an access token for a
-specific resource using [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html). Configure each
-resource identifier the clients of this service will request. For example, for a service named
-`mail` that provides both JMAP and IMAP, run the commands for the endpoints it serves.
+On domain level 1.14, an OAuth2 administrator can allow a service to request an access token for specific resources
+using [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html). Configure each resource identifier the clients of this
+service will request. For example, for a service named `mail` that provides both JMAP and IMAP, run the commands for the
+endpoints it serves.
 
 ```shell
 kanidm system oauth2 add-resource mail https://mail.example.com/jmap
@@ -382,39 +382,42 @@ kanidm system oauth2 get mail
 
 In the web interface, these are under **Advanced** on the page of the OAuth2 client.
 
-Each requested `resource` must match one configured absolute URI character for character, including
-its path, port, case, and any trailing slash. For a network endpoint, include the scheme and
-double slash. For example, use `imaps://mail.example.com:993`. The string `mail.example.com:993`
-is a different, opaque URI whose scheme is `mail.example.com`. It has no host and will never
-match the IMAPS endpoint. Use fragment-free URIs without user information. A
-query is permitted when part of the resource identifier. Configure each additional endpoint
-identifier explicitly, including separate submission or other mail services when the client requests
-them. The setting is independent of redirect URLs and scope mappings.
+Each requested `resource` must match one configured identifier character for character, including its path, port, case,
+and any trailing slash. Most are absolute URIs. For a network endpoint, include the scheme and double slash. For
+example, use `imaps://mail.example.com:993`. The string `mail.example.com:993` is a different, opaque URI whose scheme
+is `mail.example.com`. It has no host and will never match the IMAPS endpoint. Use fragment-free URIs without user
+information. A query is permitted when part of the resource identifier. Configure each additional endpoint identifier
+explicitly, including separate submission or other mail services when the client requests them. The setting is
+independent of redirect URLs and scope mappings. For protocols such as IMAP, some mail clients ask for a [host
+name](#mail-servers) instead of a URI.
 
 An explicit resource indicator that a manually configured client previously sent without effect now requires an
 allowlist entry. Follow the [1.14 pilot upgrade steps](../server_updates.md#114-pilot-patch-level-4) before reopening
 client traffic.
 
-For the authorization-code flow, send one resource indicator in the authorization request. The
-code and refresh token retain the selected resource. Token requests can repeat that same value.
-Switching an older grant from its default audience to a specific resource requires fresh
-authorization. Kanidm does not remember consent for explicit resources across authorizations.
-When the service requires consent, `prompt=none` returns `interaction_required`.
+For the authorization-code flow, send one or more `resource` parameters in the authorization request. Kanidm refuses the
+whole request with `invalid_target` if any of them is not configured. The code and refresh token retain all of the
+approved resources. A token request can name some of these, and the access token is then only for those. This doesn't
+change the grant, so a later refresh can name others that were approved. A token request without `resource` gives an
+access token for all of them. A resource that was not approved is refused with `invalid_target`, even if it is
+configured. Adding a resource to an existing grant, or switching one from its default audience to a specific resource,
+requires fresh authorization. Kanidm does not remember consent for explicit resources across authorizations. When the
+service requires consent, `prompt=none` returns `interaction_required`.
 
-For client credentials, an authenticated client can send one configured resource indicator in the
-token request. The existing service-account token exchange continues to use its legacy audience
-rules.
+For client credentials, an authenticated client can send one or more configured resource indicators in the token
+request. The existing service-account token exchange continues to use its legacy audience rules.
 
-Access tokens issued for an explicit resource report it as their audience during introspection and
-in JWT access tokens. Configure each receiving service to verify its intended audience. A grant
-without a resource indicator keeps its default audience.
-OpenID Connect UserInfo rejects access tokens with an explicit audience for a different service.
+Access tokens issued for an explicit resource report it as their audience during introspection and in JWT access tokens.
+For one resource, `aud` is a string, and for several it is an array of strings. In a JWT access token, a host name is
+always in an array. A service has to accept both forms, and check that its own identifier is one of the values. Any
+service in the audience can use the token at the others. If the services don't trust each other, the client should ask
+for a separate access token for each of them. Configure each receiving service to verify its intended audience. A grant
+without a resource indicator keeps its default audience. OpenID Connect UserInfo rejects access tokens with an explicit
+audience for a different service.
 
-Authorization server and OpenID Connect discovery advertise configured HTTPS resource identifiers in
-`protected_resources`. These metadata documents are public. Absolute URIs for other schemes can be
-configured for clients that already know the URI. Bare hostnames from the
-[draft OAuth profile for mail](https://datatracker.ietf.org/doc/html/draft-ietf-mailmaint-oauth-public-08#section-3.3.1)
-are outside the RFC 8707 URI format accepted by Kanidm. See
+Authorization server and OpenID Connect discovery advertise configured HTTPS resource identifiers and host names in
+`protected_resources`. These metadata documents are public. Absolute URIs for other schemes can be configured for
+clients that already know the URI, but are not advertised. See
 [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html#section-4) for the discovery field.
 
 Remove a resource using its configured spelling.
@@ -423,9 +426,14 @@ Remove a resource using its configured spelling.
 kanidm system oauth2 remove-resource mail imaps://mail.example.com:993
 ```
 
-After the change reaches an issuing replica, that replica rejects code redemption and refresh for the removed resource
-and reports its issued access tokens as inactive on introspection. A resource server that validates a JWT access token
-offline can still accept it until expiry. Re-adding the same URI can make unexpired grants usable again.
+After the change reaches an issuing replica, that replica rejects code redemption and refresh for the removed resource,
+and introspection no longer reports it as an audience. If a grant or access token also has other resources that are
+still configured, it continues to work for those. If none is left, the replica refuses the grant and reports the access
+token as inactive. It never falls back to the default audience. A resource server that validates a JWT access token
+offline can still accept it until expiry. Re-adding the same URI can make unexpired grants usable again. A grant that
+was exchanged or renewed for its other resources meanwhile doesn't get the removed one back, unless it is bound to a key
+with DPoP. Its refresh token isn't renewed, and ends at a fixed time after the approval. Access tokens from before the
+removal can also be valid for the resource again until they expire.
 
 To revoke a manually configured client's OAuth2 session, send an unexpired access or refresh token from that session as
 a form field named `token` in a `POST` to the discovery document's `revocation_endpoint` (`/oauth2/token/revoke`).
@@ -439,11 +447,46 @@ If you cannot verify revocation, keep the URI removed until all affected tokens 
 with client-specific lifetimes. Start the wait once all issuing replicas have applied the removal. Also let any
 pending consent requests and authorization codes for that resource expire before re-adding the URI.
 
-The equivalent administrative API appends or removes a JSON array of URI strings using
-`POST` or `DELETE` on `/v1/oauth2/{name}/_attr/oauth2_rs_resource_indicators`.
+The equivalent administrative API appends or removes a JSON array of strings using `POST` or `DELETE` on
+`/v1/oauth2/{name}/_attr/oauth2_rs_resource_indicators`.
 
 An explicit remigration that reapplies the built-in OAuth2 administration profiles restores their
 resource indicator permissions.
+
+### Mail servers
+
+The
+[draft OAuth profile for mail](https://datatracker.ietf.org/doc/html/draft-ietf-mailmaint-oauth-public-08#section-3.3.1)
+identifies JMAP, CalDAV and CardDAV servers by an HTTPS address, and servers for IMAP, POP3, ManageSieve and SMTP
+submission by their host name alone. A host name is not a URI, so RFC 8707 doesn't have this form. Kanidm only accepts
+one that an administrator has configured. For a server that has all of these protocols on `mail.example.com`:
+
+```shell
+kanidm system oauth2 add-resource mail https://mail.example.com/jmap
+kanidm system oauth2 add-resource mail https://mail.example.com/dav/cal
+kanidm system oauth2 add-resource mail https://mail.example.com/dav/card
+kanidm system oauth2 add-resource mail mail.example.com
+```
+
+> [!IMPORTANT]
+>
+> [Upgrade every replica](../server_updates.md#host-names-and-several-resources) before you add a host name.
+
+Enter a host name in lowercase and without a scheme, port or final dot. For an internationalised name, use the form with
+`xn--`. IP addresses, wildcards and names with a single label are not accepted. The host name covers every non-HTTP
+protocol and port on that server. If these are on different hosts, add each host name.
+
+An OAuth2 client can't have its own name as a resource. Tokens without a resource have the name of the client as their
+audience, and the mail server couldn't tell the two apart. If the client is called `mail.example.com`, rename it first.
+
+`mail.example.com` and `https://mail.example.com` are different resources, and configuring one doesn't allow the other.
+A path isn't implied either. The profile describes how a client finds the entry in `protected_resources` that covers the
+address of a server, for example `https://mail.example.com/jmap` for `https://mail.example.com/jmap/session`. The client
+then sends that entry as `resource`. Kanidm compares what it receives with the configured entries character for
+character, so `https://mail.example.com/jmap/session` is refused unless it is configured too.
+
+A mail server has to accept the audiences that you configure. See [Stalwart](oauth2/examples.md#stalwart) for an
+example.
 
 ## Short names
 

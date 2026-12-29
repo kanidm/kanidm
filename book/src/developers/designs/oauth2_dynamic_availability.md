@@ -338,10 +338,12 @@ refresh for this profile. Its
 [non-HTTP rules](https://datatracker.ietf.org/doc/html/draft-ietf-mailmaint-oauth-public-08#section-7.4) allow bearer
 access with key-bound refresh. Keep the draft 06 test baseline until a separate revision review. The 1.14 pilot at patch
 level 4 supports [RFC 8707 resource indicators](../../integrations/oauth2.md#resource-indicators) for dynamically
-registered and manually configured clients. When a client requests a configured absolute URI, the authorisation code
-and refresh token carry it forward as the access token audience. Requests without an explicit resource keep the default
-audience. A manually configured client that previously sent a `resource` value without effect now needs a matching
-allowlist entry. Validate native clients and the receiving mail server separately before advertising interoperability.
+registered and manually configured clients. A later build adds the
+[host names](../../integrations/oauth2.md#mail-servers) of this draft, and several resources in one grant. The
+authorisation code and refresh token carry the configured resources that a client requests forward as the access token
+audience. Requests without an explicit resource keep the default audience. A manually configured client that previously
+sent a `resource` value without effect now needs a matching allowlist entry. Validate native clients and the receiving
+mail server separately before advertising interoperability.
 
 - A client without DPoP support may still use an explicitly advertised interactive profile when it can operate without
   refresh. Do not advertise background access that it cannot obtain. Use an existing manual OAuth integration as a

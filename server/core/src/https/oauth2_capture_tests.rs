@@ -876,7 +876,7 @@ async fn approved_resource_survives_browser_continuation_and_code_exchange() {
     let client = http.register(DynamicProfile::Interactive).await;
     let resource = "imaps://mail.example.com";
     http.fixture
-        .set_resource(&http.server, resource, duration_from_epoch_now())
+        .set_resources(&http.server, &[resource], duration_from_epoch_now())
         .await;
 
     let target = serde_urlencoded::to_string([("resource", resource)]).unwrap();
@@ -884,7 +884,7 @@ async fn approved_resource_survives_browser_continuation_and_code_exchange() {
         .browser_begin(&http.request(&client), &format!("&{target}"))
         .await;
     let consent: JsonValue = http.next(&tx, &cookie).await.json().await.unwrap();
-    assert_eq!(consent["resource"], resource);
+    assert_eq!(consent["resources"], json!([resource]));
     let permit = http
         .decision(
             &tx,
@@ -916,7 +916,7 @@ async fn approved_resource_survives_browser_continuation_and_code_exchange() {
         )
         .unwrap();
     assert!(result.active);
-    assert_eq!(result.aud.as_deref(), Some(resource));
+    assert_eq!(result.aud, Some(resource.into()));
 }
 
 #[tokio::test]

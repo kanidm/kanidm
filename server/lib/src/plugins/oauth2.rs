@@ -21,31 +21,72 @@ impl Plugin for OAuth2 {
         cand: &mut Vec<Entry<EntryInvalid, EntryNew>>,
         _ce: &CreateEvent,
     ) -> Result<(), OperationError> {
+        if cand
+            .iter()
+            .any(|entry| own_name_as_resource(entry).is_some())
+        {
+            return Err(own_name_error());
+        }
         Self::modify_inner(qs, cand)
     }
 
     #[instrument(level = "debug", name = "oauth2_pre_modify", skip_all)]
     fn pre_modify(
         qs: &mut QueryServerWriteTransaction,
-        _pre_cand: &[Arc<EntrySealedCommitted>],
+        pre_cand: &[Arc<EntrySealedCommitted>],
         cand: &mut Vec<Entry<EntryInvalid, EntryCommitted>>,
         _me: &ModifyEvent,
     ) -> Result<(), OperationError> {
+        Self::check_own_name(pre_cand, cand)?;
         Self::modify_inner(qs, cand)
     }
 
     #[instrument(level = "debug", name = "oauth2_pre_batch_modify", skip_all)]
     fn pre_batch_modify(
         qs: &mut QueryServerWriteTransaction,
-        _pre_cand: &[Arc<EntrySealedCommitted>],
+        pre_cand: &[Arc<EntrySealedCommitted>],
         cand: &mut Vec<Entry<EntryInvalid, EntryCommitted>>,
         _me: &BatchModifyEvent,
     ) -> Result<(), OperationError> {
+        Self::check_own_name(pre_cand, cand)?;
         Self::modify_inner(qs, cand)
     }
 }
 
+/// The name of a client that is also one of its resources. The name is the audience of tokens
+/// without a resource. A service must be able to tell these from the ones that somebody authorised
+/// for its host name.
+fn own_name_as_resource<VALID, STATE>(entry: &Entry<VALID, STATE>) -> Option<&str> {
+    let resources = entry
+        .get_ava_set(Attribute::OAuth2RsResourceIndicators)?
+        .as_resource_indicator_set()?;
+    entry
+        .get_ava_single_iname(Attribute::Name)
+        .filter(|name| resources.contains(*name))
+}
+
+fn own_name_error() -> OperationError {
+    let message = "An OAuth2 client can't have its own name as a resource";
+    admin_error!("{message}");
+    OperationError::InvalidAttribute(message.to_string())
+}
+
 impl OAuth2 {
+    /// Two replicas can each make half of this change. The client then ignores the resource, but
+    /// must still be able to store sessions.
+    fn check_own_name(
+        pre_cand: &[Arc<EntrySealedCommitted>],
+        cand: &[Entry<EntryInvalid, EntryCommitted>],
+    ) -> Result<(), OperationError> {
+        if pre_cand.iter().zip(cand).any(|(pre, post)| {
+            let name = own_name_as_resource(post);
+            name.is_some() && name != own_name_as_resource(pre)
+        }) {
+            return Err(own_name_error());
+        }
+        Ok(())
+    }
+
     fn modify_inner<T: Clone>(
         qs: &mut QueryServerWriteTransaction,
         cand: &mut [Entry<EntryInvalid, T>],
@@ -256,5 +297,65 @@ mod tests {
                 assert!(e.get_ava_single_secret(Attribute::OAuth2RsBasicSecret) != Some("12345"));
             }
         );
+    }
+
+    #[qs_test]
+    async fn test_name_is_not_a_resource(server: &QueryServer) {
+        let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+        let uuid = Uuid::new_v4();
+        let client = |name: &str, resource: &str, uuid| {
+            entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::Account.to_value()),
+                (
+                    Attribute::Class,
+                    EntryClass::OAuth2ResourceServer.to_value()
+                ),
+                (
+                    Attribute::Class,
+                    EntryClass::OAuth2ResourceServerPublic.to_value()
+                ),
+                (Attribute::Uuid, Value::Uuid(uuid)),
+                (Attribute::Name, Value::new_iname(name)),
+                (Attribute::DisplayName, Value::new_utf8s(name)),
+                (
+                    Attribute::OAuth2RsOriginLanding,
+                    Value::new_url_s("https://demo.example.com").unwrap()
+                ),
+                (
+                    Attribute::OAuth2RsResourceIndicators,
+                    Value::ResourceIndicator(resource.to_string())
+                )
+            )
+        };
+        let refused = |result| assert!(matches!(result, Err(OperationError::InvalidAttribute(_))));
+
+        refused(tx.internal_create(vec![client(
+            "mail.example.com",
+            "mail.example.com",
+            Uuid::new_v4(),
+        )]));
+        tx.internal_create(vec![client("mail", "mail.example.com", uuid)])
+            .unwrap();
+        // The host name is there first.
+        refused(tx.internal_modify_uuid(
+            uuid,
+            &ModifyList::new_purge_and_set(Attribute::Name, Value::new_iname("mail.example.com")),
+        ));
+        // The name is there first.
+        tx.internal_modify_uuid(
+            uuid,
+            &ModifyList::new_purge_and_set(Attribute::Name, Value::new_iname("imap.example.com")),
+        )
+        .unwrap();
+        let add = |resource: &str| {
+            ModifyList::new_append(
+                Attribute::OAuth2RsResourceIndicators,
+                Value::ResourceIndicator(resource.to_string()),
+            )
+        };
+        refused(tx.internal_modify_uuid(uuid, &add("imap.example.com")));
+        tx.internal_modify_uuid(uuid, &add("https://imap.example.com"))
+            .unwrap();
     }
 }

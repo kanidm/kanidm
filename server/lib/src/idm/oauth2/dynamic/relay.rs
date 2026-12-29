@@ -25,10 +25,20 @@ pub enum RoutingTarget {
 
 /// Opaque evidence of local validation, never accepted by the token executor.
 #[derive(Debug)]
-pub struct RoutingCandidate(RoutingTarget);
+pub struct RoutingCandidate {
+    target: RoutingTarget,
+    resources: Option<Vec<String>>,
+}
 impl RoutingCandidate {
     pub fn target(&self) -> &RoutingTarget {
-        &self.0
+        &self.target
+    }
+
+    /// What is left of the grant, if the request doesn't name a resource and one is already removed
+    /// here. The request that is relayed must name these, as the owner may not know that yet.
+    /// Otherwise the owner decides, which can know of a removal that this replica doesn't.
+    pub fn resources(&self) -> Option<&[String]> {
+        self.resources.as_deref()
     }
 }
 
@@ -86,7 +96,7 @@ impl IdmServerProxyReadTransaction<'_> {
         ct: Duration,
     ) -> Preparation {
         self.routing_candidate(auth, request, headers, ct)
-            .map(|target| Preparation::Relay(RoutingCandidate(target)))
+            .map(Preparation::Relay)
             .unwrap_or(Preparation::ExecuteLocal)
     }
 
@@ -96,7 +106,7 @@ impl IdmServerProxyReadTransaction<'_> {
         request: &AccessTokenRequest,
         headers: &[Vec<u8>],
         ct: Duration,
-    ) -> Option<RoutingTarget> {
+    ) -> Option<RoutingCandidate> {
         if !public_auth(auth) || request.client_post_auth.client_secret.is_some() {
             return None;
         }
@@ -124,7 +134,16 @@ impl IdmServerProxyReadTransaction<'_> {
         if requirement.jkt().is_some_and(|jkt| jkt != verified.jkt) {
             return None;
         }
-        match token {
+        let resources = if request.grant_type.resource_indicators().is_empty() {
+            server
+                .current_resource(live.grant.resource.as_ref())
+                .ok()?
+                .filter(|left| live.grant.resource.as_ref() != Some(left))
+                .map(|left| BTreeSet::from(left).into_iter().collect())
+        } else {
+            None
+        };
+        let target = match token {
             TokenProof::Code(code) => {
                 // Used and legacy codes stay local, preserving baseline accounting.
                 if !live.grant.pending
@@ -133,10 +152,10 @@ impl IdmServerProxyReadTransaction<'_> {
                 {
                     return None;
                 }
-                Some(RoutingTarget::Code {
+                RoutingTarget::Code {
                     server: route.writer,
                     approval_process: code.approval_process,
-                })
+                }
             }
             TokenProof::Refresh(token, requested) => {
                 let binding = live.grant.binding?;
@@ -150,9 +169,10 @@ impl IdmServerProxyReadTransaction<'_> {
                 {
                     return None;
                 }
-                Some(RoutingTarget::Refresh { nonce })
+                RoutingTarget::Refresh { nonce }
             }
-        }
+        };
+        Some(RoutingCandidate { target, resources })
     }
 }
 
