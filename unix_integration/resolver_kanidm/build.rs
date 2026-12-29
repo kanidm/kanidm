@@ -38,7 +38,7 @@ fn main() {
         generate_to(
             shell,
             &mut KanidmUnixParser::command(),
-            "kanidm_unix",
+            "kanidm-unix",
             comp_dir.clone(),
         )
         .ok();
