@@ -1201,8 +1201,8 @@ test.describe("one rule", () => {
     await page.goto(RULE_PATH);
     await button(page, "Approve again").click();
     const unlocking = dialog(page, "Unlock editing");
-    await unlocking.getByLabel("Authenticator code").fill(CODE);
     await unlocking.getByLabel("Password").fill(PASSWORD);
+    await unlocking.getByLabel("Authenticator code").fill(CODE);
     mail.revision = OLD_RULE;
     mail.rules[STAFF_RULE]!.primary = { Template: "{name}@example.org" };
     await unlocking.getByRole("button", { name: "Unlock", exact: true }).click();
@@ -1892,8 +1892,8 @@ test.describe("permission", () => {
     await page.goto(pathOf(MAIL));
     await button(page, "Pause").click();
     const unlocking = dialog(page, "Unlock editing");
-    await unlocking.getByLabel("Authenticator code").fill(CODE);
     await unlocking.getByLabel("Password").fill(PASSWORD);
+    await unlocking.getByLabel("Authenticator code").fill(CODE);
     await unlocking.getByRole("button", { name: "Unlock", exact: true }).click();
     await expect(toast(page, "You don't have permission to do this.")).toBeVisible();
     await expect(button(page, "Pause")).toHaveCount(0);
@@ -2221,8 +2221,8 @@ test.describe("allowed domains", () => {
     await expect(review(page)).not.toContainText("You can't see everybody");
     await inDialog(page, "Change").click();
     const unlocking = dialog(page, "Unlock editing");
-    await unlocking.getByLabel("Authenticator code").fill(CODE);
     await unlocking.getByLabel("Password").fill(PASSWORD);
+    await unlocking.getByLabel("Authenticator code").fill(CODE);
     await unlocking.getByRole("button", { name: "Unlock", exact: true }).click();
     await expect(unlocking).toHaveCount(0);
     await expect(review(page)).toContainText("Addednew.test");
@@ -2353,8 +2353,8 @@ test.describe("allowed domains", () => {
       await expect(dialog(page)).toContainText("Editing has locked again.");
       await inDialog(page, action).click();
       const unlocking = dialog(page, "Unlock editing");
-      await unlocking.getByLabel("Authenticator code").fill(CODE);
       await unlocking.getByLabel("Password").fill(PASSWORD);
+      await unlocking.getByLabel("Authenticator code").fill(CODE);
       await unlocking.getByRole("button", { name: "Unlock", exact: true }).click();
       await expect(unlocking).toHaveCount(0);
     };

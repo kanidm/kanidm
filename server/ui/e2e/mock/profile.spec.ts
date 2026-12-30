@@ -20,8 +20,8 @@ const alert = (page: Page) => page.getByRole("main").getByRole("alert");
 /** Unlock in the dialog that is open. */
 async function unlock(page: Page) {
   const dialog = page.getByRole("dialog", { name: "Unlock editing" });
-  await dialog.getByLabel("Authenticator code").fill(CODE);
   await dialog.getByLabel("Password").fill(PASSWORD);
+  await dialog.getByLabel("Authenticator code").fill(CODE);
   await dialog.getByRole("button", { name: "Unlock", exact: true }).click();
   await expect(dialog).toHaveCount(0);
 }

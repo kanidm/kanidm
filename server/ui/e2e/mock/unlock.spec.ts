@@ -44,16 +44,18 @@ async function expectPageUnchanged(page: Page) {
   await expect(page.locator("#unsaved")).toHaveValue("Unsaved text");
 }
 
-test("code and password, with the keyboard only", async ({ page, api }) => {
+test("password and code, with the keyboard only", async ({ page, api }) => {
   await markPage(page);
   await expect(announcement(page)).toBeEmpty();
   await unlock(page).focus();
   await page.keyboard.press("Enter");
-  await expect(dialog(page)).toHaveAccessibleDescription(/^Confirm it's you with your code/);
-  await expect(code(page)).toBeFocused();
-  await page.keyboard.type(CODE);
-  await page.keyboard.press("Tab");
+  await expect(dialog(page)).toHaveAccessibleDescription(
+    /^Confirm it's you with your password and code/,
+  );
+  await expect(password(page)).toBeFocused();
   await page.keyboard.type(PASSWORD);
+  await page.keyboard.press("Tab");
+  await page.keyboard.type(CODE);
   await page.keyboard.press("Enter");
 
   await expect(dialog(page)).toHaveCount(0);
@@ -249,20 +251,20 @@ test("cancelled while trying again, before the password was sent", async ({ page
 test("wrong password, then right", async ({ page, api }) => {
   await markPage(page);
   await unlock(page).click();
-  await code(page).fill(CODE);
   await password(page).fill("wrong");
+  await code(page).fill(CODE);
   await page.keyboard.press("Enter");
-  const text = "The code or password is wrong. Check both, then try again.";
+  const text = "The password or code is wrong. Check both, then try again.";
   await expect(alert(page)).toHaveText(text);
   await expect(password(page)).toHaveAccessibleDescription(text);
-  await expect(code(page)).toBeFocused();
+  await expect(password(page)).toBeFocused();
   await expect(code(page)).toHaveValue("");
   await expect(password(page)).toHaveValue("");
   await expectPageUnchanged(page);
   expect(api.login.requests).toHaveLength(3);
 
-  await code(page).fill(CODE);
   await password(page).fill(PASSWORD);
+  await code(page).fill(CODE);
   await page.keyboard.press("Enter");
   await expect(dialog(page)).toHaveCount(0);
   await expect(page.getByRole("timer")).toBeVisible();
@@ -291,7 +293,7 @@ test("failures to begin", async ({ page, api }) => {
   await retry.click();
   await expect(alert(page)).toContainText("Can't reach the server");
   await retry.click();
-  await expect(code(page)).toBeFocused();
+  await expect(password(page)).toBeFocused();
   await expectPageUnchanged(page);
 });
 
@@ -342,7 +344,7 @@ test("another account that signed in before the dialog opened", async ({ page, a
 test("unlocked in another tab while the dialog is open", async ({ page, api }) => {
   await page.goto("/ui/");
   await unlock(page).click();
-  await expect(code(page)).toBeFocused();
+  await expect(password(page)).toBeFocused();
   api.session = json(unlockedSession());
   await page.evaluate(returnToPage);
   await expect(dialog(page)).toHaveCount(0);
@@ -367,10 +369,10 @@ for (const colorScheme of ["light", "dark"] as const) {
   test.describe(`accessibility in the ${colorScheme} theme`, () => {
     test.use({ colorScheme });
 
-    test("code and password", async ({ page }) => {
+    test("password and code", async ({ page }) => {
       await page.goto("/ui/");
       await unlock(page).click();
-      await expect(code(page)).toBeFocused();
+      await expect(password(page)).toBeFocused();
       await checkAccessibility(page);
       await submit(page).click();
       await expect(alert(page)).toHaveCount(2);

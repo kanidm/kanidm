@@ -19,8 +19,8 @@ const unlockButton = (page: Page) =>
 const timer = (page: Page) => page.getByRole("timer");
 
 async function submitCode(page: Page, code: string, password: string, submit: string) {
-  await field(page, "Authenticator code").fill(code);
   await field(page, "Password").fill(password);
+  await field(page, "Authenticator code").fill(code);
   await button(page, submit).click();
 }
 
@@ -79,7 +79,7 @@ test("password and code, and editing that locks again", async ({ page, accounts 
   await enterUsername(page, person.username);
   await button(page, "Use password and code").click();
   await submitCode(page, wrongCode(totpCode(person.totp)), person.password, "Sign in");
-  await expect(page.getByRole("alert")).toContainText("The code or password is wrong.");
+  await expect(page.getByRole("alert")).toContainText("The password or code is wrong.");
   await waitForLockout(page);
   await submitCode(page, totpCode(person.totp), person.password, "Sign in");
   await expectSignedIn(page, person.username);
@@ -103,8 +103,8 @@ test("password and backup code", async ({ page, accounts }) => {
   const submit = async () => {
     await enterUsername(page, person.username);
     await button(page, "Use password and backup code").click();
-    await field(page, "Backup code").fill(backupCode);
     await field(page, "Password").fill(person.password);
+    await field(page, "Backup code").fill(backupCode);
     await button(page, "Sign in").click();
   };
   await page.goto("/ui/");
@@ -116,7 +116,7 @@ test("password and backup code", async ({ page, accounts }) => {
   await page.getByRole("link", { name: "Sign in again" }).click();
   await submit();
   await expect(page.getByRole("alert")).toHaveText(
-    "The backup code or password is wrong. Each backup code works only once.",
+    "The password or backup code is wrong. Each backup code works only once.",
   );
 });
 

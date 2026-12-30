@@ -67,9 +67,9 @@ async function signIn(page: Page, name = "alice") {
 }
 
 async function enterCode(page: Page) {
-  await expect(page.getByLabel("Authenticator code")).toBeFocused();
-  await page.getByLabel("Authenticator code").fill(CODE);
+  await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByLabel("Authenticator code").fill(CODE);
   await page.keyboard.press("Enter");
 }
 
@@ -386,11 +386,11 @@ test.describe("signing in", () => {
     await username(page).fill("alice");
     await page.keyboard.press("Enter");
     await button(page, "Use password and code").click();
-    await page.getByLabel("Authenticator code").fill(CODE);
     await page.getByLabel("Password", { exact: true }).fill("wrong");
+    await page.getByLabel("Authenticator code").fill(CODE);
     await page.keyboard.press("Enter");
     await expect(alert(page)).toHaveText(
-      "The code or password is wrong. Check both, then try again.",
+      "The password or code is wrong. Check both, then try again.",
     );
     expect(actions(api.authorise)).toEqual(["_next"]);
     await enterCode(page);
@@ -459,16 +459,21 @@ test.describe("verifying", () => {
     await enterCode(page);
     await expect(alert(page)).toContainText("Forgejo still needs you to sign in. Try again.");
     await expect(page.getByLabel("Authenticator code")).toHaveValue("");
-    await expect(page.getByLabel("Authenticator code")).toBeFocused();
+    await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
   });
 
   test("lost answer to the password", async ({ page, api }) => {
     await page.goto(PAGE);
-    await expect(page.getByLabel("Authenticator code")).toBeFocused();
-    api.login.answers.push(unreachable);
+    await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
+    // The client sends the code first.
+    api.login.answers.push(state({ continue: ["password"] }), unreachable);
     await enterCode(page);
     await expect(alert(page)).toHaveText(UNREACHABLE);
     await expect(heading(page)).toHaveText("Confirm it's you");
+    expect(api.login.requests.slice(-2)).toEqual([
+      { step: { cred: { totp: Number(CODE) } } },
+      { step: { cred: { password: PASSWORD } } },
+    ]);
   });
 
   test("fails to begin", async ({ page, api }) => {
@@ -476,7 +481,7 @@ test.describe("verifying", () => {
     await page.goto(PAGE);
     await expect(alert(page)).toHaveText(UNREACHABLE);
     await button(page, "Try again").click();
-    await expect(page.getByLabel("Authenticator code")).toBeFocused();
+    await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
   });
 
   test("as someone else", async ({ page, api }) => {
@@ -527,7 +532,7 @@ test.describe("switching account", () => {
     await username(page).fill("bob");
     await page.keyboard.press("Enter");
     await button(page, "Use password and code").click();
-    await expect(page.getByLabel("Authenticator code")).toBeFocused();
+    await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
     api.login.answers.push(unreachable);
     await enterCode(page);
     // The session of the earlier account does not count as success.
@@ -549,7 +554,7 @@ test.describe("switching account", () => {
       await username(page).fill("alice");
       await page.keyboard.press("Enter");
       await button(page, "Use password and code").click();
-      await expect(page.getByLabel("Authenticator code")).toBeFocused();
+      await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
 
       api.session = json(BOB);
       api.authorise.account = BOB;

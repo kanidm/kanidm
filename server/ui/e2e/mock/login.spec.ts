@@ -49,13 +49,14 @@ test("password and code, with the keyboard only", async ({ page, api }) => {
   await expect(button(page, "Use password and code")).toBeFocused();
   await page.keyboard.press("Enter");
 
-  await expect(code(page)).toBeFocused();
-  await expect(code(page)).toHaveAttribute("autocomplete", "one-time-code");
+  await expect(password(page)).toBeFocused();
   await expect(password(page)).toHaveAttribute("autocomplete", "current-password");
+  await expect(code(page)).toHaveAttribute("autocomplete", "one-time-code");
   await expect(button(page, "Use another method")).toBeVisible();
-  await page.keyboard.type("012 345");
-  await page.keyboard.press("Tab");
   await page.keyboard.type(PASSWORD);
+  await page.keyboard.press("Tab");
+  await expect(code(page)).toBeFocused();
+  await page.keyboard.type("012 345");
   await page.keyboard.press("Enter");
 
   await expectSignedIn(page);
@@ -90,18 +91,21 @@ test("password and backup code", async ({ page, api }) => {
   await button(page, "Use another method").click();
   await button(page, "Use password and backup code").click();
   const backupCode = page.getByLabel("Backup code");
-  await expect(backupCode).toBeFocused();
+  await expect(password(page)).toBeFocused();
   await expect(backupCode).toHaveValue("");
-  await backupCode.fill("wrong");
   await password(page).fill(PASSWORD);
+  await page.keyboard.press("Tab");
+  await expect(backupCode).toBeFocused();
+  await backupCode.fill("wrong");
   await page.keyboard.press("Enter");
   await expect(alert(page)).toHaveText(
-    "The backup code or password is wrong. Each backup code works only once.",
+    "The password or backup code is wrong. Each backup code works only once.",
   );
   await expect(password(page)).toHaveValue("");
-  await expect(backupCode).toBeFocused();
-  await backupCode.fill(BACKUP_CODE);
+  await expect(backupCode).toHaveValue("");
+  await expect(password(page)).toBeFocused();
   await password(page).fill(PASSWORD);
+  await backupCode.fill(BACKUP_CODE);
   await page.keyboard.press("Enter");
   await expectSignedIn(page);
 });
@@ -180,8 +184,8 @@ test("waiting for a passkey, and choosing another method", async ({ page, api })
   );
   await expect(button(page, "Use a passkey")).toBeFocused();
   await button(page, "Use password and code").click();
-  await code(page).fill(CODE);
   await password(page).fill(PASSWORD);
+  await code(page).fill(CODE);
 
   // The earlier request no longer has any effect.
   await authenticator.setPresent(true);
@@ -305,25 +309,25 @@ test("wrong code, then wrong password", async ({ page, api }) => {
     [CODE, "wrong"],
   ] as const) {
     api.login.requests.length = 0;
-    await code(page).fill(values[0]);
     await password(page).fill(values[1]);
+    await code(page).fill(values[0]);
     await page.keyboard.press("Enter");
     // It looks the same in both cases.
-    const text = "The code or password is wrong. Check both, then try again.";
+    const text = "The password or code is wrong. Check both, then try again.";
     await expect(alert(page)).toHaveText(text);
     for (const field of [code(page), password(page)]) {
       await expect(field).toHaveValue("");
       await expect(field).toHaveAccessibleDescription(text);
       await expect(field).not.toHaveAttribute("aria-invalid");
     }
-    await expect(code(page)).toBeFocused();
+    await expect(password(page)).toBeFocused();
     // Nothing was tried again.
     const credentials = api.login.requests.filter((body) => JSON.stringify(body).includes("cred"));
     expect(credentials).toHaveLength(values[0] === CODE ? 2 : 1);
   }
 
-  await code(page).fill(CODE);
   await password(page).fill(PASSWORD);
+  await code(page).fill(CODE);
   await page.keyboard.press("Enter");
   await expectSignedIn(page);
 });
@@ -337,15 +341,22 @@ test("missing values", async ({ page, api }) => {
   await begin(page);
   await button(page, "Use password and code").click();
   await button(page, "Sign in").click();
-  await expect(code(page)).toHaveAccessibleDescription(/^Enter the code/);
+  await expect(alert(page)).toHaveText([/^Enter your password/, /^Enter the code/]);
   await expect(password(page)).toHaveAccessibleDescription("Enter your password.");
-  await expect(code(page)).toBeFocused();
+  await expect(code(page)).toHaveAccessibleDescription(/^Enter the code/);
+  await expect(password(page)).toBeFocused();
+  // What is valid stays.
   await code(page).fill(CODE);
   await page.keyboard.press("Enter");
   await expect(password(page)).toBeFocused();
   await expect(alert(page)).toHaveCount(1);
-  // What is valid stays.
   await expect(code(page)).toHaveValue(CODE);
+  await password(page).fill(PASSWORD);
+  await code(page).fill("");
+  await password(page).press("Enter");
+  await expect(code(page)).toBeFocused();
+  await expect(alert(page)).toHaveText(/^Enter the code/);
+  await expect(password(page)).toHaveValue(PASSWORD);
   expect(api.login.requests).toHaveLength(2);
 });
 
@@ -457,18 +468,18 @@ test("interrupted sign-in", async ({ page, api }) => {
   await page.goto("/ui/login");
   await begin(page);
   await button(page, "Use password and code").click();
-  await expect(code(page)).toBeFocused();
+  await expect(password(page)).toBeFocused();
   api.login.answers.push(json("invalidsessionstate", 500));
-  await code(page).fill(CODE);
   await password(page).fill(PASSWORD);
+  await code(page).fill(CODE);
   await page.keyboard.press("Enter");
   await expect(alert(page)).toHaveText("Signing in took too long. Start again.");
   await expect(username(page)).toBeFocused();
   await expect(username(page)).toHaveValue("alice");
   await page.keyboard.press("Enter");
   await button(page, "Use password and code").click();
-  await code(page).fill(CODE);
   await password(page).fill(PASSWORD);
+  await code(page).fill(CODE);
   await page.keyboard.press("Enter");
   await expectSignedIn(page);
 });
@@ -552,12 +563,12 @@ test("passwords and codes are not kept", async ({ page, api }) => {
   await begin(page);
   await button(page, "Use password and code").click();
   api.login.answers.push(json("invalidstate", 500));
-  await code(page).fill(CODE);
   await password(page).fill(PASSWORD);
+  await code(page).fill(CODE);
   await page.keyboard.press("Enter");
   await expect(alert(page)).toContainText(OPERATION_ID);
-  await code(page).fill(CODE);
   await password(page).fill(PASSWORD);
+  await code(page).fill(CODE);
   await page.keyboard.press("Enter");
   await expect(heading(page)).toHaveText("Credentials");
   const kept = await page.evaluate(() =>
@@ -580,8 +591,8 @@ test.describe("return destination", () => {
   async function signIn(page: Page) {
     await begin(page);
     await button(page, "Use password and code").click();
-    await code(page).fill(CODE);
     await password(page).fill(PASSWORD);
+    await code(page).fill(CODE);
     await page.keyboard.press("Enter");
   }
 
@@ -745,8 +756,8 @@ for (const colorScheme of ["light", "dark"] as const) {
       await page.goto("/ui/login");
       await begin(page);
       await button(page, "Use password and code").click();
-      await code(page).fill(CODE);
       await password(page).fill("wrong");
+      await code(page).fill(CODE);
       await page.keyboard.press("Enter");
       await expect(alert(page)).toBeVisible();
       await checkAccessibility(page);

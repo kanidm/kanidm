@@ -8,7 +8,7 @@ import type { LoginOptions, LoginState } from "./LoginFlow";
 interface Props {
   state: LoginState;
   purpose: LoginOptions["purpose"];
-  /** The code to ask for with the password. */
+  /** The code to ask for below the password. The server asks for it first. */
   code: "totp" | "backupcode" | null;
   /** The ID of a text that says what to enter. */
   describedBy?: string;
@@ -34,18 +34,17 @@ export function CredentialForm({
 }: Props) {
   const { t } = useTranslation();
   const form = useRef<HTMLFormElement>(null);
-  const [errors, setErrors] = useState<{ code?: string; password?: string }>({});
+  const [errors, setErrors] = useState<{ password?: string; code?: string }>({});
   const { failure, waitingFor } = state;
-  const firstField = code ? "code" : "password";
 
-  useEffect(() => focusField(form.current, firstField), [firstField]);
+  useEffect(() => focusField(form.current, "password"), []);
 
   useEffect(() => {
     if (failure) {
       form.current?.reset();
-      focusField(form.current, firstField);
+      focusField(form.current, "password");
     }
-  }, [failure, firstField]);
+  }, [failure]);
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -60,15 +59,15 @@ export function CredentialForm({
     const isCodeValid = !code || (code === "totp" ? /^\d{6,8}$/ : /./).test(codeValue);
 
     setErrors({
+      ...(!password && { password: t("login.enterPassword") }),
       ...(!isCodeValid && {
         code: code === "totp" ? t("login.enterCode") : t("login.enterBackupCode"),
       }),
-      ...(!password && { password: t("login.enterPassword") }),
     });
     if (isCodeValid && password) {
       onSubmit({ code: codeValue, password });
     } else {
-      focusField(event.currentTarget, isCodeValid ? "password" : "code");
+      focusField(event.currentTarget, password ? "code" : "password");
     }
   };
 
@@ -82,6 +81,15 @@ export function CredentialForm({
       className={cn("flex flex-col", purpose === "unlock" ? "gap-4" : "gap-4.5")}
     >
       <input name="username" autoComplete="username" defaultValue={username} readOnly hidden />
+      <Field
+        label={t("login.password")}
+        error={errors.password}
+        aria-describedby={description}
+        name="password"
+        type="password"
+        autoComplete="current-password"
+        readOnly={isWaiting}
+      />
       {code === "totp" && (
         <Field
           label={t("login.code")}
@@ -108,15 +116,6 @@ export function CredentialForm({
           className="font-mono text-sm"
         />
       )}
-      <Field
-        label={t("login.password")}
-        error={errors.password}
-        aria-describedby={description}
-        name="password"
-        type="password"
-        autoComplete="current-password"
-        readOnly={isWaiting}
-      />
       {children}
     </form>
   );

@@ -88,8 +88,8 @@ function asManager({ directory }: MockApi) {
 
 async function unlock(page: Page) {
   const unlocking = dialog(page, "Unlock editing");
-  await unlocking.getByLabel("Authenticator code").fill(CODE);
   await unlocking.getByLabel("Password").fill(PASSWORD);
+  await unlocking.getByLabel("Authenticator code").fill(CODE);
   await unlocking.getByRole("button", { name: "Unlock", exact: true }).click();
   await expect(unlocking).toHaveCount(0);
 }

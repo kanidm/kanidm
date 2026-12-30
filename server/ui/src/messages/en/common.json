@@ -903,8 +903,8 @@
     "waitForPasskey": "Waiting for your passkey",
     "waitForSecurityKey": "Waiting for your security key",
     "wrongAfterSecurityKey": "The password is wrong. Start again with your security key.",
-    "wrongBackupCode": "The backup code or password is wrong. Each backup code works only once.",
-    "wrongCode": "The code or password is wrong. Check both, then try again.",
+    "wrongBackupCode": "The password or backup code is wrong. Each backup code works only once.",
+    "wrongCode": "The password or code is wrong. Check both, then try again.",
     "wrongPassword": "The password is wrong. Try again."
   },
   "notFound": {
@@ -1102,7 +1102,7 @@
   },
   "unlock": {
     "cancel": "Not now",
-    "code": "Confirm it's you with your code and password. Editing locks again after a while.",
+    "code": "Confirm it's you with your password and code. Editing locks again after a while.",
     "credential": "What you signed in with can't be used to unlock editing. Sign out, then sign in again.",
     "interrupted": "Unlocking took too long. Start again.",
     "noEffect": "The server accepted your details, but didn't unlock editing. Try again.",

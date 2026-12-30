@@ -32,8 +32,8 @@ const changes = (page: Page) => page.getByRole("status").filter({ hasText: "Unsa
 
 /** Unlock in the dialog that is open. */
 async function unlock(page: Page) {
-  await dialog(page).getByLabel("Authenticator code").fill(CODE);
   await dialog(page).getByLabel("Password").fill(PASSWORD);
+  await dialog(page).getByLabel("Authenticator code").fill(CODE);
   await button(page, "Unlock").click();
 }
 
@@ -793,8 +793,8 @@ test("network password", async ({ page, api }) => {
   await button(page, "Replace").click();
   const unlocking = page.getByRole("dialog", { name: "Unlock editing" });
   await expect(unlocking).toBeVisible();
-  await unlocking.getByLabel("Authenticator code").fill(CODE);
   await unlocking.getByLabel("Password").fill(PASSWORD);
+  await unlocking.getByLabel("Authenticator code").fill(CODE);
   await unlocking.getByRole("button", { name: "Unlock", exact: true }).click();
   await expect(unlocking).toHaveCount(0);
   await expect(button(page, "Replace")).toBeFocused();

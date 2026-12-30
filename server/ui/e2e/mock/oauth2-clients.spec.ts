@@ -704,8 +704,8 @@ test("what the user can't do", async ({ page, api }) => {
   await page.reload();
   await tab(page, "Access");
   await button(page, "Allow group").click();
-  await dialog(page).getByLabel("Authenticator code").fill(CODE);
   await dialog(page).getByLabel("Password").fill(PASSWORD);
+  await dialog(page).getByLabel("Authenticator code").fill(CODE);
   await dialog(page).getByRole("button", { name: "Unlock", exact: true }).click();
   await expect(toast(page, "You don't have permission to change this client.")).toBeVisible();
   await expect(dialog(page)).toHaveCount(0);
