@@ -1,16 +1,16 @@
 use crate::{
     be::dbvalue::{
         DbCidV1, DbValueAccessScopeV1, DbValueApiToken, DbValueApiTokenScopeV1, DbValueAuthTypeV1,
-        DbValueIdentityId, DbValueOauth2DynamicGrant, DbValueOauth2Session, DbValueSession,
-        DbValueSessionExtMetadataV1, DbValueSessionStateV1,
+        DbValueIdentityId, DbValueOauth2CurrentRefresh, DbValueOauth2DynamicGrant,
+        DbValueOauth2Session, DbValueSession, DbValueSessionExtMetadataV1, DbValueSessionStateV1,
     },
     prelude::*,
     repl::cid::Cid,
     schema::SchemaAttribute,
     utils::ResourceSet,
     value::{
-        ApiToken, ApiTokenScope, AuthType, OAuth2DynamicGrant, OAuth2Session, Session,
-        SessionExtMetadata, SessionScope, SessionState,
+        ApiToken, ApiTokenScope, AuthType, OAuth2CurrentRefresh, OAuth2DynamicGrant,
+        OAuth2RefreshTime, OAuth2Session, Session, SessionExtMetadata, SessionScope, SessionState,
     },
     valueset::{uuid_to_proto_string, DbValueSetV2, RevokedIds, ScimResolveStatus, ValueSet},
 };
@@ -616,6 +616,7 @@ impl ValueSetOauth2Session {
                                 rs_uuid,
                                 dynamic: None,
                                 rotated_from: None,
+                                current_refresh: None,
                                 authorised_at: None,
                             },
                         ))
@@ -673,6 +674,7 @@ impl ValueSetOauth2Session {
                                 rs_uuid,
                                 dynamic: None,
                                 rotated_from: None,
+                                current_refresh: None,
                                 authorised_at: None,
                             },
                         ))
@@ -685,6 +687,7 @@ impl ValueSetOauth2Session {
                         rs_uuid,
                         rotated_from,
                         authorised_at,
+                        current_refresh,
                     } => {
                         // Convert things.
                         let authorised_at = authorised_at
@@ -745,6 +748,16 @@ impl ValueSetOauth2Session {
                                 rs_uuid,
                                 dynamic: None,
                                 rotated_from,
+                                current_refresh: current_refresh.map(|current| {
+                                    OAuth2CurrentRefresh {
+                                        time: OAuth2RefreshTime {
+                                            real: current.real,
+                                            in_use: current.in_use,
+                                        },
+                                        scopes: current.scopes,
+                                        resources: current.resources,
+                                    }
+                                }),
                                 authorised_at,
                             },
                         ))
@@ -804,6 +817,7 @@ impl ValueSetOauth2Session {
                                 pending: dynamic.pending,
                             })),
                             rotated_from: None,
+                            current_refresh: None,
                             authorised_at: None,
                         };
 
@@ -1055,6 +1069,14 @@ impl ValueSetT for ValueSetOauth2Session {
                             issued_at,
                             rs_uuid,
                             rotated_from: m.rotated_from,
+                            current_refresh: m.current_refresh.as_ref().map(|current| {
+                                DbValueOauth2CurrentRefresh {
+                                    real: current.time.real,
+                                    in_use: current.time.in_use,
+                                    scopes: current.scopes.clone(),
+                                    resources: current.resources.clone(),
+                                }
+                            }),
                             authorised_at: m.authorised_at.map(|authorised_at| {
                                 debug_assert_eq!(authorised_at.offset(), time::UtcOffset::UTC);
                                 #[allow(clippy::expect_used)]
@@ -1569,10 +1591,13 @@ mod tests {
     use crate::{
         prelude::{IdentityId, PartialValue, SessionScope, Uuid, Value, ValueSet, UUID_SYSTEM},
         repl::cid::Cid,
-        value::{ApiToken, ApiTokenScope, AuthType, OAuth2Session, Session, SessionState},
+        value::{
+            ApiToken, ApiTokenScope, AuthType, OAuth2CurrentRefresh, OAuth2RefreshTime,
+            OAuth2Session, Session, SessionState,
+        },
         valueset::from_db_valueset_v2,
     };
-    use std::time::Duration;
+    use std::{collections::BTreeSet, time::Duration};
     use time::OffsetDateTime;
 
     #[test]
@@ -1971,6 +1996,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from,
+                    current_refresh: None,
                     authorised_at,
                 },
             );
@@ -1981,6 +2007,40 @@ mod tests {
             assert_eq!(sessions[&id].authorised_at, authorised_at);
             // Without a value, older servers can still read the record.
             assert_eq!(stored.contains("\"a\":"), authorised_at.is_some());
+        }
+
+        // Records from before this don't have the current refresh token.
+        let current = OAuth2CurrentRefresh {
+            time: OAuth2RefreshTime {
+                real: 9000,
+                in_use: 6000,
+            },
+            scopes: BTreeSet::from(["mail".to_string(), "openid".to_string()]),
+            resources: BTreeSet::from(["https://mail.example.com".to_string()]),
+        };
+        let without_resource = OAuth2CurrentRefresh {
+            resources: BTreeSet::new(),
+            ..current.clone()
+        };
+        for current_refresh in [None, Some(current), Some(without_resource)] {
+            let id = Uuid::new_v4();
+            let vs: ValueSet = ValueSetOauth2Session::new(
+                id,
+                OAuth2Session {
+                    state: SessionState::NeverExpires,
+                    issued_at: OffsetDateTime::UNIX_EPOCH,
+                    parent: None,
+                    rs_uuid: Uuid::new_v4(),
+                    dynamic: None,
+                    rotated_from: None,
+                    current_refresh: current_refresh.clone(),
+                    authorised_at: None,
+                },
+            );
+            let stored = serde_json::to_string(&vs.to_db_valueset_v2()).unwrap();
+            assert_eq!(stored.contains("\"c\":"), current_refresh.is_some());
+            let read = from_db_valueset_v2(serde_json::from_str(&stored).unwrap()).unwrap();
+            assert_eq!(read.as_oauth2session_map(), vs.as_oauth2session_map());
         }
 
         // When replicas disagree, it stays with the refresh that it belongs to.
@@ -1996,6 +2056,14 @@ mod tests {
                     rs_uuid,
                     dynamic: None,
                     rotated_from,
+                    current_refresh: rotated_from.map(|seconds| OAuth2CurrentRefresh {
+                        time: OAuth2RefreshTime {
+                            real: seconds,
+                            in_use: seconds,
+                        },
+                        scopes: BTreeSet::new(),
+                        resources: BTreeSet::new(),
+                    }),
                     authorised_at: None,
                 },
             )
@@ -2022,6 +2090,8 @@ mod tests {
                 let merged = &merged.as_oauth2session_map().unwrap()[&id];
                 assert_eq!(merged.state, winner.0);
                 assert_eq!(merged.rotated_from, winner.1);
+                let in_use = merged.current_refresh.as_ref().map(|c| c.time.in_use);
+                assert_eq!(in_use, winner.1);
                 assert_eq!(merged.issued_at, issued_at);
             }
         }
@@ -2040,6 +2110,7 @@ mod tests {
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
                 rotated_from: None,
+                current_refresh: None,
                 authorised_at: None,
             },
         );
@@ -2075,6 +2146,7 @@ mod tests {
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
                 rotated_from: None,
+                current_refresh: None,
                 authorised_at: None,
             },
         );
@@ -2089,6 +2161,7 @@ mod tests {
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
                 rotated_from: None,
+                current_refresh: None,
                 authorised_at: None,
             },
         );
@@ -2118,6 +2191,7 @@ mod tests {
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
                 rotated_from: None,
+                current_refresh: None,
                 authorised_at: None,
             },
         );
@@ -2132,6 +2206,7 @@ mod tests {
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
                 rotated_from: None,
+                current_refresh: None,
                 authorised_at: None,
             },
         );
@@ -2164,6 +2239,7 @@ mod tests {
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
                 rotated_from: None,
+                current_refresh: None,
                 authorised_at: None,
             },
         );
@@ -2179,6 +2255,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from: None,
+                    current_refresh: None,
                     authorised_at: None,
                 },
             ),
@@ -2192,6 +2269,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from: None,
+                    current_refresh: None,
                     authorised_at: None,
                 },
             ),
@@ -2230,6 +2308,7 @@ mod tests {
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
                 rotated_from: None,
+                current_refresh: None,
                 authorised_at: None,
             },
         );
@@ -2245,6 +2324,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from: None,
+                    current_refresh: None,
                     authorised_at: None,
                 },
             ),
@@ -2258,6 +2338,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from: None,
+                    current_refresh: None,
                     authorised_at: None,
                 },
             ),
@@ -2300,6 +2381,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from: None,
+                    current_refresh: None,
                     authorised_at: None,
                 },
             ),
@@ -2313,6 +2395,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from: None,
+                    current_refresh: None,
                     authorised_at: None,
                 },
             ),
@@ -2326,6 +2409,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from: None,
+                    current_refresh: None,
                     authorised_at: None,
                 },
             ),
@@ -2404,6 +2488,7 @@ mod tests {
                 pending,
             })),
             rotated_from: None,
+            current_refresh: None,
             authorised_at: None,
         };
         let mut values = ValueSetOauth2Session::new(pending_id, session(true));
@@ -2454,6 +2539,7 @@ mod tests {
                 rs_uuid: s_uuid,
                 dynamic: None,
                 rotated_from: None,
+                current_refresh: None,
                 authorised_at: None,
             },
         );

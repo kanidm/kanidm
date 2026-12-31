@@ -1039,7 +1039,9 @@ A date with a time zone other than UTC is now stored in UTC, as dates from other
   token would contain them twice. The server gives the scopes `groups` and `ssh_publickeys` precedence over a claim with
   the same name.
 - A refresh token has to work for some time, so the client does not offer `0`. The same applies to the time for which a
-  client [keeps people signed in](../../integrations/oauth2.md#keeping-people-signed-in).
+  client [keeps people signed in](../../integrations/oauth2.md#keeping-people-signed-in). The time for
+  [old refresh tokens](../../integrations/oauth2.md#applications-that-use-old-refresh-tokens) can be empty, but not `0`,
+  and the server refuses more than 7 days.
 - These stay in the command line tool: tags, which the web client does not use, RFC 9068 tokens, which are deprecated,
   and the device flow, which is only in development builds. The setting for strict redirect addresses has no effect.
 

@@ -30,6 +30,7 @@ fn session(
             pending,
         })),
         rotated_from: None,
+        current_refresh: None,
         authorised_at: None,
     }
 }

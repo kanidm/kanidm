@@ -55,6 +55,48 @@ async fn assert_ended(browser: &Browser<'_>, refresh_token: &str) {
     assert_eq!(answer["error"], "invalid_grant");
 }
 
+/// An old refresh token works while the client has the setting for it, and ends the grant without it.
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
+async fn test_oauth2_refresh_token_reuse(rsclient: &KanidmClient) {
+    setup_mail(rsclient).await;
+    rsclient
+        .idm_oauth2_client_set_adfs_compat(CLIENT, true)
+        .await
+        .unwrap();
+    let set = async |seconds| {
+        rsclient
+            .idm_oauth2_rs_set_refresh_token_reuse(CLIENT, seconds)
+            .await
+    };
+    assert!(set(Some(7 * DAY + 1)).await.is_err());
+    assert!(set(Some(0)).await.is_err());
+    set(Some(DAY)).await.unwrap();
+
+    let browser = Browser::new(rsclient);
+    let mut window = Window::with_person(&browser).await;
+    let refresh = async |refresh_token: &str| {
+        let client_id = APPLE_MAIL.to_string();
+        let form = [
+            ("grant_type", "refresh_token"),
+            ("client_id", client_id.as_str()),
+            ("refresh_token", refresh_token),
+        ];
+        let answer = tokens(&browser, &form).await;
+        answer["refresh_token"].as_str().unwrap().to_string()
+    };
+    let first = sign_in(&browser, &mut window).await;
+    let second = refresh(&first).await;
+    let third = refresh(&second).await;
+    // Without the setting, only the second one would work for a short time.
+    let again = refresh(&first).await;
+    let fourth = refresh(&again).await;
+    refresh(&third).await;
+
+    set(None).await.unwrap();
+    assert_ended(&browser, &first).await;
+    assert_ended(&browser, &fourth).await;
+}
+
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_oauth2_sessions(rsclient: &KanidmClient) {
     setup_mail(rsclient).await;

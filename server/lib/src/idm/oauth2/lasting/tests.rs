@@ -26,6 +26,9 @@ use kanidm_proto::internal::UserAuthToken;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
+/// They need the same clients and sessions.
+mod reuse;
+
 const HOUR: u64 = 3600;
 const DAY: u64 = 24 * HOUR;
 /// Every session that approves something here ends then.

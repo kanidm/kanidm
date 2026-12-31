@@ -1,5 +1,5 @@
 use clap::{builder::PossibleValue, Args, Subcommand, ValueEnum};
-use kanidm_proto::constants::CLIENT_TOKEN_CACHE;
+use kanidm_proto::constants::{CLIENT_TOKEN_CACHE, OAUTH2_REFRESH_TOKEN_REUSE_MAX};
 use kanidm_proto::internal::ImageType;
 use kanidm_proto::oauth2_registration::{Cursor, DynamicProfile};
 use kanidm_proto::scim_v1::{
@@ -1301,6 +1301,16 @@ pub enum Oauth2Opt {
     SetRefreshTokenExpiry {
         name: String,
         expiry: Option<u32>,
+    },
+
+    /// Set for how many seconds a refresh token of this client still works after it was replaced, up to
+    /// 604800, which is 7 days. Only time in which the application is used counts. 86400 suits mail on
+    /// a laptop. An empty value ends access when a replaced token is used, which is the default.
+    #[clap(name = "set-refresh-token-reuse")]
+    SetRefreshTokenReuse {
+        name: String,
+        #[clap(value_parser = clap::value_parser!(u32).range(1..=i64::from(OAUTH2_REFRESH_TOKEN_REUSE_MAX)))]
+        seconds: Option<u32>,
     },
 
     /// Set how many seconds people stay signed in to this client, which can be longer than their

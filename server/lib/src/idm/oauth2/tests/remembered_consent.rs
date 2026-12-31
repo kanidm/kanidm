@@ -503,6 +503,7 @@ fn new_session(client: Uuid) -> crate::value::OAuth2Session {
         rs_uuid: client,
         dynamic: None,
         rotated_from: None,
+        current_refresh: None,
         authorised_at: None,
     }
 }

@@ -48,6 +48,9 @@ pub const DEFAULT_REPLICATION_ORIGIN: &str = "repl://localhost:8444";
 /// Default replication poll window in seconds.
 pub const DEFAULT_REPL_TASK_POLL_INTERVAL: u64 = 15;
 
+/// For how many seconds of use a replaced OAuth2 refresh token can keep working at most, 7 days.
+pub const OAUTH2_REFRESH_TOKEN_REUSE_MAX: u32 = 7 * 24 * 60 * 60;
+
 /// Default grace window for authentication tokens. This allows a token to be
 /// validated by another replica before the backing database session has been
 /// replicated to the partner. If replication stalls until this point then
@@ -182,6 +185,7 @@ pub const ATTR_OAUTH2_PREFER_SHORT_USERNAME: &str = "oauth2_prefer_short_usernam
 pub const ATTR_OAUTH2_GRANT_LIFETIME: &str = "oauth2_grant_lifetime";
 pub const ATTR_OAUTH2_GRANT_LIFETIME_LIMIT: &str = "oauth2_grant_lifetime_limit";
 pub const ATTR_OAUTH2_REFRESH_TOKEN_EXPIRY: &str = "oauth2_refresh_token_expiry";
+pub const ATTR_OAUTH2_REFRESH_TOKEN_REUSE: &str = "oauth2_refresh_token_reuse";
 pub const ATTR_OAUTH2_REQUEST_SCOPES: &str = "oauth2_request_scopes";
 pub const ATTR_OAUTH2_RFC9068_TOKENS: &str = "oauth2_rfc9068_tokens";
 pub const ATTR_OAUTH2_RS_ADFS_CLIENT_ID: &str = "oauth2_rs_adfs_client_id";

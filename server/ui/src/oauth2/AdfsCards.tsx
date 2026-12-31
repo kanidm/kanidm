@@ -12,6 +12,7 @@ import { Field } from "@/components/Field";
 import { useSay } from "@/components/Toast";
 import { Button } from "@/components/ui/button";
 import { Detail } from "@/entry/DetailsCard";
+import { fromSeconds, plain } from "@/entry/dates";
 import { canHaveAdfs, hasAdfs, isPublicClient, titleOf } from "@/entry/describe";
 
 /**
@@ -50,6 +51,8 @@ function ModeCard({ state }: { state: EntryState }) {
     t("clients.denied"),
   );
   const isOn = hasAdfs(entry);
+  const reuse = entry.texts.oauth2_refresh_token_reuse;
+  const reuseHours = Number(fromSeconds("oauth2_refresh_token_reuse", reuse ?? "0"));
   const name = titleOf(entry);
   // Servers at an older patch level don't have this, and it looks the same as no permission. An open
   // dialog stays if this changes meanwhile.
@@ -86,7 +89,13 @@ function ModeCard({ state }: { state: EntryState }) {
             <dl>
               <Detail name={t("clients.pkce")}>{t("adfs.riskPkce")}</Detail>
               <Detail name={t("adfs.riskIdsName")}>{t("adfs.riskIds")}</Detail>
-              <Detail name={t("adfs.riskRefreshName")}>{t("adfs.riskRefresh")}</Detail>
+              <Detail name={t("adfs.riskRefreshName")}>
+                {reuse
+                  ? t("adfs.riskReuse", {
+                      value: t("clients.hours", { count: reuseHours, hours: plain(reuseHours) }),
+                    })
+                  : t("adfs.riskRefresh")}
+              </Detail>
               <Detail name={t("adfs.riskAccessName")}>{t("adfs.riskAccess")}</Detail>
             </dl>
           )}

@@ -306,6 +306,7 @@ fn manual_sessions_keep_their_stored_format() {
         rs_uuid: SERVICE,
         dynamic: None,
         rotated_from: None,
+        current_refresh: None,
         authorised_at: None,
     };
     let dynamic = OAuth2Session {
@@ -1849,6 +1850,27 @@ async fn refresh_outlives_the_registration(idms: &IdmServer, _delayed: &mut IdmS
         after_window,
     )
     .await;
+    // The time for replaced tokens is only for the client itself.
+    modify(
+        idms,
+        SERVICE,
+        Modify::Present(Attribute::OAuth2RefreshTokenReuse, Value::Uint32(86400)),
+        after_window,
+    )
+    .await;
+    let third = refresh(idms, &a, &third, after_window).await.unwrap();
+    let person = idms
+        .proxy_read()
+        .await
+        .unwrap()
+        .qs_read
+        .internal_search_uuid(SAM)
+        .unwrap();
+    assert!(person
+        .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+        .unwrap()
+        .values()
+        .all(|session| session.current_refresh.is_none()));
     let soon = after_window + Duration::from_secs(60);
     let fourth = refresh(idms, &a, &third, soon).await.unwrap();
     assert!(matches!(

@@ -4804,6 +4804,7 @@ mod tests {
                             rs_uuid: UUID_IDM_ADMINS,
                             dynamic: None,
                             rotated_from: None,
+                            current_refresh: None,
                             authorised_at: None,
                         },
                     ),

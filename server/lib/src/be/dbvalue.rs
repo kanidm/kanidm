@@ -732,6 +732,8 @@ pub enum DbValueOauth2Session {
         rotated_from: Option<i64>,
         #[serde(rename = "a", default, skip_serializing_if = "Option::is_none")]
         authorised_at: Option<String>,
+        #[serde(rename = "c", default, skip_serializing_if = "Option::is_none")]
+        current_refresh: Option<DbValueOauth2CurrentRefresh>,
     },
     /// Required provenance for format-2 dynamic grants. Not a mixed-version activation gate.
     V5 {
@@ -765,6 +767,18 @@ pub enum DbValueOauth2Session {
         #[serde(rename = "d")]
         dynamic: Box<DbValueOauth2DynamicGrant>,
     },
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub struct DbValueOauth2CurrentRefresh {
+    #[serde(rename = "r")]
+    pub(crate) real: i64,
+    #[serde(rename = "u")]
+    pub(crate) in_use: i64,
+    #[serde(rename = "s")]
+    pub(crate) scopes: BTreeSet<String>,
+    #[serde(rename = "t", default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) resources: BTreeSet<String>,
 }
 
 #[skip_serializing_none]

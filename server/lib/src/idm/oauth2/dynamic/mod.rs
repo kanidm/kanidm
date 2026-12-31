@@ -1648,6 +1648,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 pending: true,
             })),
             rotated_from: None,
+            current_refresh: None,
             authorised_at: None,
         };
         self.qs_write.internal_modify_uuid(
@@ -1937,9 +1938,9 @@ impl IdmServerProxyWriteTransaction<'_> {
                 grant: grant.clone(),
                 expires: live.session.state.expires(),
             }),
-            adfs: None,
+            adfs_client_id: None,
             lasting: None,
-            replaces: None,
+            step: RefreshStep::First,
         };
         self.generate_access_token_response(
             o2rs,
@@ -1987,9 +1988,9 @@ impl IdmServerProxyWriteTransaction<'_> {
                 grant: live.grant,
                 expires: live.session.state.expires(),
             }),
-            adfs: None,
+            adfs_client_id: None,
             lasting: None,
-            replaces: None,
+            step: RefreshStep::First,
         };
         self.generate_access_token_response(
             o2rs,

@@ -36,7 +36,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
-use time::OffsetDateTime;
 use url::{Host, Url};
 
 /// How long the refresh token before the current one stays valid. Applications can refresh from
@@ -184,28 +183,6 @@ pub struct AdfsKeySet {
 pub(super) struct AdfsCode {
     /// As the application sent it, which can be a fixed ID.
     pub client_id: String,
-}
-
-/// How to issue tokens for a grant from these endpoints.
-pub(super) struct AdfsContext {
-    pub client_id: String,
-    pub refresh: AdfsRefresh,
-}
-
-pub(super) enum AdfsRefresh {
-    /// The first tokens of a grant.
-    New,
-    /// Replace the refresh token.
-    Rotate {
-        /// When it was issued.
-        iat: i64,
-    },
-    /// The current refresh token stays valid.
-    Repeat {
-        issued_at: OffsetDateTime,
-        /// When the stored session expires.
-        expires: Option<OffsetDateTime>,
-    },
 }
 
 /// Does a presented client ID match the one that a code or refresh token was issued to? None is a

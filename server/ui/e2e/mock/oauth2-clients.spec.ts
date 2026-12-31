@@ -512,6 +512,7 @@ test.describe("advanced", () => {
     await page.goto(PATH);
     const panel = await tab(page, "Advanced");
     const settings = panel.getByRole("definition");
+    const stay = settings.nth(5);
     await expect(settings).toHaveText([
       "With the domain: alice@example.com",
       "Yes",
@@ -519,6 +520,7 @@ test.describe("advanced", () => {
       "ES256",
       "16 hours (default)",
       "Until their login ends (default)",
+      "No extra time (default)",
     ]);
     await panel.getByRole("button", { name: "Edit" }).click();
     await expect(field(page, "Username format")).toBeFocused();
@@ -537,6 +539,15 @@ test.describe("advanced", () => {
       await expect(alert(page)).toHaveText("Enter a number above 0, or leave it empty.");
     }
     await field(page, "Keep people signed in for (days)").fill("90");
+    const reuse = field(page, "Old refresh tokens keep working for (hours)");
+    for (const hours of ["-1", "0", "many", "168.01"]) {
+      await reuse.fill(hours);
+      await button(page, "Save").click();
+      await expect(alert(page)).toHaveText(
+        "Enter a number above 0 and up to 168, or leave it empty.",
+      );
+    }
+    await reuse.fill("168");
     await button(page, "Save").click();
     await expect(settings).toHaveText([
       "Short: alice",
@@ -545,6 +556,7 @@ test.describe("advanced", () => {
       "RS256 (for older applications)",
       "1.5 hours",
       "90 days",
+      "168 hours",
     ]);
     expect(api.directory.changes).toEqual([
       [
@@ -558,6 +570,7 @@ test.describe("advanced", () => {
           oauth2_id_token_algorithm: "RS256",
           oauth2_refresh_token_expiry: 5400,
           oauth2_grant_lifetime: 7_776_000,
+          oauth2_refresh_token_reuse: 604_800,
         },
       ],
     ]);
@@ -566,22 +579,34 @@ test.describe("advanced", () => {
     await panel.getByRole("button", { name: "Edit" }).click();
     await field(page, "Keep people signed in for (days)").fill("0.0001");
     await button(page, "Save").click();
-    await expect(settings.last()).toHaveText("0.000104 days");
+    await expect(stay).toHaveText("0.000104 days");
     await panel.getByRole("button", { name: "Edit" }).click();
     await field(page, "Keep people signed in for (days)").fill("1000");
     await button(page, "Save").click();
-    await expect(settings.last()).toHaveText("1000 days");
+    await expect(stay).toHaveText("1000 days");
 
     // Without a value, access ends with the login again.
     await panel.getByRole("button", { name: "Edit" }).click();
     await expect(field(page, "Keep people signed in for (days)")).toHaveValue("1000");
     await field(page, "Keep people signed in for (days)").fill("");
     await button(page, "Save").click();
-    await expect(settings.last()).toHaveText("Until their login ends (default)");
+    await expect(stay).toHaveText("Until their login ends (default)");
     expect(api.directory.changes.at(-1)).toEqual([
       "PUT",
       "/scim/v1/Entry",
       { id: WIKI.id, extAccessCheck: true, oauth2_grant_lifetime: null },
+    ]);
+
+    // Without this one, an old refresh token ends access again.
+    await panel.getByRole("button", { name: "Edit" }).click();
+    await expect(reuse).toHaveValue("168");
+    await reuse.fill("");
+    await button(page, "Save").click();
+    await expect(settings.last()).toHaveText("No extra time (default)");
+    expect(api.directory.changes.at(-1)).toEqual([
+      "PUT",
+      "/scim/v1/Entry",
+      { id: WIKI.id, extAccessCheck: true, oauth2_refresh_token_reuse: null },
     ]);
   });
 
@@ -591,6 +616,7 @@ test.describe("advanced", () => {
     await expect(settings).toHaveText([
       /^With the domain/,
       "ES256",
+      /default/,
       /default/,
       /default/,
       "Not allowed",
@@ -678,8 +704,21 @@ test.describe("advanced", () => {
       "Refresh tokens",
       "Access tokens",
     ]);
+    await expect(dialog(page)).toContainText("The previous one works for up to 30 more seconds");
     await button(page, "Cancel").click();
     expect(api.directory.changes).toEqual([]);
+
+    // The time for old refresh tokens can be longer than that.
+    const panel = main(page).getByRole("tabpanel");
+    await panel.getByRole("button", { name: "Edit" }).click();
+    await field(page, "Old refresh tokens keep working for (hours)").fill("24");
+    await button(page, "Save").click();
+    await expect(toast(page, "Saved")).toBeVisible();
+    api.directory.changes.length = 0;
+    await button(page, "Turn on").click();
+    await expect(dialog(page)).toContainText("Old ones keep working for about 24 hours of use");
+    await expect(dialog(page)).not.toContainText("30 more seconds");
+    await button(page, "Cancel").click();
 
     await button(page, "Turn on").click();
     await dialog(page).getByRole("button", { name: "Turn on" }).click();

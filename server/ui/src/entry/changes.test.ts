@@ -102,5 +102,9 @@ describe("changesOf", () => {
     const longer = { texts: { [days]: "90" }, mail: entry.mail };
     expect(draftOf({ ...entry, texts: { [days]: "43200" } }).texts).toEqual({ [days]: "0.5" });
     expect(changesOf(entry, longer, [days])).toEqual({ [days]: "7776000" });
+    const reuse = "oauth2_refresh_token_reuse";
+    const day = { texts: { [reuse]: "24" }, mail: entry.mail };
+    expect(draftOf({ ...entry, texts: { [reuse]: "86400" } }).texts).toEqual({ [reuse]: "24" });
+    expect(changesOf(entry, day, [reuse])).toEqual({ [reuse]: "86400" });
   });
 });

@@ -11,6 +11,7 @@ export const CLIENT_ATTRIBUTES = [
   "oauth2_id_token_algorithm",
   "oauth2_prefer_short_username",
   "oauth2_refresh_token_expiry",
+  "oauth2_refresh_token_reuse",
   "oauth2_rs_adfs_client_id",
   "oauth2_rs_adfs_compat",
   "oauth2_rs_basic_secret",

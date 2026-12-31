@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { shortName } from "@/api/entry";
 import type { EntryState } from "@/administration/EntryPage";
 import { DetailsCard } from "@/entry/DetailsCard";
-import { fromSeconds, toSeconds, type Duration } from "@/entry/dates";
+import { fromSeconds, plain, toSeconds, type Duration } from "@/entry/dates";
 import { canHaveAdfs, isPublicClient } from "@/entry/describe";
 import { DEFAULT_ALGORITHM } from "./keys";
 import type { TextField } from "@/entry/fields";
@@ -11,12 +11,15 @@ import { useSession } from "@/session/SessionGate";
 const DEFAULT_HOURS = 16;
 /** The server stores the seconds in 32 bits. */
 const MAX_SECONDS = 2 ** 32 - 1;
+/** The server refuses more for refresh tokens that were replaced. */
+const MAX_REUSE_HOURS = 7 * 24;
 
 /** What the fields have in common that are durations. The server has seconds. */
 function duration(
   attribute: Duration,
   format: (value: number) => string,
   problem: string,
+  max = MAX_SECONDS,
 ): Pick<TextField, "attribute" | "input" | "format" | "check"> {
   return {
     attribute,
@@ -24,16 +27,10 @@ function duration(
     format: (seconds) => format(Number(fromSeconds(attribute, seconds))),
     check: (value) => {
       const seconds = Number(toSeconds(attribute, value));
-      return seconds >= 0 && seconds <= MAX_SECONDS && (seconds > 0 || !value) ? null : problem;
+      return seconds >= 0 && seconds <= max && (seconds > 0 || !value) ? null : problem;
     },
   };
 }
-
-/**
- * As the user would enter it, because 1.000 is one in the field and a thousand in some languages.
- * It has enough digits for a second in days, the shortest time that the server can have.
- */
-const plain = (value: number) => String(Number(value.toFixed(6)));
 
 /** How an application and the server work together. The defaults suit most applications. */
 export function SettingsCard({
@@ -113,6 +110,18 @@ export function SettingsCard({
       hint: t("clients.stayHint"),
       none: t("clients.default", { value: t("clients.stayNone") }),
       ...duration("oauth2_grant_lifetime", formatDays, t("clients.enterDuration")),
+    },
+    {
+      label: t("clients.reuse"),
+      inputLabel: t("clients.reuseHours"),
+      hint: t("clients.reuseHint", { max: MAX_REUSE_HOURS }),
+      none: t("clients.default", { value: t("clients.reuseNone") }),
+      ...duration(
+        "oauth2_refresh_token_reuse",
+        formatHours,
+        t("clients.enterReuse", { max: MAX_REUSE_HOURS }),
+        MAX_REUSE_HOURS * 3600,
+      ),
     },
     ...(isPublicClient(entry) ? publicOnly : []),
   ];

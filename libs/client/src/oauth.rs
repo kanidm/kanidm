@@ -612,6 +612,36 @@ impl KanidmClient {
         }
     }
 
+    /// Set for how many seconds of use a refresh token still works after it was replaced. With `None`,
+    /// using one ends the session.
+    pub async fn idm_oauth2_rs_set_refresh_token_reuse(
+        &self,
+        id: &str,
+        seconds: Option<u32>,
+    ) -> Result<(), ClientError> {
+        match seconds {
+            Some(seconds) => {
+                let mut update_oauth2_rs = Entry {
+                    attrs: BTreeMap::new(),
+                };
+                update_oauth2_rs.attrs.insert(
+                    Attribute::OAuth2RefreshTokenReuse.into(),
+                    vec![seconds.to_string()],
+                );
+                self.perform_patch_request(format!("/v1/oauth2/{id}").as_str(), update_oauth2_rs)
+                    .await
+            }
+            None => {
+                self.perform_delete_request(&format!(
+                    "/v1/oauth2/{}/_attr/{}",
+                    id,
+                    Attribute::OAuth2RefreshTokenReuse.as_str()
+                ))
+                .await
+            }
+        }
+    }
+
     /// Set how many seconds a grant for this client lasts, or bind it to the login session with `None`.
     pub async fn idm_oauth2_rs_set_grant_lifetime(
         &self,

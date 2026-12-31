@@ -75,6 +75,24 @@ To go back to the earlier UI, run the previous version of the server. If it is e
 the authorisation addresses back. If the upgrade also raised the domain level or patch level, follow the rollback steps
 for that change.
 
+## 1.14 Pilot Patch Level 8
+
+Patch level 8 lets
+[replaced refresh tokens of an OAuth2 client](integrations/oauth2.md#applications-that-use-old-refresh-tokens) work for
+some time, at domain level 1.14 (18). No client has this after the upgrade, and an old refresh token still ends the
+access of the client until an administrator sets a time.
+
+Follow the steps for [patch level 4](#114-pilot-patch-level-4) to upgrade and roll back, and the notes about replicas
+for [patch level 6](#114-pilot-patch-level-6). If you upgrade from before patch level 7, one upgrade makes all of these
+changes, so also read the notes for each level that you skip. The first replica logs
+`Domain patch level has been raised to 8`.
+
+Existing sessions and tokens continue to work. The server only records what it needs for this when a client that has
+the setting gets new tokens.
+
+The upgrade gives the built-in OAuth2 administrators access to the attribute `oauth2_refresh_token_reuse`. They can then
+make it harder to detect a stolen refresh token, so check who is a member of `idm_oauth2_admins`.
+
 ## 1.14 Pilot Patch Level 7
 
 Patch level 7 lets the [access of an OAuth2 client](integrations/oauth2.md#keeping-people-signed-in) last longer than

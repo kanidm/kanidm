@@ -1162,6 +1162,15 @@ impl QueryServerWriteTransaction<'_> {
             syntax: SyntaxType::Uint32,
             ..Default::default()
         });
+        attrs.push(SchemaAttribute {
+            name: Attribute::OAuth2RefreshTokenReuse,
+            uuid: uuid!("df177b98-6101-43b8-a413-f58d941482e4"),
+            description:
+                "The time in seconds of use for which a refresh token of the OAuth2 client still works after it was replaced"
+                    .into(),
+            syntax: SyntaxType::Uint32,
+            ..Default::default()
+        });
         classes.extend(scim_outbound::classes());
         oauth2_dcr::extend_classes(&mut classes)?;
         let resource_server = classes
@@ -1175,6 +1184,7 @@ impl QueryServerWriteTransaction<'_> {
         resource_server.systemmay.extend([
             Attribute::OAuth2RsResourceIndicators,
             Attribute::OAuth2GrantLifetime,
+            Attribute::OAuth2RefreshTokenReuse,
         ]);
         let account_policy = classes
             .iter_mut()
@@ -1300,6 +1310,19 @@ impl QueryServerWriteTransaction<'_> {
             UUID_IDM_ACP_SELF_WRITE_V1,
             ATTR_OAUTH2_SESSION,
             &[Attribute::AcpModifyRemovedAttr],
+        )
+    }
+
+    pub(crate) fn migrate_domain_patch_level_8(&mut self) -> Result<(), OperationError> {
+        self.extend_builtin_access(
+            UUID_IDM_ACP_OAUTH2_MANAGE_V1,
+            ATTR_OAUTH2_REFRESH_TOKEN_REUSE,
+            &[
+                Attribute::AcpSearchAttr,
+                Attribute::AcpCreateAttr,
+                Attribute::AcpModifyPresentAttr,
+                Attribute::AcpModifyRemovedAttr,
+            ],
         )
     }
 
@@ -1459,7 +1482,7 @@ mod tests {
         migration_data::oauth2_dcr::ELIGIBILITY_STATE,
         prelude::*,
         schema::{Schema, SchemaTransaction},
-        value::CredentialType,
+        value::{CredentialType, OAuth2Session, SessionState},
         valueset::ValueSetCredentialType,
     };
     use kanidm_proto::{
@@ -1467,6 +1490,7 @@ mod tests {
         oauth2_registration::{Command, DynamicProfile, RegistrationRequest, Reply},
     };
     use std::{collections::BTreeSet, path::Path};
+    use time::OffsetDateTime;
 
     #[qs_test]
     async fn test_init_idempotent_schema_core(server: &QueryServer) {
@@ -1586,6 +1610,31 @@ mod tests {
                 tx.internal_modify_uuid(*profile, &change).unwrap();
             }
         };
+        let reuse_lists = [
+            Attribute::AcpSearchAttr,
+            Attribute::AcpCreateAttr,
+            Attribute::AcpModifyPresentAttr,
+            Attribute::AcpModifyRemovedAttr,
+        ];
+        let has_reuse_access = async |server: &QueryServer| {
+            let mut tx = server.read().await.unwrap();
+            let profile = tx
+                .internal_search_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1)
+                .unwrap();
+            reuse_lists.clone().map(|list| {
+                let name = PartialValue::new_iutf8(ATTR_OAUTH2_REFRESH_TOKEN_REUSE);
+                profile.attribute_equality(list, &name)
+            })
+        };
+        let remove_reuse_access = ModifyList::new_list(
+            reuse_lists
+                .iter()
+                .map(|list| {
+                    let name = PartialValue::new_iutf8(ATTR_OAUTH2_REFRESH_TOKEN_REUSE);
+                    Modify::Removed(list.clone(), name)
+                })
+                .collect(),
+        );
         let has_all_indexes = async |server: &QueryServer| {
             let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
             tx.get_be_txn().missing_idxs().unwrap().is_empty()
@@ -1652,12 +1701,34 @@ mod tests {
                 .contains(&consent_index)
         };
 
+        // The session of a person with an application, as it was stored before the patches.
+        let person_uuid = Uuid::new_v4();
+        let session = OAuth2Session {
+            parent: None,
+            state: SessionState::ExpiresAt(OffsetDateTime::UNIX_EPOCH + Duration::from_secs(9000)),
+            issued_at: OffsetDateTime::UNIX_EPOCH + Duration::from_secs(6000),
+            rs_uuid: Uuid::new_v4(),
+            dynamic: None,
+            rotated_from: Some(5000),
+            current_refresh: None,
+            authorised_at: None,
+        };
+        let stored_sessions = async |server: &QueryServer| {
+            let mut tx = server.read().await.unwrap();
+            let person = tx.internal_search_uuid(person_uuid).unwrap();
+            person
+                .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+                .cloned()
+                .unwrap()
+        };
+
         for (initial_level, initial_patch_level) in [
             (DOMAIN_LEVEL_1_13, None),
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_3)),
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_4)),
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_5)),
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_6)),
+            (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_7)),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let database = dir.path().join("kanidm.db");
@@ -1722,6 +1793,25 @@ mod tests {
                     )
                 )])
                 .unwrap();
+                tx.internal_create(vec![entry_init!(
+                    (Attribute::Class, EntryClass::Object.to_value()),
+                    (Attribute::Class, EntryClass::Account.to_value()),
+                    (Attribute::Class, EntryClass::Person.to_value()),
+                    (Attribute::Name, Value::new_iname("person")),
+                    (Attribute::DisplayName, Value::new_utf8s("Person")),
+                    (Attribute::Uuid, Value::Uuid(person_uuid)),
+                    (
+                        Attribute::OAuth2Session,
+                        Value::OAuth2Session(
+                            Uuid::new_v4(),
+                            OAuth2Session {
+                                rs_uuid: service_uuid,
+                                ..session.clone()
+                            }
+                        )
+                    )
+                )])
+                .unwrap();
                 if let Some(patch_level) = initial_patch_level {
                     // Simulate a 1.14 database from before the patches.
                     if patch_level < PATCH_LEVEL_4 {
@@ -1744,7 +1834,11 @@ mod tests {
                         tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_adfs_access)
                             .unwrap();
                     }
-                    remove_grant_access(&mut tx);
+                    if patch_level < PATCH_LEVEL_7 {
+                        remove_grant_access(&mut tx);
+                    }
+                    tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_reuse_access)
+                        .unwrap();
                     tx.internal_modify_uuid(
                         UUID_DOMAIN_INFO,
                         &ModifyList::new_purge_and_set(
@@ -1756,6 +1850,8 @@ mod tests {
                 }
                 tx.commit().unwrap();
             }
+            let sessions_before = stored_sessions(&server).await;
+            assert_eq!(sessions_before.len(), 1);
             drop(server);
             let had_consent = initial_patch_level.is_some_and(|level| level >= PATCH_LEVEL_5);
             if initial_patch_level.is_some() && !had_consent {
@@ -1783,6 +1879,8 @@ mod tests {
             assert!(has_consent_index(&server).await);
             assert_eq!(has_adfs_access(&server).await, [true; 8]);
             assert_eq!(has_grant_access(&server).await, [true; 8]);
+            assert_eq!(has_reuse_access(&server).await, [true; 4]);
+            assert_eq!(stored_sessions(&server).await, sessions_before);
             assert!(has_all_indexes(&server).await);
 
             // The existing resource server can issue client IDs after administrator opt-in.
@@ -1929,6 +2027,26 @@ mod tests {
             assert_eq!(has_grant_access(&server).await, [true; 8]);
             assert!(!has_resource_access(&server).await);
 
+            // And for the time in which replaced refresh tokens work.
+            let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+            tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_reuse_access)
+                .unwrap();
+            tx.internal_modify_uuid(
+                UUID_DOMAIN_INFO,
+                &ModifyList::new_purge_and_set(Attribute::PatchLevel, Value::Uint32(PATCH_LEVEL_7)),
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            assert_eq!(has_reuse_access(&server).await, [false; 4]);
+            drop(server);
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
+                .await
+                .unwrap();
+            assert_eq!(has_reuse_access(&server).await, [true; 4]);
+            assert!(!has_resource_access(&server).await);
+
             // An explicit remigration that reapplies the built-in profiles
             // also restores the permissions from the patches.
             let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
@@ -1936,6 +2054,8 @@ mod tests {
             tx.commit().unwrap();
             assert!(has_resource_access(&server).await);
             assert_eq!(consent_profiles(&server).await, consent_access.len());
+            assert_eq!(has_grant_access(&server).await, [true; 8]);
+            assert_eq!(has_reuse_access(&server).await, [true; 4]);
         }
     }
 

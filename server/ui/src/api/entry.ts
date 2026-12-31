@@ -52,6 +52,7 @@ const SETTINGS = {
   // In seconds.
   oauth2_refresh_token_expiry: "number",
   oauth2_grant_lifetime: "number",
+  oauth2_refresh_token_reuse: "number",
 } as const;
 export type TextAttribute = (typeof TEXTS)[number] | keyof typeof SETTINGS | CustomField;
 

@@ -35,6 +35,7 @@ const DAY = 24 * HOUR;
 const UNITS = {
   oauth2_refresh_token_expiry: HOUR,
   oauth2_grant_lifetime: DAY,
+  oauth2_refresh_token_reuse: HOUR,
 };
 export type Duration = keyof typeof UNITS;
 
@@ -44,6 +45,12 @@ export const fromSeconds = (attribute: Duration, seconds: string): string =>
   String(Number(seconds) / UNITS[attribute]);
 export const toSeconds = (attribute: Duration, value: string): string =>
   String(Math.round(Number(value) * UNITS[attribute]));
+
+/**
+ * As the user would enter it, because 1.000 is one in the field and a thousand in some languages.
+ * It has enough digits for a second in days, the shortest time that the server can have.
+ */
+export const plain = (value: number) => String(Number(value.toFixed(6)));
 
 /** How many midnights have passed since then, in the user's time zone. */
 export function daysAgo(date: Date, now = new Date()): number {

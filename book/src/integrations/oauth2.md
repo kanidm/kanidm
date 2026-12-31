@@ -542,7 +542,7 @@ certificate, and other AD FS protocols such as WS-Federation and SAML, are not s
 > - The client IDs of these applications are public, and there is no client secret. The page that asks for consent can't
 >   prove which application is asking.
 > - When a refresh token is replaced, the previous one stays valid for 30 seconds, or until the next replacement. During
->   this time, a stolen one isn't detected.
+>   this time, a stolen one isn't detected. You can [allow more time](#applications-that-use-old-refresh-tokens).
 > - Access tokens are always JWTs. A service that validates these itself accepts them until they expire, even if you
 >   revoke the session or disable this.
 
@@ -691,6 +691,10 @@ People have to sign in again when their login session ends, which is after a day
 hasn't connected for 16 hours. You can [keep them signed in](#keeping-people-signed-in) for longer. The sign-in window
 of macOS may not offer a saved passkey. People who add an account there may need a password and TOTP.
 
+On a Mac, several processes use the same sign-in, and one can still have the old refresh token minutes or days after
+another replaced it. People then have to sign in again. To prevent that,
+[let old refresh tokens work](#applications-that-use-old-refresh-tokens) for 24 hours of use.
+
 Outlook for Mac only opens the sign-in page of Kanidm if the host, such as `idm.example.com`, is in its managed
 preference `ADFSAuthorizedURLs`. This needs the version for Microsoft 365, 16.106 or later, see
 [the instructions of Microsoft](https://learn.microsoft.com/en-us/exchange/plan-and-deploy/post-installation-tasks/enable-modern-auth-in-exchange-server-on-premises).
@@ -738,7 +742,8 @@ These still end access before that time:
   works after the session has expired.
 - The password, TOTP or passkey that the person used for that session is changed or removed.
 - The account expires or is deleted.
-- An old refresh token is used again, which can mean that somebody has stolen it.
+- An old refresh token is used again, which can mean that somebody has stolen it. You can
+  [allow this for some time](#applications-that-use-old-refresh-tokens).
 - The scope maps give the person none of the scopes any more. If only some are left, the client keeps those. This is
   checked each time that the client renews its tokens, and only for clients with a grant lifetime.
 - The account has had more than 48 login sessions since then. The server keeps the newest 48, including those that ended
@@ -751,6 +756,61 @@ access has ended.
 >
 > A stolen refresh token is also useful for longer. If neither the client nor a thief uses it, access ends after the
 > time without use, so don't make that longer than people need.
+
+### Applications That Use Old Refresh Tokens
+
+Each time that a client renews its tokens, it gets a new refresh token that replaces the one before. If the replaced one
+is used again, Kanidm can't tell whether the client or a thief does that, so it ends the access. But some applications
+have several processes that share a sign-in and don't always tell each other about the new token. People then have to
+sign in again, although nothing is wrong. Mail on a laptop is an example, as its processes can be asleep for a night or
+a weekend between two renewals.
+
+On domain level 1.14, you can let replaced refresh tokens work for some time:
+
+```bash
+# For how long, here 24 hours of use. The most is 604800, which is 7 days.
+kanidm system oauth2 set-refresh-token-reuse <client name> 86400
+# Allow nothing again, which is the default.
+kanidm system oauth2 set-refresh-token-reuse <client name>
+```
+
+In the web interface, this is "Old refresh tokens keep working for" on the Advanced tab of the client. It is available
+for public clients and for clients with a secret, also on the [ADFS endpoints](#adfs-compatibility). Only set it for an
+application that needs it. 24 hours suit most of them.
+
+A client that presents an old token within this time gets the current refresh token, and a new access token.
+
+- The time is in hours of use, so that a laptop can sleep. The time between two renewals counts as one hour at most,
+  however long it is. An old token works for at least the time that you set after it was replaced, and for less than one
+  hour of use more. After the last renewal, one hour counts at most.
+- Every old token has its own time, however many newer ones there are.
+- Old tokens extend nothing. Access still ends as described above, and when the client hasn't renewed its tokens with
+  the current one for the time in `set-refresh-token-expiry`.
+- That time also applies to each old token, from when it was issued and in real time. The default of 16 hours is too
+  short for a laptop that sleeps over a weekend, so set both.
+- If the client asked for fewer scopes since, the person lost some, or you removed a resource, an old token doesn't
+  bring them back.
+- After this time, using an old token ends the access, as without this setting.
+- A changed value applies from the next renewal. Tokens from before the client had this setting don't get any time.
+- Access that has no end always ends when an old token is used. That is the case if the login session of the person
+  never expires and the client has no grant lifetime.
+- Dynamically registered clients, client credentials and exchanged API tokens don't use this setting.
+- If two replicas can't replicate and the client uses both, the use on one of them can be missed. An old token can then
+  work for longer or for less time, by up to the time that they were apart.
+
+The server logs each old token that it accepts because of this setting, with the person, the client, the
+session and how old the token is.
+
+> [!WARNING]
+>
+> This makes theft harder to detect. Somebody who steals a refresh token and uses it within this time gets the current
+> tokens, and can stay unnoticed for as long as they keep doing so, until the access ends for another reason. Without
+> this setting, access ends as soon as both of them have used the token.
+>
+> [RFC 9700](https://datatracker.ietf.org/doc/html/rfc9700#section-2.2.2) requires that a refresh token of a public
+> client either is replaced each time that it is used or is bound to a key. A public client with this setting has
+> neither in full, so this is an exception that you choose. For a client with a secret, the secret also protects its
+> refresh tokens.
 
 ### Lost Devices
 

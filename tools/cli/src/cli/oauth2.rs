@@ -325,6 +325,16 @@ impl Oauth2Opt {
                     Err(e) => handle_client_error(e, opt.output_mode),
                 }
             }
+            Oauth2Opt::SetRefreshTokenReuse { name, seconds } => {
+                let client = opt.to_client(OpType::Write).await;
+                match client
+                    .idm_oauth2_rs_set_refresh_token_reuse(name.as_str(), *seconds)
+                    .await
+                {
+                    Ok(_) => opt.output_mode.print_message("Success"),
+                    Err(e) => handle_client_error(e, opt.output_mode),
+                }
+            }
             Oauth2Opt::SetGrantLifetime { name, seconds } => {
                 let client = opt.to_client(OpType::Write).await;
                 match client

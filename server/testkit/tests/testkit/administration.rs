@@ -704,7 +704,8 @@ async fn test_administration_of_oauth2_clients(rsclient: &KanidmClient) {
             "oauth2_prefer_short_username": true,
             "oauth2_consent_prompt_enable": false,
             "oauth2_refresh_token_expiry": 7200,
-            "oauth2_grant_lifetime": 7776000
+            "oauth2_grant_lifetime": 7776000,
+            "oauth2_refresh_token_reuse": 604800
         }))
         .await;
     assert_eq!(status, StatusCode::OK, "{client}");
@@ -712,6 +713,7 @@ async fn test_administration_of_oauth2_clients(rsclient: &KanidmClient) {
     assert_eq!(client["oauth2_consent_prompt_enable"], false);
     assert_eq!(client["oauth2_refresh_token_expiry"], 7200);
     assert_eq!(client["oauth2_grant_lifetime"], 7776000);
+    assert_eq!(client["oauth2_refresh_token_reuse"], 604800);
     for (attribute, value, error) in [
         (
             "oauth2_prefer_short_username",
@@ -728,11 +730,28 @@ async fn test_administration_of_oauth2_clients(rsclient: &KanidmClient) {
             json!("90 days"),
             "sc0006uint32syntaxinvalid",
         ),
+        (
+            "oauth2_refresh_token_reuse",
+            json!("a day"),
+            "sc0006uint32syntaxinvalid",
+        ),
     ] {
         let (status, body) = user.put(json!({ "id": id, attribute: value })).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body, error);
     }
+    // The server has a maximum for this one, and no value turns it off.
+    let reuse = "oauth2_refresh_token_reuse";
+    for seconds in [0, 604801] {
+        let (status, body) = user.put(json!({ "id": id, reuse: seconds })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let error = body["invalidattribute"].as_str().expect("No error");
+        assert!(error.contains(reuse), "{error}");
+    }
+    assert_eq!(user.get(&path).await.1[reuse], 604800);
+    let (status, client) = user.put(json!({ "id": id, reuse: null })).await;
+    assert_eq!(status, StatusCode::OK, "{client}");
+    assert!(client.get(reuse).is_none());
 
     // The other endpoints accept the UUID.
     let ok = |(status, body): (StatusCode, Value)| assert_eq!(status, StatusCode::OK, "{body}");
@@ -809,7 +828,10 @@ async fn test_administration_of_oauth2_clients(rsclient: &KanidmClient) {
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
+    let (status, _) = user.put(json!({ "id": id, reuse: 3600 })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     user.bearer = unlocked;
+    assert!(user.get(&path).await.1.get(reuse).is_none());
     ok(user.delete(&format!("{api}/_scopemap/{group}")).await);
     assert!(user.get(&path).await.1.get("oauth2_rs_scope_map").is_none());
 

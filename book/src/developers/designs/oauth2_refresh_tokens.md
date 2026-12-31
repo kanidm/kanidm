@@ -129,6 +129,26 @@ very little gain.
 specifically calls out that when refresh token reuse is detected then all tokens of the session should be canceled to
 cause a new authorisation code flow to be initiated.
 
+### Tokens That Still Work After They Were Replaced
+
+This fork can make an exception for a client that an administrator chose, in `oauth2_refresh_token_reuse`. Some
+applications renew their tokens from several processes that don't keep each other up to date. For a limited time, a
+replaced refresh token then gets the current one again. This never writes to the session, so it extends nothing.
+
+The limit is in time of use, as a laptop can sleep for days. A session has a clock for this, which advances by the time
+between two refreshes, but by one hour at most. Each refresh token has the time of that clock when it was issued. An old
+one works while `clock now - clock of the token < limit + 1 hour`. The hour is there because the token was replaced at
+an unknown time, which is at most one hour of use after its issue. So it works for at least the limit after that.
+
+The clock starts at the real time and never overtakes it. If it has to start again, older tokens can only seem older
+than they are. A token without a clock is refused, and so is any old token if the grant has
+no end. The session also has the scopes and resources of the current refresh token, so that an older one can't have
+more.
+
+When replicas disagree, the session of the later refresh wins with its clock. It can miss the use on the other replica
+since they last replicated, or a token can be from the replica that missed some. So an old token can work for longer or
+for less time, by up to the time that they were apart. A token never counts as older than it really is.
+
 ## Inactive Refresh Tokens
 
 Similar

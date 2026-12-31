@@ -1375,9 +1375,31 @@ pub struct OAuth2Session {
     /// The issue time in seconds of the refresh token that the current one replaced. Only the ADFS
     /// endpoints record it, for clients that refresh several times at once.
     pub rotated_from: Option<i64>,
+    /// Only present if the client has, or had, a time in which replaced refresh tokens still work. It
+    /// belongs to the refresh at `issued_at`, so the record that wins a merge keeps its own.
+    pub current_refresh: Option<OAuth2CurrentRefresh>,
     /// When the person approved the client. Only present if the client had a lifetime for grants
     /// then, which lets this session outlive its parent.
     pub authorised_at: Option<OffsetDateTime>,
+}
+
+/// When a refresh was, in seconds. The clock for time in use is explained in `idm::oauth2::reuse`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuth2RefreshTime {
+    #[serde(rename = "r")]
+    pub real: i64,
+    #[serde(rename = "u")]
+    pub in_use: i64,
+}
+
+/// What the server knows about the current refresh token of a session, to give it to a client that
+/// presents an earlier one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OAuth2CurrentRefresh {
+    pub time: OAuth2RefreshTime,
+    pub scopes: BTreeSet<String>,
+    /// Empty if the tokens are for the client itself.
+    pub resources: BTreeSet<String>,
 }
 
 impl OAuth2Session {

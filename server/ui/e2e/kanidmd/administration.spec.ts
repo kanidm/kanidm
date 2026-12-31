@@ -330,6 +330,7 @@ test("manage an OAuth2 client", async ({ page, accounts }) => {
   await field(page, "Token signature").selectOption("RS256 (for older applications)");
   await field(page, "Refresh tokens work for (hours)").fill("1.5");
   await field(page, "Keep people signed in for (days)").fill("90");
+  await field(page, "Old refresh tokens keep working for (hours)").fill("24");
   await button(page, "Save").click();
   await saved(page, "Saved");
   await page.reload();
@@ -337,6 +338,7 @@ test("manage an OAuth2 client", async ({ page, accounts }) => {
   await expect(advanced).toContainText("Not required (less secure)");
   await expect(advanced).toContainText("1.5 hours");
   await expect(advanced).toContainText("90 days");
+  await expect(advanced).toContainText("24 hours");
 
   const [api, mail, host] = ["https://api.example/v1", "imaps://mail.example:993", "mail.example"];
   for (const address of [api, mail, host]) {

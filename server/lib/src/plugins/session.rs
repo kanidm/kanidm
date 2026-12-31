@@ -564,6 +564,7 @@ mod tests {
                         rs_uuid,
                         dynamic: None,
                         rotated_from: None,
+                        current_refresh: None,
                         authorised_at: None,
                     },
                 )
@@ -752,6 +753,7 @@ mod tests {
                         rs_uuid,
                         dynamic: None,
                         rotated_from: None,
+                        current_refresh: None,
                         authorised_at: None,
                     },
                 )
@@ -916,6 +918,7 @@ mod tests {
                 rs_uuid,
                 dynamic: None,
                 rotated_from: None,
+                current_refresh: None,
                 authorised_at: None,
             },
         );

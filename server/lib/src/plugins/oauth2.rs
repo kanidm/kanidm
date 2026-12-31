@@ -7,6 +7,7 @@ use crate::{
     valueset::ValueSetUuid,
 };
 use compact_jwt::{crypto::JwsRs256Signer, JwsEs256Signer};
+use kanidm_proto::constants::OAUTH2_REFRESH_TOKEN_REUSE_MAX;
 use std::{collections::BTreeSet, sync::Arc};
 
 pub struct OAuth2 {}
@@ -28,6 +29,7 @@ impl Plugin for OAuth2 {
         {
             return Err(own_name_error());
         }
+        check_reuse(cand)?;
         let ids = cand.iter().flat_map(fixed_ids).copied().collect();
         let uuids = cand
             .iter()
@@ -46,6 +48,7 @@ impl Plugin for OAuth2 {
         _me: &ModifyEvent,
     ) -> Result<(), OperationError> {
         Self::check_own_name(pre_cand, cand)?;
+        check_reuse(cand)?;
         Self::check_changed_fixed_ids(qs, pre_cand, cand)?;
         Self::modify_inner(qs, cand)
     }
@@ -58,6 +61,7 @@ impl Plugin for OAuth2 {
         _me: &BatchModifyEvent,
     ) -> Result<(), OperationError> {
         Self::check_own_name(pre_cand, cand)?;
+        check_reuse(cand)?;
         Self::check_changed_fixed_ids(qs, pre_cand, cand)?;
         Self::modify_inner(qs, cand)
     }
@@ -79,6 +83,24 @@ fn own_name_error() -> OperationError {
     let message = "An OAuth2 client can't have its own name as a resource";
     admin_error!("{message}");
     OperationError::InvalidAttribute(message.to_string())
+}
+
+/// An old refresh token can only work for a limited time, and no value turns that off.
+fn check_reuse<VALID, STATE>(cand: &[Entry<VALID, STATE>]) -> Result<(), OperationError> {
+    let limits = 1..=OAUTH2_REFRESH_TOKEN_REUSE_MAX;
+    if cand
+        .iter()
+        .filter_map(|entry| entry.get_ava_single_uint32(Attribute::OAuth2RefreshTokenReuse))
+        .all(|seconds| limits.contains(&seconds))
+    {
+        return Ok(());
+    }
+    let message = format!(
+        "{} must be from 1 to {OAUTH2_REFRESH_TOKEN_REUSE_MAX} seconds",
+        Attribute::OAuth2RefreshTokenReuse
+    );
+    admin_error!("{message}");
+    Err(OperationError::InvalidAttribute(message))
 }
 
 fn fixed_ids<VALID, STATE>(entry: &Entry<VALID, STATE>) -> impl Iterator<Item = &Uuid> {
@@ -450,5 +472,63 @@ mod tests {
         refused(tx.internal_modify_uuid(uuid, &add("imap.example.com")));
         tx.internal_modify_uuid(uuid, &add("https://imap.example.com"))
             .unwrap();
+    }
+
+    #[qs_test]
+    async fn test_refresh_token_reuse_limits(server: &QueryServer) {
+        let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+        let client = |name: &str, seconds: Option<u32>, uuid| {
+            let mut entry = entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::Account.to_value()),
+                (
+                    Attribute::Class,
+                    EntryClass::OAuth2ResourceServer.to_value()
+                ),
+                (
+                    Attribute::Class,
+                    EntryClass::OAuth2ResourceServerPublic.to_value()
+                ),
+                (Attribute::Uuid, Value::Uuid(uuid)),
+                (Attribute::Name, Value::new_iname(name)),
+                (Attribute::DisplayName, Value::new_utf8s(name)),
+                (
+                    Attribute::OAuth2RsOriginLanding,
+                    Value::new_url_s("https://demo.example.com").unwrap()
+                )
+            );
+            if let Some(seconds) = seconds {
+                entry.add_ava(Attribute::OAuth2RefreshTokenReuse, Value::Uint32(seconds));
+            }
+            entry
+        };
+        let refused = |result| assert!(matches!(result, Err(OperationError::InvalidAttribute(_))));
+        let set = |seconds| {
+            ModifyList::new_purge_and_set(
+                Attribute::OAuth2RefreshTokenReuse,
+                Value::Uint32(seconds),
+            )
+        };
+
+        let uuid = Uuid::new_v4();
+        tx.internal_create(vec![client("mail", None, uuid)])
+            .unwrap();
+        for (number, seconds) in [0, 604_801, u32::MAX].into_iter().enumerate() {
+            let name = format!("invalid{number}");
+            refused(tx.internal_create(vec![client(&name, Some(seconds), Uuid::new_v4())]));
+            refused(tx.internal_modify_uuid(uuid, &set(seconds)));
+            refused(tx.internal_batch_modify([(uuid, set(seconds))].into_iter()));
+        }
+        for (number, seconds) in [1, 604_800].into_iter().enumerate() {
+            let name = format!("valid{number}");
+            tx.internal_create(vec![client(&name, Some(seconds), Uuid::new_v4())])
+                .unwrap();
+            tx.internal_modify_uuid(uuid, &set(seconds)).unwrap();
+        }
+        tx.internal_modify_uuid(
+            uuid,
+            &ModifyList::new_purge(Attribute::OAuth2RefreshTokenReuse),
+        )
+        .unwrap();
     }
 }
