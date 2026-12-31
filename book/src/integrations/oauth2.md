@@ -524,6 +524,185 @@ kanidm system oauth2 set-asymmetric-algorithm <client name> RS256
 
 In this mode, Kanidm will not offer `ES256` support for the client at all.
 
+### ADFS compatibility
+
+Some applications only work with Active Directory Federation Services (AD FS), and can't meet the requirements of Kanidm
+for OAuth2 clients. On domain level 1.14, an OAuth2 administrator can serve a public client on separate endpoints for
+them, under `/adfs`. This covers public clients that sign people in with an authorisation code. Clients with a secret or
+certificate, and other AD FS protocols such as WS-Federation and SAML, are not supported.
+
+> [!WARNING]
+>
+> This weakens the security of the client that has it enabled. Only use it for applications that work in no other way.
+>
+> - PKCE is optional. If an application doesn't use it, somebody who intercepts an authorisation code can exchange it.
+>   Another application on the same device can do that by registering the same redirect scheme.
+> - If somebody removes the PKCE challenge from the request of an application, Kanidm doesn't detect it. The standard
+>   endpoints do, as [RFC 9700](https://datatracker.ietf.org/doc/html/rfc9700#section-4.8.2) requires.
+> - The client IDs of these applications are public, and there is no client secret. The page that asks for consent can't
+>   prove which application is asking.
+> - When a refresh token is replaced, the previous one stays valid for 30 seconds, or until the next replacement. During
+>   this time, a stolen one isn't detected.
+> - Access tokens are always JWTs. A service that validates these itself accepts them until they expire, even if you
+>   revoke the session or disable this.
+
+Create an OAuth2 client only for this purpose. The standard endpoints and all other clients keep their requirements, and
+neither kind of endpoint accepts codes or refresh tokens from the other.
+
+Outlook and Apple Mail are an example. They expect AD FS or a Microsoft account when they use OAuth2 with a mail server
+that has the Exchange protocols EWS or EAS, see [Exchange protocols](#exchange-protocols).
+
+| Endpoint                                 | Purpose                                                                      |
+| ---------------------------------------- | ---------------------------------------------------------------------------- |
+| `/adfs/.well-known/openid-configuration` | Discovery, also below `/adfs/oauth2` and `/adfs/v2.0`, and in `/common/v2.0` |
+| `/adfs/oauth2/authorize`                 | Authorisation, with `GET` or `POST`. Also at `/adfs/oauth2/v2.0/authorize`   |
+| `/adfs/oauth2/token`                     | Exchange of a code or a refresh token. Also at `/adfs/oauth2/v2.0/token`     |
+| `/adfs/discovery/keys`                   | Keys that sign the tokens, with certificates                                 |
+
+All addresses for one purpose do the same. If a reverse proxy only forwards some paths, add `/adfs/` and
+`/common/v2.0/`.
+
+They differ from the standard endpoints as follows:
+
+- **Client ID**: The name or UUID of the OAuth2 client, or an ID from `adfs add-client-id`. An ID can only belong to one
+  client, and can't be the UUID of any.
+- **Redirect address**: As on the standard endpoints, except that the case of the host doesn't matter.
+- **Resource**: Every authorisation request must have exactly one, in `resource` or in the scopes. The scope
+  `https://mail.example.com/EAS.AccessAsUser.All` asks for `EAS.AccessAsUser.All` at `https://mail.example.com`. This
+  form works for a resource that is an `https` address or a GUID, and a scope that has no slash. It has to be a
+  [resource](#resource-indicators) of the client, or the origin of its landing URL if that is `https`. That origin stays
+  available here even if you remove it with `remove-resource`, until you change the landing URL or disable ADFS
+  compatibility. A resource can also be the GUID of an application in lowercase, such as
+  `00000002-0000-0ff1-ce00-000000000000` for Exchange. The standard endpoints don't accept a GUID.
+- **Slash after a host**: `https://mail.example.com` and `https://mail.example.com/` are the same resource here. Tokens
+  have the one that you added, and the one without the slash if you added both or neither.
+- **Scopes**: An application gets what it asks for if the scope maps of the client have all of it. If it asks for no
+  scope other than `openid`, `profile`, `email` and `offline_access`, or for any that no scope map has (supplementary
+  ones don't count), it gets every scope that the person has from the scope maps. The scopes `openid`, `profile` and
+  `email` are always added. An application always gets a refresh token, with or without `offline_access`. A refresh with
+  such scopes keeps those that the application has. If a token request has scopes that contain the resource, the answer
+  repeats those that were granted, next to the plain names. The tokens only have the plain names.
+- **Consent**: People are asked every time that they connect an application, and see the scopes and the resource. Kanidm
+  never [remembers](#remembered-consent) this, and an approval on the standard endpoints doesn't count here.
+- **PKCE**: The method can be `S256`, `plain` or absent. If a request has a challenge, the verifier is required. It can
+  be shorter than the 43 characters of the standard, as that of macOS is. If a request has no challenge, a verifier is
+  ignored and logged, because iOS sends one. A redirect to the device itself, such as to `localhost`, always needs a
+  challenge.
+- **Response mode**: An application can also ask for `form_post`. Kanidm then sends the browser to
+  `/adfs/oauth2/response`, which posts the code to the redirect address. The `state` can then have about 1000 bytes, and
+  the `nonce` about 250, or fewer if they contain quotes or backslashes. This is for a redirect address that is a
+  website, or for an application that reads the page itself, as Outlook on Windows does. Other applications don't get
+  what a form contains.
+- **Several replicas**: If an application refreshes the same grant on two replicas before the first refresh has
+  replicated, it can lose its access. People then have to sign in again. Send the requests of one application to the
+  same replica.
+- **Tokens**: The issuer is `https://idm.example.com/adfs`, and the signature is always `RS256`, whatever algorithm the
+  client has otherwise. The audience of the access token is the resource, which is always a string here. The audience of
+  the ID token is the client ID from the request.
+- **Claims**: The claim `upn` is the primary mail address of the person, or the SPN if there is none. A person whose
+  primary mail address is the SPN of another account gets no tokens. The ID token also has `unique_name`, which is the
+  same as `upn`, `oid` and `uid`, which are the UUID of the person, and `tid`, which is the same for everybody. They
+  replace custom claims of these names.
+- **Certificates**: Each key that can sign has a self-signed certificate in `x5c`, because some applications refuse a
+  key without one. It proves nothing about the key. Applications trust it because it comes from this server.
+
+All OAuth2 clients that have this enabled share the issuer and the list of keys. A service must therefore check the
+audience of an access token, and accept only its own resource.
+
+To stop serving the client on these endpoints:
+
+```bash
+kanidm system oauth2 adfs disable exchange
+```
+
+Kanidm then refuses its codes and refresh tokens, and reports its access tokens as inactive. If you enable it again,
+those that have not expired become valid again.
+
+#### Exchange protocols
+
+This is what Outlook and Apple Mail need to sign in to a mail server, or to a gateway in front of one, that has EWS or
+EAS. Kanidm only issues the tokens.
+
+> [!WARNING]
+>
+> Outlook for iOS and Android sends the refresh token to the cloud service of Microsoft, which then reads the mail for
+> the application. Only allow its redirect address if you accept that.
+
+Create the client. The group `mail_users` has to exist, and to contain the people who use the mail server. Each scope
+here lets them use one of the protocols:
+
+```bash
+kanidm system oauth2 create-public exchange "Mail (Exchange)" https://mail.example.com
+kanidm system oauth2 update-scope-map exchange mail_users EAS.AccessAsUser.All EWS.AccessAsUser.All
+kanidm system oauth2 add-resource exchange https://mail.example.com
+```
+
+Applications can also ask for the address that they found the server at. If that is another one, add it too, such as
+`https://autodiscover.example.com`.
+
+Add the applications that you want to allow:
+
+```bash
+# Apple Mail, on iPhone and on Mac
+kanidm system oauth2 adfs add-client-id exchange f8d98a96-0999-43f5-8af3-69971c7bb423
+kanidm system oauth2 add-redirect-url exchange com.apple.Preferences://oauth-redirect
+kanidm system oauth2 add-redirect-url exchange com.apple.Preferences://oauth-redirect/
+kanidm system oauth2 add-redirect-url exchange com.apple.mobilemail://oauth-redirect
+kanidm system oauth2 add-redirect-url exchange com.apple.preferences.internetaccounts://oauth-redirect/
+
+# Outlook, on Windows and on other systems
+kanidm system oauth2 adfs add-client-id exchange d3590ed6-52b3-4102-aeff-aad2292ab01c
+kanidm system oauth2 add-redirect-url exchange \
+  ms-appx-web://Microsoft.AAD.BrokerPlugin/d3590ed6-52b3-4102-aeff-aad2292ab01c
+kanidm system oauth2 add-redirect-url exchange msauth.com.microsoft.Outlook://auth
+# Outlook for Mac
+kanidm system oauth2 add-redirect-url exchange urn:ietf:wg:oauth:2.0:oob
+
+kanidm system oauth2 adfs enable exchange
+```
+
+Applications can change their client IDs and redirect addresses. If one is refused, compare the values that it sends to
+the server with those of the client. Only add a redirect address that you know belongs to the application.
+
+The mail server has to send applications to Kanidm. They first make a request without a token, or with the header
+`Authorization: Bearer` and nothing after it. Answer both with the status `401`, without an `error`, and with this
+header on one line:
+
+```text
+WWW-Authenticate: Bearer client_id="00000002-0000-0ff1-ce00-000000000000",
+  token_types="app_asserted_user_v1 service_asserted_app_v1",
+  authorization_uri="https://idm.example.com/adfs/oauth2/authorize"
+```
+
+- `client_id` is the ID of Exchange, not that of the application.
+- `token_types` is for EAS.
+- Outlook from Microsoft 365 also needs `issuer_kind="ADFS"`.
+- If the server also offers `Basic`, an application can ask for a password instead. If it has to offer that, put
+  `Bearer` first.
+- Use the same `authorization_uri` for every host and protocol, including Autodiscover.
+
+For each access token, the server has to check the signature, the issuer `https://idm.example.com/adfs`, the expiry,
+that the audience is its own resource, and that the scope has the permission for the protocol. It should also
+[introspect](https://datatracker.ietf.org/doc/html/rfc7662) the token at `/oauth2/token/introspect`, so that access ends
+when you revoke it. `upn` is the name of the mailbox.
+
+People have to sign in again when their login session ends, which is after a day unless you change
+[`auth-expiry`](../accounts/account_policy.md#setting-maximum-session-time). That also changes how long people stay
+signed in to Kanidm in a browser. They also have to if the application hasn't connected for 16 hours, unless you change
+that with `kanidm system oauth2 set-refresh-token-expiry`. The sign-in window of macOS may not offer a saved passkey.
+People who add an account there may need a password and TOTP.
+
+Outlook for Mac only opens the sign-in page of Kanidm if the host, such as `idm.example.com`, is in its managed
+preference `ADFSAuthorizedURLs`. This needs the version for Microsoft 365, 16.106 or later, see
+[the instructions of Microsoft](https://learn.microsoft.com/en-us/exchange/plan-and-deploy/post-installation-tasks/enable-modern-auth-in-exchange-server-on-premises).
+It may still show its own form with a password first. Enter the mail address there, but not the real password, as Kanidm
+only asks for it after that.
+
+The Mail application of iOS 27.3 and the accounts of macOS 27.3 have signed in through these endpoints and read mail. An
+iPhone can send no challenge, but then a verifier. Outlook 16.118 for Mac has signed in too, with a proxy that added to
+the answers what these endpoints now send themselves. Outlook on Windows, iOS and Android has not been tested. What it
+needs is from published reports.
+
 ## Resetting a Basic Client Secret
 
 In the case of disclosure of the basic secret or some other security event where you may wish to invalidate the basic
@@ -676,6 +855,7 @@ Kanidm can only skip the question if the redirect address or a secret proves whi
 | Public, registered `https` address of a server               | Yes                                                     |
 | Public, own URI scheme, `http`, `localhost` or loopback IP   | No, any application on a device can use such an address |
 | Registered by the application itself                         | No                                                      |
+| Any, on the [ADFS endpoints](#adfs-compatibility)            | No                                                      |
 
 Kanidm keeps a person's approvals of the last eight different requests for each client, in the attribute
 `oauth2_consent` of the account. They are withdrawn when:

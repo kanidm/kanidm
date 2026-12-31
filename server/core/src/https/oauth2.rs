@@ -177,7 +177,7 @@ pub(crate) fn oauth2_id(id: &str) -> Filter<FilterInvalid> {
 /// Keep repeated RFC 8707 indicators instead of letting the ordinary form
 /// decoder reject duplicates or discard an unknown grant parameter. Existing
 /// single-valued grant parameters retain the ordinary decoder's checks.
-fn parse_access_token_request(
+pub(crate) fn parse_access_token_request(
     mut form: Vec<(String, String)>,
 ) -> Result<AccessTokenRequest, Oauth2Error> {
     let collect_resources = form.iter().any(|(key, value)| {
@@ -420,7 +420,7 @@ impl IntoResponse for PublicTokenResponse {
     }
 }
 
-fn token_endpoint_response(
+pub(crate) fn token_endpoint_response(
     result: Result<kanidm_proto::oauth2::AccessTokenResponse, TokenEndpointError>,
 ) -> Response {
     // The OAuth router's existing dont_cache_me middleware owns cache policy.
@@ -875,6 +875,7 @@ mod tests {
             refresh_token: None,
             scope: Default::default(),
             id_token: Some("x".repeat(64 * 1024)),
+            refresh_token_expires_in: None,
         };
         let response = TokenEndpointOutcome::Local(Ok(result)).into_response();
         assert_eq!(response.status(), StatusCode::OK);
@@ -898,6 +899,7 @@ mod tests {
                     refresh_token: Some("synthetic-refresh".to_string()),
                     scope: ["read".to_string()].into(),
                     id_token: None,
+                    refresh_token_expires_in: None,
                 }),
                 1 => Err(TokenEndpointError::UseDpopNonce(
                     "synthetic-nonce".to_string(),
@@ -946,6 +948,7 @@ mod tests {
             refresh_token: None,
             scope: Default::default(),
             id_token: None,
+            refresh_token_expires_in: None,
         };
         let overhead = serde_json::to_vec(&tokens).unwrap().len();
         tokens.access_token = "x".repeat(RELAY_TOKEN_BODY_MAX_BYTES - overhead);

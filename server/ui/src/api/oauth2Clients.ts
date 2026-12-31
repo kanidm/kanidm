@@ -89,6 +89,7 @@ const Texts = v.optional(
 export const ClientAttributes = v.object({
   oauth2_rs_origin: v.optional(v.array(v.string()), []),
   oauth2_rs_resource_indicators: Texts,
+  oauth2_rs_adfs_client_id: v.optional(v.array(v.string()), []),
   oauth2_rs_scope_map: ScopeMap,
   oauth2_rs_sup_scope_map: ScopeMap,
   oauth2_rs_claim_map: ClaimMap,
@@ -102,6 +103,8 @@ export interface OAuth2Client {
   addresses: string[];
   /** Other services that the application can ask for access to. */
   resources: string[];
+  /** Client IDs that applications have built in, which only the ADFS endpoints accept. */
+  fixedIds: string[];
   scopes: GroupScopes[];
   extraScopes: GroupScopes[];
   claims: Claim[];
@@ -113,6 +116,7 @@ export interface OAuth2Client {
 export const NO_CLIENT: OAuth2Client = {
   addresses: [],
   resources: [],
+  fixedIds: [],
   scopes: [],
   extraScopes: [],
   claims: [],
@@ -133,6 +137,7 @@ export function clientOf(
   return {
     addresses: attributes.oauth2_rs_origin,
     resources: attributes.oauth2_rs_resource_indicators,
+    fixedIds: attributes.oauth2_rs_adfs_client_id,
     scopes: attributes.oauth2_rs_scope_map,
     extraScopes: attributes.oauth2_rs_sup_scope_map,
     claims: [...claims.values()],
@@ -159,6 +164,12 @@ export const addResource = (uuid: string, address: string): Promise<null> =>
 
 export const removeResource = (uuid: string, address: string): Promise<null> =>
   send("DELETE", pathOf(uuid, "_attr", "oauth2_rs_resource_indicators"), [address]);
+
+export const addFixedId = (uuid: string, id: string): Promise<null> =>
+  send("POST", pathOf(uuid, "_attr", "oauth2_rs_adfs_client_id"), [id]);
+
+export const removeFixedId = (uuid: string, id: string): Promise<null> =>
+  send("DELETE", pathOf(uuid, "_attr", "oauth2_rs_adfs_client_id"), [id]);
 
 /** Null if the user can't see it. */
 export const getSecret = (uuid: string, signal: AbortSignal): Promise<string | null> =>

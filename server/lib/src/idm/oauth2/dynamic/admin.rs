@@ -167,13 +167,13 @@ fn policy_revision(policy: &Policy, visible: &BTreeSet<Uuid>) -> Result<Uuid> {
         .ok_or(OperationError::InvalidState)
 }
 
-pub(super) struct IntrospectionPolicy {
+pub(in crate::idm::oauth2) struct IntrospectionPolicy {
     digest: Option<String>,
 }
 
 /// If several replicas each created a credential, none of them is accepted until an administrator
 /// issues a new one.
-pub(super) fn introspection_policy<'a>(
+pub(in crate::idm::oauth2) fn introspection_policy<'a>(
     tx: &mut impl QueryServerTransaction<'a>,
     parent: Uuid,
 ) -> Result<Option<IntrospectionPolicy>> {

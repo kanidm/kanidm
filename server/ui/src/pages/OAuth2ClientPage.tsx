@@ -11,6 +11,7 @@ import { isPublicClient, titleOf } from "@/entry/describe";
 import { useDisplayNameField, useNameField } from "@/entry/fields";
 import { administrationQuery } from "@/entry/queries";
 import { usePageView } from "@/layout/usePageView";
+import { AdfsCards } from "@/oauth2/AdfsCards";
 import { AddressesCard } from "@/oauth2/AddressesCard";
 import { ClaimsCard } from "@/oauth2/ClaimsCard";
 import { ConnectedApps } from "@/oauth2/ConnectedApps";
@@ -125,6 +126,7 @@ function Client({ state }: { state: EntryState }) {
         <TabsContent value="advanced" keepMounted className="data-hidden:hidden">
           <SettingsCard state={state} onEditing={setIsEditingSettings} />
           <ResourcesCard state={state} />
+          <AdfsCards state={state} />
           <KeysCard state={state} />
         </TabsContent>
       </Tabs>

@@ -502,6 +502,7 @@ fn new_session(client: Uuid) -> crate::value::OAuth2Session {
         issued_at: OffsetDateTime::UNIX_EPOCH + Duration::from_secs(TEST_CURRENT_TIME),
         rs_uuid: client,
         dynamic: None,
+        rotated_from: None,
     }
 }
 

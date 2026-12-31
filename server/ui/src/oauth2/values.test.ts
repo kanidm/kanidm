@@ -6,6 +6,8 @@ import {
   isScope,
   isWebAddress,
   listOf,
+  hasOtherForm,
+  isHomeResource,
   resourceProblem,
   valuesIn,
 } from "./values";
@@ -46,6 +48,8 @@ describe("addresses", () => {
     ["http://localhost:8080/callback", null],
     ["http://127.0.0.1/", null],
     ["http://[::1]:8080/", null],
+    ["urn:ietf:wg:oauth:2.0:oob", null],
+    ["urn:", "invalid"],
     ["wiki.example", "invalid"],
     ["https://", "invalid"],
     ["file:///callback", "invalid"],
@@ -86,6 +90,15 @@ describe("addresses", () => {
     expect(["https://a.example", "http://a.example/x"].every(isWebAddress)).toBe(true);
     expect(["a.example", "com.example:/a", "https://"].some(isWebAddress)).toBe(false);
   });
+});
+
+it("knows which resources come from the home page", () => {
+  const home = "https://mail.example.com/start";
+  expect(isHomeResource("https://mail.example.com", home)).toBe(true);
+  expect(isHomeResource("https://mail.example.com/", home)).toBe(true);
+  expect(isHomeResource("https://mail.example.com/start", home)).toBe(false);
+  expect(isHomeResource("http://mail.example.com", "http://mail.example.com/")).toBe(false);
+  expect(isHomeResource("https://mail.example.com", undefined)).toBe(false);
 });
 
 describe("resourceProblem", () => {
@@ -131,6 +144,23 @@ describe("resourceProblem", () => {
     "https://api.example.com/[1]",
   ])("refuses %s", (text) => {
     expect(resourceProblem(text, existing)).toBe("invalid");
+  });
+
+  it("knows which addresses have another form", () => {
+    for (const address of ["https://a.example", "https://A.example:443/", "HTTPS://a.example"]) {
+      expect(hasOtherForm(address)).toBe(true);
+    }
+    for (const address of ["https://a.example/b", "https://a.example/b/..", "http://a.example"]) {
+      expect(hasOtherForm(address)).toBe(false);
+    }
+  });
+
+  it("accepts an ID in lowercase if applications can use one", () => {
+    const id = "00000002-0000-0ff1-ce00-000000000000";
+    expect(resourceProblem(id, existing)).toBe("invalid");
+    expect(resourceProblem(id, existing, true)).toBeNull();
+    expect(resourceProblem(id.toUpperCase(), existing, true)).toBe("uppercase");
+    expect(resourceProblem(id, [id], true)).toBe("exists");
   });
 
   it("explains a fragment and an address that is there already", () => {

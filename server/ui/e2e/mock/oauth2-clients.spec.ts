@@ -568,7 +568,7 @@ test.describe("advanced", () => {
     await page.goto(PATH);
     await tab(page, "Advanced");
     const resources = items(page, "Resources");
-    await expect(main(page)).toContainText("No resources.");
+    await expect(main(page)).toContainText("No resources were added.");
     await button(page, "Add resource").click();
     await expect(field(page, "Address")).toBeFocused();
     for (const [address, problem] of [
@@ -625,6 +625,282 @@ test.describe("advanced", () => {
     await expect(alert(page)).toContainText("You don't have permission to change this client.");
     await expect(field(page, "Address")).toHaveValue("https://api.example.com/v1");
     expect(api.directory.changes).toEqual([]);
+  });
+
+  test("ADFS compatibility mode", async ({ page, api }) => {
+    await page.goto(`/ui/oauth2-clients/${NOTES.id}`);
+    await tab(page, "Advanced");
+    const mode = items(page, "ADFS compatibility mode");
+    await expect(main(page)).toContainText("Off. Most applications don't need this.");
+    await expect(main(page)).not.toContainText("Fixed client IDs");
+    await button(page, "Turn on").click();
+    await expect(dialog(page)).toContainText("This makes access through Notes less secure.");
+    await expect(dialog(page).getByRole("term")).toHaveText([
+      "Proof key (PKCE)",
+      "Client IDs",
+      "Refresh tokens",
+      "Access tokens",
+    ]);
+    await button(page, "Cancel").click();
+    expect(api.directory.changes).toEqual([]);
+
+    await button(page, "Turn on").click();
+    await dialog(page).getByRole("button", { name: "Turn on" }).click();
+    await expect(toast(page, "Turned on")).toBeVisible();
+    const { origin } = new URL(page.url());
+    await expect(mode).toContainText(`${origin}/adfs/.well-known/openid-configuration`);
+    await expect(button(page, "Copy Discovery address")).toBeVisible();
+    await expect(main(page)).toContainText(
+      "No fixed IDs. In ADFS compatibility mode, applications can use notes as their client ID.",
+    );
+
+    await button(page, "Turn off").click();
+    await expect(dialog(page)).toContainText("access that hasn't expired can work again");
+    await dialog(page).getByRole("button", { name: "Turn off" }).click();
+    await expect(toast(page, "Turned off")).toBeVisible();
+    await expect(mode).toHaveCount(0);
+    await expect(main(page)).not.toContainText("Fixed client IDs");
+    const change = (oauth2_rs_adfs_compat: boolean) => [
+      "PUT",
+      "/scim/v1/Entry",
+      { id: NOTES.id, extAccessCheck: true, oauth2_rs_adfs_compat },
+    ];
+    expect(api.directory.changes).toEqual([change(true), change(false)]);
+  });
+
+  test("fixed client IDs", async ({ page, api }) => {
+    const notes = api.directory.entries.find(({ id }) => id === NOTES.id);
+    Object.assign(notes ?? {}, { oauth2_rs_adfs_compat: true });
+    await page.goto(`/ui/oauth2-clients/${NOTES.id}`);
+    await tab(page, "Advanced");
+    const ids = items(page, "Fixed client IDs");
+    const id = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+    const path = `/v1/oauth2/${NOTES.id}/_attr/oauth2_rs_adfs_client_id`;
+    await button(page, "Add ID").click();
+    await expect(field(page, "Client ID")).toBeFocused();
+    for (const text of ["", "notes", id.slice(1)]) {
+      await field(page, "Client ID").fill(text);
+      await button(page, "Add").click();
+      await expect(alert(page)).toHaveText(`Enter a full ID, such as ${id}.`);
+      await expect(field(page, "Client ID")).toBeFocused();
+    }
+
+    const conflict = {
+      error: "Attribute uniqueness error",
+      conflicting_attributes: ["oauth2_rs_adfs_client_id"],
+    };
+    await page.route(`**${path}`, json(conflict, 409));
+    await field(page, "Client ID").fill(` ${id.toUpperCase()} `);
+    await button(page, "Add").click();
+    await expect(alert(page)).toHaveText("Another client already has this ID.");
+    await page.unroute(`**${path}`);
+    await page.route(`**${path}`, json("accessdenied", 403));
+    await button(page, "Add").click();
+    await expect(alert(page)).toContainText("You don't have permission to change this client.");
+    await page.unroute(`**${path}`);
+    await button(page, "Add").click();
+    await expect(ids).toHaveText([`${id}Remove`]);
+    await button(page, "Add ID").click();
+    await field(page, "Client ID").fill(id);
+    await button(page, "Add").click();
+    await expect(alert(page)).toHaveText("This ID is already in the list.");
+    await field(page, "Client ID").fill(NOTES.id);
+    await button(page, "Add").click();
+    await expect(alert(page)).toHaveText("This client already has this ID.");
+    await button(page, "Cancel").click();
+
+    // It still can't belong to another client, so it stays visible.
+    await button(page, "Turn off").click();
+    await dialog(page).getByRole("button", { name: "Turn off" }).click();
+    await expect(toast(page, "Turned off")).toBeVisible();
+    await expect(ids).toHaveCount(1);
+    await button(page, `Remove client ID ${id}`).click();
+    await expect(dialog(page)).toContainText(
+      `The application that uses ${id} can't get new access through Notes.`,
+    );
+    await button(page, "Remove").click();
+    await expect(toast(page, "Removed")).toBeVisible();
+    await expect(main(page)).not.toContainText("Fixed client IDs");
+    expect(api.directory.changes).toEqual([
+      ["POST", path, [id]],
+      expect.arrayContaining(["PUT"]),
+      ["DELETE", path, [id]],
+    ]);
+  });
+
+  test("what ADFS compatibility mode changes in the other cards", async ({ page, api }) => {
+    const notes = api.directory.entries.find(({ id }) => id === NOTES.id);
+    const key = (keyId: string, usage: string) => ({
+      keyId,
+      usage,
+      status: "valid",
+      validFrom: "1970-01-01T00:00:00Z",
+    });
+    Object.assign(notes ?? {}, {
+      oauth2_rs_adfs_compat: true,
+      key_internal_data: [key("aaaa1111", "jws_es256"), key("cccc3333", "jws_rs256")],
+    });
+    await page.goto(`/ui/oauth2-clients/${NOTES.id}`);
+    await tab(page, "Advanced");
+    await expect(items(page, "Keys").filter({ hasText: "In use" })).toHaveCount(2);
+    await button(page, "Add resource").click();
+    await expect(dialog(page)).toContainText("It can then also be an ID in lowercase");
+    const id = "00000002-0000-0ff1-ce00-000000000000";
+    await field(page, "Address").fill(id);
+    await button(page, "Add").click();
+    await expect(items(page, "Resources")).toHaveText([
+      `${id}Only used in ADFS compatibility mode.Remove`,
+    ]);
+
+    // The home page is a resource there too, so removing it here isn't enough.
+    await button(page, `Remove ${id}`).click();
+    await expect(dialog(page)).toContainText(`The application loses its access to ${id}`);
+    await button(page, "Cancel").click();
+    await button(page, "Add resource").click();
+    await field(page, "Address").fill("https://notes.example");
+    await button(page, "Add").click();
+    await button(page, "Remove https://notes.example").click();
+    await expect(dialog(page)).toContainText(
+      "Applications can still get access to https://notes.example in ADFS compatibility mode",
+    );
+    await button(page, "Cancel").click();
+
+    // Without permission to see the mode, nothing says whether the key is in use.
+    api.directory.readable = api.directory.readable.filter((name) => !name.includes("_adfs_"));
+    await page.reload();
+    await tab(page, "Advanced");
+    await expect(items(page, "Keys").filter({ hasText: "RS256" })).toHaveText([
+      "cccc3333Signs tokens (RS256)Revoke",
+    ]);
+    await button(page, "Remove https://notes.example").click();
+    await expect(dialog(page)).toContainText("if this is the address of the home page");
+    await button(page, "Cancel").click();
+    await button(page, "Add resource").click();
+    await field(page, "Address").fill(id);
+    await button(page, "Add").click();
+    await expect(alert(page)).toHaveText("This address is already in the list.");
+  });
+
+  test("a fixed client ID without permission to see the mode", async ({ page, api }) => {
+    api.directory.readable = api.directory.readable.filter(
+      (name) => name !== "oauth2_rs_adfs_compat",
+    );
+    await page.goto(`/ui/oauth2-clients/${NOTES.id}`);
+    await tab(page, "Advanced");
+    await expect(page.getByRole("heading", { name: "ADFS compatibility mode" })).toHaveCount(0);
+    await button(page, "Add ID").click();
+    const id = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+    await field(page, "Client ID").fill(id);
+    await button(page, "Add").click();
+    await expect(items(page, "Fixed client IDs")).toHaveText([`${id}Remove`]);
+  });
+
+  test("one of two forms of the same resource", async ({ page, api }) => {
+    const forms = ["https://Both.example.com:443", "https://Both.example.com:443/"];
+    const notes = api.directory.entries.find(({ id }) => id === NOTES.id);
+    Object.assign(notes ?? {}, {
+      oauth2_rs_adfs_compat: true,
+      oauth2_rs_resource_indicators: forms,
+    });
+    await page.goto(`/ui/oauth2-clients/${NOTES.id}`);
+    await tab(page, "Advanced");
+    for (const [index, other] of forms.toReversed().entries()) {
+      await button(page, `Remove ${forms[index]}`).click();
+      await expect(dialog(page)).toContainText(`${other} stays in the list.`);
+      await button(page, "Cancel").click();
+    }
+  });
+
+  test("a claim that the server writes in ADFS compatibility mode", async ({ page, api }) => {
+    const notes = api.directory.entries.find(({ id }) => id === NOTES.id);
+    Object.assign(notes ?? {}, { oauth2_rs_adfs_compat: true });
+    await page.goto(`/ui/oauth2-clients/${NOTES.id}`);
+    await tab(page, "Access");
+    await button(page, "Add claim").click();
+    await expect(dialog(page)).toContainText("For example, role.");
+    await field(page, "Claim").fill("unique_name");
+    await expect(dialog(page)).toContainText("the server writes this claim itself");
+    await field(page, "Claim").fill("upn");
+    await expect(dialog(page)).toContainText("the server writes this claim itself");
+    await button(page, "Cancel").click();
+    await button(page, "Allow a group").first().click();
+    await expect(dialog(page)).toContainText("applications always get openid, profile and email");
+  });
+
+  test("the last fixed client ID, while the mode is off", async ({ page, api }) => {
+    const id = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+    const notes = api.directory.entries.find((entry) => entry.id === NOTES.id);
+    Object.assign(notes ?? {}, { oauth2_rs_adfs_client_id: [id] });
+    await page.goto(`/ui/oauth2-clients/${NOTES.id}`);
+    await tab(page, "Advanced");
+    await button(page, `Remove client ID ${id}`).click();
+    await button(page, "Remove").click();
+    await expect(toast(page, "Removed")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Fixed client IDs" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "ADFS compatibility mode" })).toBeFocused();
+  });
+
+  test("a fixed client ID, while somebody else hides them", async ({ page, api }) => {
+    const notes = api.directory.entries.find(({ id }) => id === NOTES.id);
+    Object.assign(notes ?? {}, { oauth2_rs_adfs_compat: true });
+    await page.goto(`/ui/oauth2-clients/${NOTES.id}`);
+    await tab(page, "Advanced");
+    await button(page, "Add ID").click();
+    const id = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+    await field(page, "Client ID").fill(id);
+    api.directory.readable = api.directory.readable.filter((name) => !name.includes("_adfs_"));
+    const answer = page.waitForResponse(/OAuth2Service/);
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await answer;
+    await expect(page.getByText("ADFS compatibility mode")).toHaveCount(0);
+    await expect(field(page, "Client ID")).toHaveValue(id);
+  });
+
+  test("a fixed client ID, while somebody else turns the mode off", async ({ page, api }) => {
+    const notes = api.directory.entries.find(({ id }) => id === NOTES.id);
+    Object.assign(notes ?? {}, { oauth2_rs_adfs_compat: true });
+    await page.goto(`/ui/oauth2-clients/${NOTES.id}`);
+    await tab(page, "Advanced");
+    await button(page, "Add ID").click();
+    const id = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+    await field(page, "Client ID").fill(id);
+    Object.assign(notes ?? {}, { oauth2_rs_adfs_compat: false });
+    const answer = page.waitForResponse(/OAuth2Service/);
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await answer;
+    await expect(page.getByText("Off. Most applications don't need this.")).toBeVisible();
+    await expect(field(page, "Client ID")).toHaveValue(id);
+    await button(page, "Add").click();
+    await expect(toast(page, "Added")).toBeVisible();
+    await expect(items(page, "Fixed client IDs")).toHaveText([`${id}Remove`]);
+  });
+
+  test("who doesn't see ADFS compatibility mode", async ({ page, api }) => {
+    // Confidential clients can't have it.
+    await page.goto(PATH);
+    await tab(page, "Advanced");
+    await expect(items(page, "Keys")).toHaveCount(2);
+    await expect(main(page)).not.toContainText("ADFS");
+
+    const notes = api.directory.entries.find(({ id }) => id === NOTES.id);
+    Object.assign(notes ?? {}, {
+      oauth2_rs_adfs_compat: true,
+      oauth2_rs_adfs_client_id: ["1b4e28ba-2fa1-41d2-883f-0016d3cca427"],
+    });
+    const { readable, changeable } = api.directory;
+    api.directory.changeable = changeable.filter((name) => name !== "oauth2_rs_adfs_compat");
+    await page.goto(`/ui/oauth2-clients/${NOTES.id}`);
+    await tab(page, "Advanced");
+    await expect(button(page, "Add ID")).toBeVisible();
+    await expect(items(page, "ADFS compatibility mode")).toHaveCount(1);
+    await expect(button(page, "Turn off")).toHaveCount(0);
+
+    // Servers at an older patch level don't have these.
+    api.directory.readable = readable.filter((name) => !name.includes("_adfs_"));
+    await page.reload();
+    await tab(page, "Advanced");
+    await expect(items(page, "Keys")).toHaveCount(2);
+    await expect(main(page)).not.toContainText("ADFS");
   });
 
   test("a server without resources", async ({ page, api }) => {
@@ -726,7 +1002,7 @@ test("delete", async ({ page, api }) => {
 });
 
 for (const theme of ["light", "dark"] as const) {
-  test(`accessibility in the ${theme} theme`, async ({ page }) => {
+  test(`accessibility in the ${theme} theme`, async ({ page, api }) => {
     await page.emulateMedia({ colorScheme: theme });
     await page.goto("/ui/oauth2-clients");
     await expect(rows(page)).toHaveCount(2);
@@ -753,6 +1029,20 @@ for (const theme of ["light", "dark"] as const) {
       await expect(dialog(page)).toHaveCount(0);
     }
     await button(page, "Edit").click();
+    await checkAccessibility(page);
+
+    const notes = api.directory.entries.find(({ id }) => id === NOTES.id);
+    Object.assign(notes ?? {}, {
+      oauth2_rs_adfs_client_id: ["1b4e28ba-2fa1-41d2-883f-0016d3cca427"],
+    });
+    await page.goto(`/ui/oauth2-clients/${NOTES.id}`);
+    await tab(page, "Advanced");
+    await button(page, "Turn on").click();
+    await checkAccessibility(page);
+    await dialog(page).getByRole("button", { name: "Turn on" }).click();
+    await expect(dialog(page)).toHaveCount(0);
+    await checkAccessibility(page);
+    await button(page, "Add ID").click();
     await checkAccessibility(page);
   });
 }

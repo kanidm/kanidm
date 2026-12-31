@@ -339,6 +339,11 @@ pub struct OAuth2RFC9068TokenExtensions {
 
     pub session_id: Uuid,
     pub parent_session_id: Option<Uuid>,
+
+    /// The user principal name, only in tokens from the ADFS compatibility endpoints.
+    pub upn: Option<String>,
+    /// The primary mail address, only in tokens from the ADFS compatibility endpoints.
+    pub email: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -373,6 +378,10 @@ pub struct AccessTokenResponse {
     pub scope: BTreeSet<String>,
     /// If the `openid` scope was requested, an `id_token` may be present in the response.
     pub id_token: Option<String>,
+    /// How many seconds the refresh token is valid for, only from the ADFS compatibility endpoints.
+    /// This is not read from the responses of other servers, which can have another format for it.
+    #[serde(skip_deserializing)]
+    pub refresh_token_expires_in: Option<u32>,
 }
 
 /// Access token types, per [IANA Registry - OAuth Access Token Types](https://www.iana.org/assignments/oauth-parameters/oauth-parameters.xhtml#token-types)
@@ -628,6 +637,9 @@ pub enum SubjectType {
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub enum PkceAlg {
     S256,
+    /// Only the ADFS compatibility endpoints support this.
+    #[serde(rename = "plain")]
+    Plain,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]

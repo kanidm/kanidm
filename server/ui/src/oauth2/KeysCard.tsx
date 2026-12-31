@@ -10,10 +10,10 @@ import { useDialog } from "@/administration/useDialog";
 import { SelectField } from "@/components/Field";
 import { Button } from "@/components/ui/button";
 import { formatDateTime } from "@/entry/dates";
-import { titleOf } from "@/entry/describe";
+import { hasAdfs, isPublicClient, titleOf } from "@/entry/describe";
 import { entryQuery } from "@/entry/queries";
 import { useSession } from "@/session/SessionGate";
-import { DEFAULT_ALGORITHM, stateOf } from "./keys";
+import { ADFS_ALGORITHM, DEFAULT_ALGORITHM, stateOf } from "./keys";
 
 /** What the server signs and encrypts with for an application. */
 export function KeysCard({ state }: { state: EntryState }) {
@@ -43,7 +43,13 @@ export function KeysCard({ state }: { state: EntryState }) {
       >
         <KeyRows
           keys={client.keys}
-          algorithm={entry.texts.oauth2_id_token_algorithm ?? DEFAULT_ALGORITHM}
+          algorithms={[
+            entry.texts.oauth2_id_token_algorithm ?? DEFAULT_ALGORITHM,
+            ...(hasAdfs(entry) ? [ADFS_ALGORITHM] : []),
+          ]}
+          unknown={
+            isPublicClient(entry) && !canSee("oauth2_rs_adfs_compat") ? [ADFS_ALGORITHM] : []
+          }
           // The keys are as they were when the server last answered.
           now={dataUpdatedAt}
           onRevoke={revoking.isOffered ? revoking.open : null}
@@ -68,13 +74,16 @@ export function KeysCard({ state }: { state: EntryState }) {
 
 function KeyRows({
   keys,
-  algorithm,
+  algorithms,
+  unknown,
   now,
   onRevoke,
 }: {
   keys: Key[];
   /** What the server signs with. */
-  algorithm: string;
+  algorithms: string[];
+  /** What it can also sign with, if the user can't see the setting. */
+  unknown: string[];
   now: number;
   /** Null if the user can't. */
   onRevoke: ((key: Key) => void) | null;
@@ -102,6 +111,7 @@ function KeyRows({
     .toSorted((a, b) => start(b) - start(a) || a.usage.localeCompare(b.usage))
     .map((key) => {
       const purpose = purposeOf(key.usage);
+      const keyState = stateOf(key, keys, algorithms, now, unknown);
       return (
         <Row
           key={key.keyId}
@@ -112,7 +122,7 @@ function KeyRows({
               ? t("clients.keyFrom", { purpose, date: formatDateTime(key.validFrom) })
               : purpose
           }
-          badge={badges[stateOf(key, keys, algorithm, now)]}
+          badge={keyState ? badges[keyState] : undefined}
         >
           {onRevoke && key.status !== "revoked" && (
             <Button

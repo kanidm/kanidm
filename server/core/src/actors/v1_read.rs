@@ -30,7 +30,8 @@ use kanidmd_lib::{
         },
         ldap::{LdapBoundToken, LdapResponseState},
         oauth2::{
-            JwkKeySet, Oauth2Error, Oauth2Rfc8414MetadataResponse, OidcDiscoveryResponse, OidcToken,
+            AdfsKeySet, JwkKeySet, Oauth2Error, Oauth2Rfc8414MetadataResponse,
+            OidcDiscoveryResponse, OidcToken,
         },
         server::{DomainInfoRead, IdmServerTransaction},
         serviceaccount::ListApiTokenEvent,
@@ -1436,6 +1437,30 @@ impl QueryServerReadV1 {
     ) -> Result<JwkKeySet, OperationError> {
         let idms_prox_read = self.idms.proxy_read().await?;
         idms_prox_read.oauth2_openid_publickey(&client_id)
+    }
+
+    #[instrument(
+        level = "info",
+        skip_all,
+        fields(uuid = ?eventid)
+    )]
+    pub async fn handle_oauth2_adfs_discovery(
+        &self,
+        eventid: Uuid,
+    ) -> Result<OidcDiscoveryResponse, OperationError> {
+        self.idms.proxy_read().await?.oauth2_adfs_discovery()
+    }
+
+    #[instrument(
+        level = "info",
+        skip_all,
+        fields(uuid = ?eventid)
+    )]
+    pub async fn handle_oauth2_adfs_publickey(
+        &self,
+        eventid: Uuid,
+    ) -> Result<AdfsKeySet, OperationError> {
+        self.idms.proxy_read().await?.oauth2_adfs_publickey()
     }
 
     #[instrument(

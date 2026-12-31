@@ -1372,6 +1372,9 @@ pub struct OAuth2Session {
     pub rs_uuid: Uuid,
     /// Only present if a dynamically registered client holds this session.
     pub dynamic: Option<Box<OAuth2DynamicGrant>>,
+    /// The issue time in seconds of the refresh token that the current one replaced. Only the ADFS
+    /// endpoints record it, for clients that refresh several times at once.
+    pub rotated_from: Option<i64>,
 }
 
 /// One replica's last committed effective eligibility observation for a person and policy.

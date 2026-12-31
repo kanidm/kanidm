@@ -3,7 +3,7 @@ import { shortName } from "@/api/entry";
 import type { EntryState } from "@/administration/EntryPage";
 import { DetailsCard } from "@/entry/DetailsCard";
 import { fromHours, toHours } from "@/entry/dates";
-import { isPublicClient } from "@/entry/describe";
+import { canHaveAdfs, isPublicClient } from "@/entry/describe";
 import { DEFAULT_ALGORITHM } from "./keys";
 import type { TextField } from "@/entry/fields";
 import { useSession } from "@/session/SessionGate";
@@ -69,7 +69,9 @@ export function SettingsCard({
     {
       attribute: "oauth2_id_token_algorithm",
       label: t("clients.signature"),
-      hint: t("clients.signatureHint"),
+      hint: [t("clients.signatureHint"), canHaveAdfs(entry) && t("adfs.signatureHint")]
+        .filter(Boolean)
+        .join(" "),
       options: [
         { value: DEFAULT_ALGORITHM, label: DEFAULT_ALGORITHM },
         { value: "RS256", label: t("clients.signatureOld") },

@@ -391,6 +391,76 @@ test("manage an OAuth2 client", async ({ page, accounts }) => {
   await expect(heading(page)).toHaveText("OAuth2 clients");
 });
 
+test("turn on ADFS compatibility mode", async ({ page, accounts }) => {
+  const user = await signInAs(page, accounts, "idm_oauth2_admins");
+  const [first, second] = [uniqueName(), uniqueName()];
+  const id = crypto.randomUUID();
+  const dialog = page.getByRole("dialog");
+  const items = (title: string) =>
+    page
+      .locator("div.rounded-xl", { has: page.getByRole("heading", { name: title, exact: true }) })
+      .getByRole("listitem");
+  const turnOn = async (name: string) => {
+    await link(page, "OAuth2 clients").first().click();
+    await button(page, "New client").click();
+    if (name === first) {
+      await unlock(page, user);
+    }
+    await field(page, "Display name").fill(name);
+    await field(page, "Name").fill(name);
+    await field(page, "Home page").fill("https://mail.example/");
+    await field(page, "Type").selectOption("Public: in a browser or on a device");
+    await button(page, "Create").click();
+    await expect(heading(page)).toHaveText(name);
+    await tab(page, "Advanced");
+    await expect(main(page)).toContainText("Off. Most applications don't need this.");
+    await button(page, "Turn on").click();
+    await dialog.getByRole("button", { name: "Turn on" }).click();
+    await saved(page, "Turned on");
+  };
+
+  await turnOn(first);
+  // The server has to know this address.
+  const address = items("ADFS compatibility mode").locator(".font-mono");
+  const url = `${new URL(page.url()).origin}/adfs/.well-known/openid-configuration`;
+  await expect(address).toHaveText(url);
+  const discovery = await page.request.get(url);
+  expect(discovery.status()).toBe(200);
+  expect(await discovery.json()).toMatchObject({
+    id_token_signing_alg_values_supported: ["RS256"],
+  });
+  await expect(items("Keys").filter({ hasText: "RS256" })).toContainText("In use");
+
+  await button(page, "Add ID").click();
+  await field(page, "Client ID").fill(id.toUpperCase());
+  await button(page, "Add").click();
+  await expect(items("Fixed client IDs")).toHaveText([`${id}Remove`]);
+  await button(page, "Add resource").click();
+  await field(page, "Address").fill("00000002-0000-0ff1-ce00-000000000000");
+  await button(page, "Add").click();
+  await expect(items("Resources")).toHaveText([
+    "00000002-0000-0ff1-ce00-000000000000Only used in ADFS compatibility mode.Remove",
+  ]);
+
+  await button(page, "Turn off").click();
+  await dialog.getByRole("button", { name: "Turn off" }).click();
+  await saved(page, "Turned off");
+  await expect(items("Fixed client IDs")).toHaveCount(1);
+  await page.reload();
+  await tab(page, "Advanced");
+  await expect(button(page, "Turn on")).toBeVisible();
+
+  // The ID still belongs to the first client.
+  await turnOn(second);
+  await button(page, "Add ID").click();
+  await field(page, "Client ID").fill(id);
+  await button(page, "Add").click();
+  await expect(page.getByRole("alert")).toHaveText("Another client already has this ID.");
+  await page.reload();
+  await tab(page, "Advanced");
+  await expect(main(page)).toContainText(`applications can use ${second} as their client ID`);
+});
+
 /** What the server answers to software that uses this token. */
 const useToken = (request: APIRequestContext, token: string) =>
   request.get(`${SERVER_ORIGIN}/v1/self`, { headers: { Authorization: `Bearer ${token}` } });

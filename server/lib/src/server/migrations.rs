@@ -236,6 +236,17 @@ impl QueryServer {
             write_txn.reload()?;
         }
 
+        // The compiled schema can have new indexes. The domain and patch levels replicate, so they
+        // don't say whether this database has the tables.
+        let missing_indexes = write_txn.be_txn.missing_idxs()?;
+        if !missing_indexes.is_empty() {
+            warn!(
+                ?missing_indexes,
+                "Rebuilding the indexes, as some are missing"
+            );
+            write_txn.reindex(false)?;
+        }
+
         // Now set the db/domain devel taint flag to match our current release status
         // if it changes. This is what breaks the cycle of db taint from dev -> stable
         let current_devel_flag = option_env!("KANIDM_PRE_RELEASE").is_some();
@@ -1115,6 +1126,24 @@ impl QueryServerWriteTransaction<'_> {
             syntax: SyntaxType::Oauth2Consent,
             ..Default::default()
         });
+        attrs.push(SchemaAttribute {
+            name: Attribute::OAuth2RsAdfsCompat,
+            uuid: uuid!("6b0f3a0c-6f0e-4a55-9d0b-0f0a3c1f7e52"),
+            description: "Serve this public OAuth2 client on the ADFS compatibility endpoints"
+                .into(),
+            syntax: SyntaxType::Boolean,
+            ..Default::default()
+        });
+        attrs.push(SchemaAttribute {
+            name: Attribute::OAuth2RsAdfsClientId,
+            uuid: uuid!("d5b0a7de-51c1-4f0f-8c3e-3b7d5a1e9c46"),
+            description: "Fixed client IDs that identify this OAuth2 client on the ADFS compatibility endpoints"
+                .into(),
+            multivalue: true,
+            unique: true,
+            syntax: SyntaxType::UuidN,
+            ..Default::default()
+        });
         classes.extend(scim_outbound::classes());
         oauth2_dcr::extend_classes(&mut classes)?;
         let resource_server = classes
@@ -1128,6 +1157,19 @@ impl QueryServerWriteTransaction<'_> {
         resource_server
             .systemmay
             .push(Attribute::OAuth2RsResourceIndicators);
+        // Only a public client can be served without a client secret.
+        let public_client = classes
+            .iter_mut()
+            .find(|class| class.name == EntryClass::OAuth2ResourceServerPublic.as_str())
+            .ok_or_else(|| {
+                OperationError::InvalidSchemaState(
+                    "compiled schema is missing the public OAuth2 resource server class".into(),
+                )
+            })?;
+        public_client.systemmay.extend([
+            Attribute::OAuth2RsAdfsCompat,
+            Attribute::OAuth2RsAdfsClientId,
+        ]);
         for class in classes.iter_mut().filter(|class| {
             [EntryClass::Person, EntryClass::ServiceAccount]
                 .iter()
@@ -1185,6 +1227,22 @@ impl QueryServerWriteTransaction<'_> {
         // schema, which may have been extended in this same reload.
         self.reload_schema()?;
         self.reindex(false)
+    }
+
+    pub(crate) fn migrate_domain_patch_level_6(&mut self) -> Result<(), OperationError> {
+        for name in [ATTR_OAUTH2_RS_ADFS_COMPAT, ATTR_OAUTH2_RS_ADFS_CLIENT_ID] {
+            self.extend_builtin_access(
+                UUID_IDM_ACP_OAUTH2_MANAGE_V1,
+                name,
+                &[
+                    Attribute::AcpSearchAttr,
+                    Attribute::AcpCreateAttr,
+                    Attribute::AcpModifyPresentAttr,
+                    Attribute::AcpModifyRemovedAttr,
+                ],
+            )?;
+        }
+        Ok(())
     }
 
     /// Add an attribute to a built-in access control profile, if the profile still exists.
@@ -1398,6 +1456,40 @@ mod tests {
                 &PartialValue::new_iutf8(ATTR_OAUTH2_RS_RESOURCE_INDICATORS),
             )
         };
+        let adfs_access: Vec<(Attribute, &str)> = [
+            Attribute::AcpSearchAttr,
+            Attribute::AcpCreateAttr,
+            Attribute::AcpModifyPresentAttr,
+            Attribute::AcpModifyRemovedAttr,
+        ]
+        .into_iter()
+        .flat_map(|list| {
+            [ATTR_OAUTH2_RS_ADFS_COMPAT, ATTR_OAUTH2_RS_ADFS_CLIENT_ID]
+                .map(|name| (list.clone(), name))
+        })
+        .collect();
+        let has_adfs_access = async |server: &QueryServer| {
+            let mut tx = server.read().await.unwrap();
+            let profile = tx
+                .internal_search_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1)
+                .unwrap();
+            adfs_access
+                .iter()
+                .map(|(list, name)| {
+                    profile.attribute_equality(list, &PartialValue::new_iutf8(name))
+                })
+                .collect::<Vec<_>>()
+        };
+        let has_all_indexes = async |server: &QueryServer| {
+            let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+            tx.get_be_txn().missing_idxs().unwrap().is_empty()
+        };
+        let remove_adfs_access = ModifyList::new_list(
+            adfs_access
+                .iter()
+                .map(|(list, name)| Modify::Removed(list.clone(), PartialValue::new_iutf8(name)))
+                .collect(),
+        );
         let remove_resource_access = ModifyList::new_remove(
             Attribute::AcpModifyPresentAttr,
             PartialValue::new_iutf8(ATTR_OAUTH2_RS_RESOURCE_INDICATORS),
@@ -1458,6 +1550,7 @@ mod tests {
             (DOMAIN_LEVEL_1_13, None),
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_3)),
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_4)),
+            (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_5)),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let database = dir.path().join("kanidm.db");
@@ -1531,13 +1624,17 @@ mod tests {
                         )
                         .unwrap();
                     }
-                    for (profile, access) in &consent_access {
-                        tx.internal_modify_uuid(
-                            *profile,
-                            &ModifyList::new_remove(access.clone(), consent.clone()),
-                        )
-                        .unwrap();
+                    if patch_level < PATCH_LEVEL_5 {
+                        for (profile, access) in &consent_access {
+                            tx.internal_modify_uuid(
+                                *profile,
+                                &ModifyList::new_remove(access.clone(), consent.clone()),
+                            )
+                            .unwrap();
+                        }
                     }
+                    tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_adfs_access)
+                        .unwrap();
                     tx.internal_modify_uuid(
                         UUID_DOMAIN_INFO,
                         &ModifyList::new_purge_and_set(
@@ -1550,7 +1647,8 @@ mod tests {
                 tx.commit().unwrap();
             }
             drop(server);
-            if initial_patch_level.is_some() {
+            let had_consent = initial_patch_level.is_some_and(|level| level >= PATCH_LEVEL_5);
+            if initial_patch_level.is_some() && !had_consent {
                 rusqlite::Connection::open(&database)
                     .unwrap()
                     .execute(&format!("DROP TABLE {consent_index}"), [])
@@ -1559,7 +1657,7 @@ mod tests {
 
             // The new process must build the in-memory schema from either on-disk level.
             let server = open(&database);
-            assert!(!has_consent_index(&server).await);
+            assert_eq!(has_consent_index(&server).await, had_consent);
             server
                 .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
                 .await
@@ -1573,6 +1671,8 @@ mod tests {
             assert!(has_resource_access(&server).await);
             assert_eq!(consent_profiles(&server).await, consent_access.len());
             assert!(has_consent_index(&server).await);
+            assert_eq!(has_adfs_access(&server).await, [true; 8]);
+            assert!(has_all_indexes(&server).await);
 
             // The existing resource server can issue client IDs after administrator opt-in.
             let ct = duration_from_epoch_now();
@@ -1633,6 +1733,18 @@ mod tests {
                 .unwrap();
             tx.commit().unwrap();
             drop(idms);
+            // The metadata of the server doesn't decide this, so that it can't hide a mistake.
+            let has_index_tables = || {
+                let connection = rusqlite::Connection::open(&database).unwrap();
+                ["eq", "pres"].into_iter().all(|index| {
+                    connection
+                        .prepare(&format!(
+                            "SELECT * FROM idx_{index}_{ATTR_OAUTH2_RS_ADFS_CLIENT_ID}"
+                        ))
+                        .is_ok()
+                })
+            };
+            assert!(has_index_tables());
             let server = open(&database);
             server
                 .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
@@ -1640,6 +1752,52 @@ mod tests {
                 .unwrap();
             assert!(!has_resource_access(&server).await);
             assert_eq!(consent_profiles(&server).await, consent_access.len() - 1);
+
+            // The next patch adds its own attributes, and keeps the narrower permissions.
+            let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+            tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_adfs_access)
+                .unwrap();
+            tx.internal_modify_uuid(
+                UUID_DOMAIN_INFO,
+                &ModifyList::new_purge_and_set(Attribute::PatchLevel, Value::Uint32(PATCH_LEVEL_5)),
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            assert_eq!(has_adfs_access(&server).await, [false; 8]);
+            drop(server);
+            let drop_indexes = || {
+                let connection = rusqlite::Connection::open(&database).unwrap();
+                for index in ["eq", "pres"] {
+                    connection
+                        .execute_batch(&format!(
+                            "DROP TABLE idx_{index}_{ATTR_OAUTH2_RS_ADFS_CLIENT_ID}"
+                        ))
+                        .unwrap();
+                }
+            };
+            drop_indexes();
+            assert!(!has_index_tables());
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
+                .await
+                .unwrap();
+            assert_eq!(has_adfs_access(&server).await, [true; 8]);
+            assert!(!has_resource_access(&server).await);
+            assert_eq!(consent_profiles(&server).await, consent_access.len() - 1);
+            assert!(has_all_indexes(&server).await);
+
+            // Another replica can have raised the patch level, which doesn't make the indexes here.
+            drop(server);
+            assert!(has_index_tables());
+            drop_indexes();
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
+                .await
+                .unwrap();
+            assert!(has_all_indexes(&server).await);
+            assert!(has_index_tables());
 
             // An explicit remigration that reapplies the built-in profiles
             // also restores the permissions from the patches.

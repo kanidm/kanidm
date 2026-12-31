@@ -950,6 +950,18 @@ recognise a resource with a path, and refuses a token that is only for `https://
 `acceptedAudiences` has exactly this text. It accepts a token if any audience matches, and doesn't check which protocol
 the token is used for. Separate resources therefore don't keep a token for calendars away from mail. The scopes do.
 
+Mail clients that use OAuth2 with EWS or EAS need a separate OAuth2 client with
+[ADFS compatibility](../oauth2.md#exchange-protocols). Stalwart 1.2.0 and later can offer these protocols itself, but
+this combination has not been tested:
+
+- A directory of Stalwart accepts one issuer, and these tokens have the issuer `https://idm.example.com/adfs`. The
+  directory above therefore refuses them. To try them, use a separate Stalwart server that has this issuer, and `upn` as
+  `claimUsername`.
+- Stalwart doesn't know the scopes of Exchange. Give people those that it knows as well, with
+  `kanidm system oauth2 update-sup-scope-map`. The token can then also be used for the other protocols of Stalwart.
+- Stalwart doesn't send applications to Kanidm. The reverse proxy in front of it has to add the `WWW-Authenticate`
+  header to its `401` responses.
+
 Stalwart can remember a valid token for HTTP requests, and doesn't close IMAP connections that are open. After you
 revoke access, these can continue for a while.
 

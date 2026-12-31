@@ -2,11 +2,12 @@ use crate::{
     event::{CreateEvent, ModifyEvent},
     plugins::Plugin,
     prelude::*,
+    schema::SchemaTransaction,
     utils::password_from_random,
     valueset::ValueSetUuid,
 };
 use compact_jwt::{crypto::JwsRs256Signer, JwsEs256Signer};
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 pub struct OAuth2 {}
 
@@ -27,6 +28,13 @@ impl Plugin for OAuth2 {
         {
             return Err(own_name_error());
         }
+        let ids = cand.iter().flat_map(fixed_ids).copied().collect();
+        let uuids = cand
+            .iter()
+            .filter(|entry| is_client(entry))
+            .filter_map(|entry| entry.get_uuid())
+            .collect();
+        Self::check_fixed_ids(qs, ids, uuids)?;
         Self::modify_inner(qs, cand)
     }
 
@@ -38,6 +46,7 @@ impl Plugin for OAuth2 {
         _me: &ModifyEvent,
     ) -> Result<(), OperationError> {
         Self::check_own_name(pre_cand, cand)?;
+        Self::check_changed_fixed_ids(qs, pre_cand, cand)?;
         Self::modify_inner(qs, cand)
     }
 
@@ -49,6 +58,7 @@ impl Plugin for OAuth2 {
         _me: &BatchModifyEvent,
     ) -> Result<(), OperationError> {
         Self::check_own_name(pre_cand, cand)?;
+        Self::check_changed_fixed_ids(qs, pre_cand, cand)?;
         Self::modify_inner(qs, cand)
     }
 }
@@ -71,7 +81,88 @@ fn own_name_error() -> OperationError {
     OperationError::InvalidAttribute(message.to_string())
 }
 
+fn fixed_ids<VALID, STATE>(entry: &Entry<VALID, STATE>) -> impl Iterator<Item = &Uuid> {
+    entry
+        .get_ava_set(Attribute::OAuth2RsAdfsClientId)
+        .and_then(|ids| ids.as_uuid_set())
+        .into_iter()
+        .flatten()
+}
+
+fn is_client<VALID, STATE>(entry: &Entry<VALID, STATE>) -> bool {
+    entry.attribute_equality(Attribute::Class, &EntryClass::OAuth2ResourceServer.into())
+        && !entry.attribute_equality(Attribute::Class, &EntryClass::Recycled.into())
+}
+
 impl OAuth2 {
+    /// Only what a change adds is checked, so that a conflict between replicas doesn't stop a client
+    /// from storing its sessions. An entry can also become a client again when it is revived.
+    fn check_changed_fixed_ids(
+        qs: &mut QueryServerWriteTransaction,
+        pre_cand: &[Arc<EntrySealedCommitted>],
+        cand: &[Entry<EntryInvalid, EntryCommitted>],
+    ) -> Result<(), OperationError> {
+        let mut ids = BTreeSet::new();
+        let mut uuids = BTreeSet::new();
+        for (pre, post) in pre_cand.iter().zip(cand) {
+            let is_new = is_client(post) && !is_client(pre.as_ref());
+            if is_new {
+                uuids.insert(pre.get_uuid());
+            }
+            ids.extend(
+                fixed_ids(post)
+                    .filter(|id| is_new || !fixed_ids(pre.as_ref()).any(|existing| existing == *id))
+                    .copied(),
+            );
+        }
+        Self::check_fixed_ids(qs, ids, uuids)
+    }
+
+    /// Requests can also name a client by its UUID, so that can't be the fixed ID of another one.
+    /// The usual uniqueness check only compares the fixed IDs with each other.
+    fn check_fixed_ids(
+        qs: &mut QueryServerWriteTransaction,
+        added_ids: BTreeSet<Uuid>,
+        new_clients: BTreeSet<Uuid>,
+    ) -> Result<(), OperationError> {
+        let any_of = |attribute: Attribute, uuids: BTreeSet<Uuid>| {
+            f_or(
+                uuids
+                    .into_iter()
+                    .map(|uuid| f_eq(attribute.clone(), PartialValue::Uuid(uuid)))
+                    .collect(),
+            )
+        };
+        let mut is_conflict = !added_ids.is_disjoint(&new_clients);
+        if !added_ids.is_empty() {
+            is_conflict |= qs.internal_exists(&filter!(f_and!([
+                f_eq(
+                    Attribute::Class,
+                    EntryClass::OAuth2ResourceServer.to_partialvalue()
+                ),
+                any_of(Attribute::Uuid, added_ids)
+            ])))?;
+        }
+        // Older domains don't have the attribute.
+        let has_fixed_ids = qs
+            .get_schema()
+            .get_attributes()
+            .contains_key(&Attribute::OAuth2RsAdfsClientId);
+        if has_fixed_ids && !new_clients.is_empty() {
+            is_conflict |= qs.internal_exists(&filter!(any_of(
+                Attribute::OAuth2RsAdfsClientId,
+                new_clients
+            )))?;
+        }
+        if is_conflict {
+            admin_error!("A fixed client ID can't be the UUID of an OAuth2 client");
+            return Err(OperationError::AttributeUniqueness(vec![
+                Attribute::OAuth2RsAdfsClientId,
+            ]));
+        }
+        Ok(())
+    }
+
     /// Two replicas can each make half of this change. The client then ignores the resource, but
     /// must still be able to store sessions.
     fn check_own_name(
@@ -126,6 +217,8 @@ impl OAuth2 {
             let has_rs256 = if domain_level >= DOMAIN_LEVEL_1_13 {
                     entry.get_ava_single_asymmetric_alg(Attribute::OAuth2IdTokenAlgorithm)
                         .unwrap_or_default() == AsymmetricAlg::RS256
+                        // The ADFS endpoints always sign with RS256.
+                        || entry.get_ava_single_bool(Attribute::OAuth2RsAdfsCompat).unwrap_or(false)
                 } else {
                     entry.get_ava_single_bool(Attribute::OAuth2JwtLegacyCryptoEnable).unwrap_or(false)
                 };

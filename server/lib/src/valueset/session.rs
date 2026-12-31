@@ -615,6 +615,7 @@ impl ValueSetOauth2Session {
                                 issued_at,
                                 rs_uuid,
                                 dynamic: None,
+                                rotated_from: None,
                             },
                         ))
                     }
@@ -670,6 +671,7 @@ impl ValueSetOauth2Session {
                                 issued_at,
                                 rs_uuid,
                                 dynamic: None,
+                                rotated_from: None,
                             },
                         ))
                     } // End V2
@@ -679,6 +681,7 @@ impl ValueSetOauth2Session {
                         state,
                         issued_at,
                         rs_uuid,
+                        rotated_from,
                     } => {
                         // Convert things.
                         let issued_at = OffsetDateTime::parse(&issued_at, &Rfc3339)
@@ -723,6 +726,7 @@ impl ValueSetOauth2Session {
                                 issued_at,
                                 rs_uuid,
                                 dynamic: None,
+                                rotated_from,
                             },
                         ))
                     } // End V3
@@ -780,6 +784,7 @@ impl ValueSetOauth2Session {
                                 label: dynamic.label,
                                 pending: dynamic.pending,
                             })),
+                            rotated_from: None,
                         };
 
                         rs_filter |= rs_uuid.as_u128();
@@ -1029,6 +1034,7 @@ impl ValueSetT for ValueSetOauth2Session {
                             state,
                             issued_at,
                             rs_uuid,
+                            rotated_from: m.rotated_from,
                         },
                         Some(grant) => {
                             let mut resources: BTreeSet<String> =
@@ -1539,6 +1545,7 @@ mod tests {
         value::{ApiToken, ApiTokenScope, AuthType, OAuth2Session, Session, SessionState},
         valueset::from_db_valueset_v2,
     };
+    use std::time::Duration;
     use time::OffsetDateTime;
 
     #[test]
@@ -1916,6 +1923,68 @@ mod tests {
         assert!(!sessions.contains_key(&zero_uuid));
     }
 
+    /// The grace period of a refresh token must survive a restart and replication.
+    #[test]
+    fn test_valueset_oauth2_session_rotation_storage() {
+        for rotated_from in [None, Some(6000)] {
+            let id = Uuid::new_v4();
+            let vs: ValueSet = ValueSetOauth2Session::new(
+                id,
+                OAuth2Session {
+                    state: SessionState::NeverExpires,
+                    issued_at: OffsetDateTime::UNIX_EPOCH,
+                    parent: Some(Uuid::new_v4()),
+                    rs_uuid: Uuid::new_v4(),
+                    dynamic: None,
+                    rotated_from,
+                },
+            );
+            let stored = serde_json::to_string(&vs.to_db_valueset_v2()).unwrap();
+            let read = from_db_valueset_v2(serde_json::from_str(&stored).unwrap()).unwrap();
+            let sessions = read.as_oauth2session_map().unwrap();
+            assert_eq!(sessions[&id].rotated_from, rotated_from);
+        }
+
+        // When replicas disagree, it stays with the refresh that it belongs to.
+        let id = Uuid::new_v4();
+        let rs_uuid = Uuid::new_v4();
+        let session = |state, rotated_from, issued_at| -> ValueSet {
+            ValueSetOauth2Session::new(
+                id,
+                OAuth2Session {
+                    state,
+                    issued_at,
+                    parent: None,
+                    rs_uuid,
+                    dynamic: None,
+                    rotated_from,
+                },
+            )
+        };
+        let issued_at = OffsetDateTime::UNIX_EPOCH + Duration::from_secs(20);
+        let until = |seconds| {
+            SessionState::ExpiresAt(OffsetDateTime::UNIX_EPOCH + Duration::from_secs(seconds))
+        };
+        let revoked = SessionState::RevokedAt(Cid::new_count(1));
+        for (winner, loser) in [
+            ((until(200), Some(2)), (until(100), Some(1))),
+            ((until(200), None), (until(100), Some(1))),
+            ((revoked, None), (until(200), Some(2))),
+        ] {
+            let winner_set = session(winner.0.clone(), winner.1, issued_at);
+            let loser_set = session(loser.0, loser.1, OffsetDateTime::UNIX_EPOCH);
+            for (newer, older) in [(&winner_set, &loser_set), (&loser_set, &winner_set)] {
+                let merged = newer
+                    .repl_merge_valueset(older, &Cid::new_count(0))
+                    .unwrap();
+                let merged = &merged.as_oauth2session_map().unwrap()[&id];
+                assert_eq!(merged.state, winner.0);
+                assert_eq!(merged.rotated_from, winner.1);
+                assert_eq!(merged.issued_at, issued_at);
+            }
+        }
+    }
+
     #[test]
     fn test_valueset_oauth2_session_purge() {
         let s_uuid = Uuid::new_v4();
@@ -1928,6 +1997,7 @@ mod tests {
                 parent: Some(Uuid::new_v4()),
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
+                rotated_from: None,
             },
         );
 
@@ -1961,6 +2031,7 @@ mod tests {
                 parent: Some(Uuid::new_v4()),
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
+                rotated_from: None,
             },
         );
 
@@ -1973,6 +2044,7 @@ mod tests {
                 parent: Some(Uuid::new_v4()),
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
+                rotated_from: None,
             },
         );
 
@@ -2000,6 +2072,7 @@ mod tests {
                 parent: Some(Uuid::new_v4()),
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
+                rotated_from: None,
             },
         );
 
@@ -2012,6 +2085,7 @@ mod tests {
                 parent: Some(Uuid::new_v4()),
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
+                rotated_from: None,
             },
         );
 
@@ -2042,6 +2116,7 @@ mod tests {
                 parent: Some(Uuid::new_v4()),
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
+                rotated_from: None,
             },
         );
 
@@ -2055,6 +2130,7 @@ mod tests {
                     parent: Some(Uuid::new_v4()),
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
+                    rotated_from: None,
                 },
             ),
             (
@@ -2066,6 +2142,7 @@ mod tests {
                     parent: Some(Uuid::new_v4()),
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
+                    rotated_from: None,
                 },
             ),
         ])
@@ -2102,6 +2179,7 @@ mod tests {
                 parent: Some(Uuid::new_v4()),
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
+                rotated_from: None,
             },
         );
 
@@ -2115,6 +2193,7 @@ mod tests {
                     parent: Some(Uuid::new_v4()),
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
+                    rotated_from: None,
                 },
             ),
             (
@@ -2126,6 +2205,7 @@ mod tests {
                     parent: Some(Uuid::new_v4()),
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
+                    rotated_from: None,
                 },
             ),
         ])
@@ -2166,6 +2246,7 @@ mod tests {
                     parent: Some(Uuid::new_v4()),
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
+                    rotated_from: None,
                 },
             ),
             (
@@ -2177,6 +2258,7 @@ mod tests {
                     parent: Some(Uuid::new_v4()),
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
+                    rotated_from: None,
                 },
             ),
             (
@@ -2188,6 +2270,7 @@ mod tests {
                     parent: Some(Uuid::new_v4()),
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
+                    rotated_from: None,
                 },
             ),
         ])
@@ -2264,6 +2347,7 @@ mod tests {
                 label: Some("Synthetic client".to_string()),
                 pending,
             })),
+            rotated_from: None,
         };
         let mut values = ValueSetOauth2Session::new(pending_id, session(true));
         values.push(settled_id, session(false));
@@ -2312,6 +2396,7 @@ mod tests {
                 parent: Some(s_uuid),
                 rs_uuid: s_uuid,
                 dynamic: None,
+                rotated_from: None,
             },
         );
 

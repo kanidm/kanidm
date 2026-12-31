@@ -1,4 +1,5 @@
 mod account_request;
+mod adfs;
 mod administration;
 mod apidocs;
 mod authorise;

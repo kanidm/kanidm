@@ -321,6 +321,7 @@ impl SchemaAttribute {
                 SyntaxType::SyntaxId => matches!(v, Value::Syntax(_)),
                 SyntaxType::IndexId => matches!(v, Value::Index(_)),
                 SyntaxType::Uuid => matches!(v, Value::Uuid(_)),
+                SyntaxType::UuidN => matches!(v, Value::UuidN(_)),
                 SyntaxType::ReferenceUuidN => {
                     matches!(v, Value::ReferN(_))
                 }
@@ -394,7 +395,7 @@ impl SchemaAttribute {
                 SyntaxType::Json => matches!(v, Value::Json(_)),
                 SyntaxType::Sha256 => matches!(v, Value::Sha256(_)),
                 SyntaxType::EcKeyPrivate => matches!(v, Value::SecretValue(_)),
-                SyntaxType::AsymmetricAlg | SyntaxType::UuidN | SyntaxType::Message => false,
+                SyntaxType::AsymmetricAlg | SyntaxType::Message => false,
             };
         if r {
             Ok(())

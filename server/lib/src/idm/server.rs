@@ -4803,6 +4803,7 @@ mod tests {
                             issued_at: OffsetDateTime::UNIX_EPOCH + ct,
                             rs_uuid: UUID_IDM_ADMINS,
                             dynamic: None,
+                            rotated_from: None,
                         },
                     ),
                 ),

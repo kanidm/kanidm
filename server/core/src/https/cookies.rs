@@ -8,7 +8,8 @@ use axum::{
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use compact_jwt::{Jws, JwsSigner};
 use kanidm_proto::internal::{
-    COOKIE_AUTHORISE, COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN, COOKIE_LOGIN,
+    COOKIE_AUTHORISE, COOKIE_AUTHORISE_RESPONSE, COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN,
+    COOKIE_LOGIN,
 };
 use kanidmd_lib::{
     constants::AUTH_SESSION_TIMEOUT, idm::oauth2::AUTHORISE_TRANSACTION_TIMEOUT,
@@ -23,6 +24,10 @@ const API_AUTH_SESSION_PATH: &str = "/v1";
 /// Browsers silently ignore a cookie that is larger than this. They differ in whether the
 /// attributes count, so we include them.
 const COOKIE_MAX_LENGTH: usize = 4096;
+
+/// The browser follows the redirect to the page that needs this immediately, and a code is not valid
+/// for longer.
+const AUTHORISE_RESPONSE_TIMEOUT: Duration = Duration::minutes(1);
 
 /// A cookie that is only sent to the host that set it.
 fn new_host_cookie<'a>(state: &'_ ServerState, ck_id: &'a str, value: String) -> Cookie<'a> {
@@ -84,6 +89,13 @@ fn new_authorise(state: &ServerState, token: String) -> Cookie<'static> {
     cookie
 }
 
+/// Another site can begin the request that ends with this, so it can't be strict.
+fn new_authorise_response(state: &ServerState, token: String) -> Cookie<'static> {
+    let mut cookie = new_host_cookie(state, COOKIE_AUTHORISE_RESPONSE, token);
+    cookie.set_max_age(AUTHORISE_RESPONSE_TIMEOUT);
+    cookie
+}
+
 /// Set the bearer cookie. This is the only function that sets it.
 ///
 /// This also removes the domain-wide cookie of earlier versions. Browsers differ in which of the two
@@ -135,10 +147,13 @@ pub(crate) fn add_authorise<T: Serialize>(
     state: &ServerState,
     value: &T,
 ) -> Result<CookieJar, OperationError> {
-    let cookie = sign(state, value)
+    sign(state, value)
         .map(|token| new_authorise(state, token))
-        .ok_or(OperationError::InvalidSessionState)?;
+        .ok_or(OperationError::InvalidSessionState)
+        .and_then(|cookie| add_limited(jar, cookie))
+}
 
+fn add_limited(jar: CookieJar, cookie: Cookie<'static>) -> Result<CookieJar, OperationError> {
     let length = cookie.to_string().len();
     if length > COOKIE_MAX_LENGTH {
         warn!(%length, limit = %COOKIE_MAX_LENGTH, "Refusing to set a cookie that is too large");
@@ -150,6 +165,24 @@ pub(crate) fn add_authorise<T: Serialize>(
 /// Remove an authorisation request that has ended.
 pub(crate) fn destroy_authorise(jar: CookieJar, state: &ServerState) -> CookieJar {
     jar.add(into_removal(new_authorise(state, String::new())))
+}
+
+/// Store the response to an authorisation request until the browser posts it to the application. This
+/// also fails if a browser would ignore the cookie.
+pub(crate) fn add_authorise_response<T: Serialize>(
+    jar: CookieJar,
+    state: &ServerState,
+    value: &T,
+) -> Result<CookieJar, OperationError> {
+    sign(state, value)
+        .map(|token| new_authorise_response(state, token))
+        .ok_or(OperationError::InvalidSessionState)
+        .and_then(|cookie| add_limited(jar, cookie))
+}
+
+/// Remove a response that the browser is about to post.
+pub(crate) fn destroy_authorise_response(jar: CookieJar, state: &ServerState) -> CookieJar {
+    jar.add(into_removal(new_authorise_response(state, String::new())))
 }
 
 /// Remove every cookie that belongs to a session. The cookies are removed even if the request
@@ -166,6 +199,7 @@ pub(crate) fn destroy_session_cookies(
             new_domain_bearer(state),
             new_login(state, String::new()),
             new_authorise(state, String::new()),
+            new_authorise_response(state, String::new()),
             new_api_auth_session(state, String::new()),
         ]
         .into_iter()

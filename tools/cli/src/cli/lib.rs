@@ -156,6 +156,9 @@ impl SystemOpt {
                 commands: Oauth2Commands::Dcr(command),
             } => command.exec(&opt).await,
             SystemOpt::Oauth2 {
+                commands: Oauth2Commands::Adfs(command),
+            } => command.exec(opt).await,
+            SystemOpt::Oauth2 {
                 commands: Oauth2Commands::Client(command),
             } => command.exec(opt).await,
             SystemOpt::Domain { commands } => commands.exec(opt).await,

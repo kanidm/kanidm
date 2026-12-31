@@ -10,7 +10,9 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 mod resource_indicator;
-pub(crate) use resource_indicator::{valid_resource_identifier, ResourceSet};
+pub(crate) use resource_indicator::{
+    valid_registered_resource, valid_resource_identifier, ResourceSet,
+};
 
 #[derive(Debug)]
 pub struct DistinctAlpha;

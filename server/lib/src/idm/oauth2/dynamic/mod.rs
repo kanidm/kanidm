@@ -1647,6 +1647,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 label: client.registration.label,
                 pending: true,
             })),
+            rotated_from: None,
         };
         self.qs_write.internal_modify_uuid(
             person,
@@ -1935,6 +1936,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 grant: grant.clone(),
                 expires: live.session.state.expires(),
             }),
+            adfs: None,
         };
         self.generate_access_token_response(
             o2rs,
@@ -1982,6 +1984,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 grant: live.grant,
                 expires: live.session.state.expires(),
             }),
+            adfs: None,
         };
         self.generate_access_token_response(
             o2rs,

@@ -324,6 +324,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                             expires: live.session.state.expires(),
                             stable_refresh: Some(refresh_token.clone()),
                         }),
+                        adfs: None,
                     },
                 )
                 .map_err(Into::into)

@@ -1106,11 +1106,30 @@ pub enum DcrOpt {
     },
 }
 
+// Deferred for the same reason as `DcrOpt`.
+#[derive(Debug, Subcommand, Clone)]
+#[command(defer = true)]
+pub enum AdfsOpt {
+    /// Serve this public client on the ADFS compatibility endpoints. These have weaker checks. For
+    /// example, PKCE is optional, except for redirects to the same device. Use a separate OAuth2 client for this.
+    Enable(Named),
+    /// Stop serving this client on the ADFS compatibility endpoints.
+    Disable(Named),
+    /// Add a client ID that an application has built in. Only the ADFS compatibility endpoints use
+    /// this.
+    AddClientId { name: String, client_id: Uuid },
+    /// Remove a client ID that an application has built in.
+    RemoveClientId { name: String, client_id: Uuid },
+}
+
 #[derive(Debug, Subcommand, Clone)]
 pub enum Oauth2Commands {
     /// Administer experimental OAuth2 dynamic client registration
     #[command(subcommand)]
     Dcr(DcrOpt),
+    /// Manage compatibility with applications that only work with AD FS, such as some mail clients
+    #[command(subcommand)]
+    Adfs(AdfsOpt),
     // Keep the existing commands at the same CLI level while dispatching DCR
     // without the large stack frame used to execute those commands.
     #[command(flatten)]
@@ -1269,9 +1288,12 @@ pub enum Oauth2Opt {
         origin: Url,
     },
     /// Allow a specific resource for this OAuth2 client. This is a resource indicator URI, or the
-    /// host name of a server for a protocol such as IMAP or SMTP.
+    /// host name of a server for a protocol such as IMAP or SMTP. With ADFS compatibility it can also
+    /// be the GUID of an application.
+    #[clap(alias = "add-resource-uri")]
     AddResource { name: String, resource: String },
     /// Remove a specific resource from this OAuth2 client.
+    #[clap(alias = "remove-resource-uri")]
     RemoveResource { name: String, resource: String },
     #[clap(name = "enable-pkce")]
     /// Enable PKCE on this oauth2 client. This defaults to being enabled.

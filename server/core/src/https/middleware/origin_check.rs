@@ -19,17 +19,18 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 use kanidm_proto::internal::{
-    OperationError, COOKIE_AUTHORISE, COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN,
-    COOKIE_CSRF_NONCE, COOKIE_LOGIN,
+    OperationError, COOKIE_AUTHORISE, COOKIE_AUTHORISE_RESPONSE, COOKIE_AUTH_SESSION_ID,
+    COOKIE_BEARER_TOKEN, COOKIE_CSRF_NONCE, COOKIE_LOGIN,
 };
 use url::Url;
 
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 
 /// Every cookie we set, except [COOKIE_AUTH_SESSION_ID].
-const KANIDM_COOKIES: [&str; 4] = [
+const KANIDM_COOKIES: [&str; 5] = [
     COOKIE_BEARER_TOKEN,
     COOKIE_AUTHORISE,
+    COOKIE_AUTHORISE_RESPONSE,
     COOKIE_LOGIN,
     COOKIE_CSRF_NONCE,
 ];

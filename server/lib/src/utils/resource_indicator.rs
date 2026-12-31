@@ -9,6 +9,17 @@ pub(crate) fn valid_resource_identifier(resource: &str) -> bool {
     valid_resource_indicator(resource) || valid_resource_hostname(resource)
 }
 
+/// What the resource attribute of an OAuth2 client can store. Applications that expect AD FS can name a service with
+/// the GUID of an application, which only the ADFS endpoints accept in a request.
+pub(crate) fn valid_registered_resource(resource: &str) -> bool {
+    valid_resource_identifier(resource) || valid_application_guid(resource)
+}
+
+/// Validate the canonical form of a GUID, so that requests can be compared exactly.
+fn valid_application_guid(resource: &str) -> bool {
+    Uuid::parse_str(resource).is_ok_and(|guid| guid.hyphenated().to_string() == resource)
+}
+
 /// Validate a bare host name, which identifies a server for protocols without a URI for one, such
 /// as IMAP and SMTP submission. RFC 8707 doesn't have these. They are from section 5.2 of
 /// draft-ietf-mailmaint-oauth-public-08.
@@ -146,7 +157,8 @@ impl TryFrom<Audience> for ResourceSet {
 #[cfg(test)]
 mod tests {
     use super::{
-        valid_resource_hostname, valid_resource_identifier, valid_resource_indicator, ResourceSet,
+        valid_registered_resource, valid_resource_hostname, valid_resource_identifier,
+        valid_resource_indicator, ResourceSet,
     };
 
     #[test]
@@ -229,6 +241,23 @@ mod tests {
             &format!("{}example.test", "a.".repeat(125)),
         ] {
             assert!(!valid_resource_hostname(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn test_application_guid_syntax() {
+        let guid = "00000002-0000-0ff1-ce00-000000000000";
+        assert!(valid_registered_resource(guid));
+        // The standard endpoints don't accept it.
+        assert!(!valid_resource_identifier(guid));
+
+        for other in [
+            "00000002-0000-0FF1-CE00-000000000000",
+            "{00000002-0000-0ff1-ce00-000000000000}",
+            "0000000200000ff1ce00000000000000",
+            "00000002-0000-0ff1-ce00",
+        ] {
+            assert!(!valid_registered_resource(other), "{other}");
         }
     }
 

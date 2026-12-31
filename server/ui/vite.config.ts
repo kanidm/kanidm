@@ -36,6 +36,9 @@ function kanidmdProxy(): CommonServerOptions {
       "/oauth2/authorise": api,
       // External providers return the browser here.
       "/oauth2/callback": api,
+      // An OAuth2 client with ADFS compatibility shows the discovery address of this origin.
+      "/adfs/": api,
+      "/common/v2.0/": api,
     },
   };
 }

@@ -5,7 +5,8 @@ use kanidm_proto::{
         ATTR_DISPLAYNAME, ATTR_KEY_ACTION_REVOKE, ATTR_KEY_ACTION_ROTATE, ATTR_NAME,
         ATTR_OAUTH2_ALLOW_INSECURE_CLIENT_DISABLE_PKCE, ATTR_OAUTH2_ALLOW_LOCALHOST_REDIRECT,
         ATTR_OAUTH2_CONSENT_PROMPT_ENABLE, ATTR_OAUTH2_JWT_LEGACY_CRYPTO_ENABLE,
-        ATTR_OAUTH2_PREFER_SHORT_USERNAME, ATTR_OAUTH2_RFC9068_TOKENS, ATTR_OAUTH2_RS_BASIC_SECRET,
+        ATTR_OAUTH2_PREFER_SHORT_USERNAME, ATTR_OAUTH2_RFC9068_TOKENS,
+        ATTR_OAUTH2_RS_ADFS_CLIENT_ID, ATTR_OAUTH2_RS_ADFS_COMPAT, ATTR_OAUTH2_RS_BASIC_SECRET,
         ATTR_OAUTH2_RS_ORIGIN, ATTR_OAUTH2_RS_ORIGIN_LANDING, ATTR_OAUTH2_RS_RESOURCE_INDICATORS,
         ATTR_OAUTH2_STRICT_REDIRECT_URI, ATTR_TAG,
     },
@@ -17,6 +18,7 @@ use reqwest::multipart;
 use std::collections::BTreeMap;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use url::Url;
+use uuid::Uuid;
 
 impl KanidmClient {
     // ==== Oauth2 resource server configuration
@@ -508,6 +510,48 @@ impl KanidmClient {
         self.perform_delete_request_with_body(
             &format!("/v1/oauth2/{id}/_attr/{ATTR_OAUTH2_RS_RESOURCE_INDICATORS}"),
             [resource],
+        )
+        .await
+    }
+
+    /// Choose if a public OAuth2 client is served on the ADFS compatibility endpoints, which have
+    /// weaker checks.
+    pub async fn idm_oauth2_client_set_adfs_compat(
+        &self,
+        id: &str,
+        enable: bool,
+    ) -> Result<(), ClientError> {
+        let update = Entry {
+            attrs: BTreeMap::from([(
+                ATTR_OAUTH2_RS_ADFS_COMPAT.to_string(),
+                vec![enable.to_string()],
+            )]),
+        };
+        self.perform_patch_request(&format!("/v1/oauth2/{id}"), update)
+            .await
+    }
+
+    /// Add a client ID that an application has built in, for the ADFS compatibility endpoints.
+    pub async fn idm_oauth2_client_add_adfs_client_id(
+        &self,
+        id: &str,
+        client_id: Uuid,
+    ) -> Result<(), ClientError> {
+        self.perform_post_request(
+            &format!("/v1/oauth2/{id}/_attr/{ATTR_OAUTH2_RS_ADFS_CLIENT_ID}"),
+            [client_id],
+        )
+        .await
+    }
+
+    pub async fn idm_oauth2_client_remove_adfs_client_id(
+        &self,
+        id: &str,
+        client_id: Uuid,
+    ) -> Result<(), ClientError> {
+        self.perform_delete_request_with_body(
+            &format!("/v1/oauth2/{id}/_attr/{ATTR_OAUTH2_RS_ADFS_CLIENT_ID}"),
+            [client_id],
         )
         .await
     }

@@ -56,6 +56,9 @@ pub struct AuthoriseTransaction {
     request: AuthorisationRequest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dpop_jkt: Option<kanidm_proto::oauth2::DpopJktCapture>,
+    /// The request came from the ADFS endpoints, which have other checks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    adfs: bool,
 }
 
 /// The account that a step was decided for. The session of the browser can change at any time, so
@@ -134,6 +137,35 @@ pub enum AuthoriseStep {
     },
 }
 
+/// These are in JSON, as the cookie contains it. They leave room for the rest of the code, whose length
+/// also depends on the scopes.
+const FORM_STATE_MAX_LENGTH: usize = 1024;
+const FORM_NONCE_MAX_LENGTH: usize = 256;
+
+/// Whether a response in a form would fit in a cookie, and arrive without changes. It is better to
+/// refuse this at the start than once the user has consented.
+fn fits_in_form(request: &AuthorisationRequest) -> bool {
+    let is_short = |value: &str, max_length| {
+        serde_json::to_string(value).is_ok_and(|json| json.len() <= max_length)
+    };
+    let state = request.state.as_deref().unwrap_or_default();
+    let nonce = request.nonce.as_deref().unwrap_or_default();
+    // RFC 6749 appendix A.5 has no control characters, and a form would change some of them.
+    !state.contains(char::is_control)
+        && is_short(state, FORM_STATE_MAX_LENGTH)
+        && is_short(nonce, FORM_NONCE_MAX_LENGTH)
+}
+
+/// A response to an authorisation request that isn't in the address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormResponse {
+    /// The transaction that this is for.
+    pub id: Uuid,
+    pub action: Url,
+    pub fields: Vec<(String, String)>,
+}
+
 fn is_refused_scheme(url: &Url) -> bool {
     REFUSED_REDIRECT_SCHEMES.contains(&url.scheme())
 }
@@ -180,6 +212,7 @@ impl AuthoriseTransaction {
             id: Uuid::new_v4(),
             created_at: ct.as_secs(),
             dpop_jkt: None,
+            adfs: false,
             request: AuthorisationRequest {
                 response_type,
                 response_mode,
@@ -199,6 +232,20 @@ impl AuthoriseTransaction {
                 unknown_keys,
             },
         }
+    }
+
+    /// Read the parameters of a request to the ADFS endpoints, which are not decoded. The error
+    /// never contains their values.
+    pub fn from_adfs(parameters: &str, ct: Duration) -> Result<Self, OperationError> {
+        super::adfs::authorisation_request(parameters)
+            .map(|request| AuthoriseTransaction {
+                adfs: true,
+                ..Self::new(request, ct)
+            })
+            .map_err(|err| {
+                warn!(%err, "The ADFS authorisation request is not valid");
+                OperationError::UI0003InvalidOauth2Resume
+            })
     }
 
     pub fn with_dpop_jkt(mut self, capture: kanidm_proto::oauth2::DpopJktCapture) -> Self {
@@ -301,6 +348,26 @@ impl AuthoriseTransaction {
         )
     }
 
+    /// What the browser has to post to the application, if that asked for a form. `location` is the
+    /// address from the [`AuthoriseStep::Redirect`] of this transaction, which has the parameters of
+    /// the response after those of the registered address. The standard endpoints don't support this.
+    pub fn form_response(&self, location: &Url) -> Option<FormResponse> {
+        (self.adfs && self.request.response_mode == Some(ResponseMode::FormPost)).then(|| {
+            let mut action = self.request.redirect_uri.clone();
+            action.set_fragment(None);
+            let fields = location
+                .query_pairs()
+                .skip(action.query_pairs().count())
+                .map(|(name, value)| (name.into_owned(), value.into_owned()))
+                .collect();
+            FormResponse {
+                id: self.id,
+                action,
+                fields,
+            }
+        })
+    }
+
     /// Checks that apply before the client and the user are known.
     fn check_request(&self) -> Result<(), OperationError> {
         if is_refused_scheme(&self.request.redirect_uri) {
@@ -310,6 +377,17 @@ impl AuthoriseTransaction {
                 "Invalid OAuth2 redirect_uri, an address of this type is never allowed"
             );
             return Err(OperationError::UI0003InvalidOauth2Resume);
+        }
+
+        // These clients ask for scopes that we don't have, or for none.
+        if self.adfs {
+            if self.request.response_mode == Some(ResponseMode::FormPost)
+                && !fits_in_form(&self.request)
+            {
+                warn!(transaction = %self.id, "Invalid OAuth2 request, a form can't have its state or nonce");
+                return Err(OperationError::UI0003InvalidOauth2Resume);
+            }
+            return Ok(());
         }
 
         // These are otherwise only checked once the user has logged in.
@@ -335,15 +413,20 @@ impl Oauth2RSInner {
         ct: Duration,
     ) -> Result<(ConsentToken, &Oauth2RS), OperationError> {
         transaction.check_request()?;
-        let o2rs = self.rs_set_get(transaction.client_id()).ok_or_else(|| {
+        let client = self.rs_for_authorisation(transaction.client_id(), transaction.adfs);
+        let o2rs = client.ok_or_else(|| {
             warn!(
                 client_id = %transaction.client_id(),
                 "The OAuth2 client was removed after the user was asked for their consent"
             );
             OperationError::UI0003InvalidOauth2Resume
         })?;
-        o2rs.check_authorisation_request(&transaction.request, None)
-            .map_err(|_| OperationError::UI0003InvalidOauth2Resume)?;
+        if transaction.adfs {
+            o2rs.check_adfs_authorisation_request(&transaction.request)
+        } else {
+            o2rs.check_authorisation_request(&transaction.request, None)
+        }
+        .map_err(|_| OperationError::UI0003InvalidOauth2Resume)?;
 
         let consent_req: Option<ConsentToken> = JweCompact::from_str(consent_token)
             .ok()
@@ -415,7 +498,7 @@ impl IdmServerProxyReadTransaction<'_> {
         self.check_oauth2_transaction_ident(ident.as_ref(), has_certificate, transaction, ct)
     }
 
-    fn check_oauth2_transaction_ident(
+    pub(super) fn check_oauth2_transaction_ident(
         &mut self,
         maybe_ident: Option<&Identity>,
         has_certificate: bool,
@@ -426,12 +509,13 @@ impl IdmServerProxyReadTransaction<'_> {
 
         // Where the session is not fresh, the usual check applies. Its limit is later than ours, so
         // it can't be fresh there either.
-        let auth_req_ctx =
+        let mut auth_req_ctx =
             if maybe_ident.is_some_and(|ident| transaction.is_fresh(ident, has_certificate)) {
                 AuthorisationRequestContext::resumed_session()
             } else {
                 AuthorisationRequestContext::default()
             };
+        auth_req_ctx.adfs = transaction.adfs;
 
         // Check the start window at the time of the signed request. Each step still reads the
         // current policy and checks the registration signature and key again.
@@ -463,7 +547,10 @@ impl IdmServerProxyReadTransaction<'_> {
         let resource_server = || {
             match &dynamic {
                 Some(client) => self.oauth2rs.inner.rs_from_uuid(&client.resource_server()),
-                None => self.oauth2rs.inner.rs_set_get(transaction.client_id()),
+                None => self
+                    .oauth2rs
+                    .inner
+                    .rs_for_authorisation(transaction.client_id(), transaction.adfs),
             }
             .ok_or(OperationError::InvalidState)
         };
@@ -471,6 +558,8 @@ impl IdmServerProxyReadTransaction<'_> {
             let o2rs = resource_server()?;
             let issuer = if dynamic.is_some() {
                 o2rs.response_issuer()
+            } else if transaction.adfs {
+                None
             } else {
                 o2rs.manual_response_issuer(&mut self.qs_read)
             };
@@ -664,7 +753,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         )
     }
 
-    fn check_oauth2_transaction_permit_ident(
+    pub(super) fn check_oauth2_transaction_permit_ident(
         &mut self,
         ident: &Identity,
         has_certificate: bool,
@@ -703,13 +792,23 @@ impl IdmServerProxyWriteTransaction<'_> {
 
         // The consent token is valid for several minutes, in which the access of the user or the
         // resource could have been changed or removed.
-        let has_same_access = super::process_requested_scopes_for_identity(
-            o2rs,
-            ident,
-            Some(&transaction.request.scope),
-        )
-        .is_ok_and(|(_, granted_scopes)| granted_scopes == consent_req.scopes);
-        if !has_same_access || !o2rs.permits_resource(consent_req.resource.as_ref()) {
+        let granted_scopes = if transaction.adfs {
+            o2rs.adfs_scopes(ident, &transaction.request.scope)
+        } else {
+            super::process_requested_scopes_for_identity(
+                o2rs,
+                ident,
+                Some(&transaction.request.scope),
+            )
+            .map(|(_, granted_scopes)| granted_scopes)
+        };
+        let has_same_access = granted_scopes.is_ok_and(|scopes| scopes == consent_req.scopes);
+        let has_same_resource = if transaction.adfs {
+            o2rs.permits_adfs_resource(consent_req.resource.as_ref())
+        } else {
+            o2rs.permits_resource(consent_req.resource.as_ref())
+        };
+        if !has_same_access || !has_same_resource {
             security_info!("The access of the user has changed since they were asked for consent");
             return Err(OperationError::InvalidSessionState);
         }

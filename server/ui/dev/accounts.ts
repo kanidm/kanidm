@@ -281,6 +281,11 @@ export class Accounts {
     await this.#send("POST", `/v1/oauth2/${name}/_scopemap/${group}`, scopes);
   }
 
+  /** Also serve a public application on the ADFS endpoints. */
+  async enableAdfs({ name }: Application): Promise<void> {
+    await this.#send("PATCH", `/v1/oauth2/${name}`, { attrs: { oauth2_rs_adfs_compat: ["true"] } });
+  }
+
   /** Requires the draft registration schema in the disposable test server. */
   async enableRegistration(
     { name }: Application,

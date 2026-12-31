@@ -1,7 +1,7 @@
 use crate::{
     prelude::*,
     schema::SchemaAttribute,
-    utils::valid_resource_identifier,
+    utils::valid_registered_resource,
     valueset::{DbValueSetV2, ScimResolveStatus, ValueSet, ValueSetResolveStatus, ValueSetScimPut},
 };
 use kanidm_proto::scim_v1::{client::ScimStrings, JsonValue};
@@ -122,7 +122,7 @@ impl ValueSetT for ValueSetResourceIndicator {
     }
 
     fn validate(&self, _schema_attr: &SchemaAttribute) -> bool {
-        self.set.iter().all(|uri| valid_resource_identifier(uri))
+        self.set.iter().all(|uri| valid_registered_resource(uri))
     }
 
     fn to_proto_string_clone_iter(&self) -> Box<dyn Iterator<Item = String> + '_> {

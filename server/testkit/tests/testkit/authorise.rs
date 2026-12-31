@@ -95,7 +95,7 @@ impl<'a> Window<'a> {
     }
 
     /// With a session of the test person, which has been recorded.
-    async fn with_person(browser: &'a Browser<'a>) -> Self {
+    pub(crate) async fn with_person(browser: &'a Browser<'a>) -> Self {
         let bearer = browser
             .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
             .await;
@@ -111,7 +111,7 @@ impl<'a> Window<'a> {
         self.cookies.insert(name.to_string(), value.to_string());
     }
 
-    fn receive(&mut self, cookies: &[String]) {
+    pub(crate) fn receive(&mut self, cookies: &[String]) {
         for cookie in cookies {
             let pair = cookie_pair(cookie);
             if has_attribute(cookie, "Max-Age=0") {
@@ -123,7 +123,7 @@ impl<'a> Window<'a> {
         }
     }
 
-    fn cookies(&self) -> String {
+    pub(crate) fn cookies(&self) -> String {
         self.cookies
             .iter()
             .map(|(name, value)| format!("{name}={value}"))
@@ -147,13 +147,17 @@ impl<'a> Window<'a> {
         self.open_with(&request.0.iter().collect::<Vec<_>>()).await
     }
 
+    pub(crate) async fn open_path(&mut self, path: &str) -> Response {
+        let response = navigate(self.browser, path, &self.cookies()).await;
+        self.receive(&set_cookies(&response));
+        response
+    }
+
     pub(crate) async fn open_with(
         &mut self,
         parameters: &[(impl AsRef<str>, impl AsRef<str>)],
     ) -> Response {
-        let response = navigate(self.browser, &authorise_path(parameters), &self.cookies()).await;
-        self.receive(&set_cookies(&response));
-        response
+        self.open_path(&authorise_path(parameters)).await
     }
 
     /// As [Self::open], where the user then has to do something.
@@ -166,7 +170,12 @@ impl<'a> Window<'a> {
         parameters: &[(impl AsRef<str>, impl AsRef<str>)],
     ) -> Uuid {
         let response = self.open_with(parameters).await;
-        let cookies = set_cookies(&response);
+        Self::begun(&response)
+    }
+
+    /// The transaction that a response began.
+    pub(crate) fn begun(response: &Response) -> Uuid {
+        let cookies = set_cookies(response);
         assert_eq!(cookies.len(), 1);
         let cookie = find_cookie(&cookies, COOKIE_AUTHORISE);
         assert_authorise_cookie(cookie);
@@ -177,7 +186,7 @@ impl<'a> Window<'a> {
             .as_str()
             .expect("Not an ID")
             .to_string();
-        assert_eq!(location(&response), format!("/ui/authorise?tx={id}"));
+        assert_eq!(location(response), format!("/ui/authorise?tx={id}"));
         id.parse().expect("Not an ID")
     }
 
@@ -233,7 +242,7 @@ impl<'a> Window<'a> {
             .to_string()
     }
 
-    async fn decide(&mut self, tx: Uuid, action: &str, consent_token: &str) -> Response {
+    pub(crate) async fn decide(&mut self, tx: Uuid, action: &str, consent_token: &str) -> Response {
         let body = json!({ "consent_token": consent_token });
         self.post(tx, action, Some(body)).await
     }
@@ -262,6 +271,11 @@ impl<'a> Window<'a> {
         parameters: &[(impl AsRef<str>, impl AsRef<str>)],
     ) -> (Value, Url) {
         let tx = self.begin_with(parameters).await;
+        self.consent_to(tx).await
+    }
+
+    /// As [Self::give_consent], for a transaction that has begun.
+    pub(crate) async fn consent_to(&mut self, tx: Uuid) -> (Value, Url) {
         let step = self.next(tx).await;
         let consent_token = step["consent_token"].as_str().expect("Not a consent step");
         let url = self.end_anywhere(tx, "_permit", consent_token).await;

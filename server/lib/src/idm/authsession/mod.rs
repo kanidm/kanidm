@@ -3625,6 +3625,7 @@ mod tests {
             refresh_token: Some("super_secret_refresh_token".to_string()),
             scope: oauth2_client_provider.request_scopes.clone(),
             id_token: None,
+            refresh_token_expires_in: None,
         };
 
         let state = session

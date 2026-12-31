@@ -36,6 +36,12 @@ export const isClient = hasClass("oauth2_resource_server");
 export const isServiceAccount = hasClass("service_account");
 /** The OAuth2 client is an application that can't keep a secret, such as one on a device. */
 export const isPublicClient = hasClass("oauth2_resource_server_public");
+/** The server also serves the client on its ADFS endpoints. It ignores this for other clients. */
+export const hasAdfs = (entry: Pick<Entry, "classes" | "texts">): boolean =>
+  isPublicClient(entry) && entry.texts.oauth2_rs_adfs_compat === "true";
+/** Also if the user isn't allowed to see whether it does. */
+export const canHaveAdfs = (entry: Pick<Entry, "classes" | "texts" | "canSee">): boolean =>
+  hasAdfs(entry) || (isPublicClient(entry) && !entry.canSee("oauth2_rs_adfs_compat"));
 
 /** Null for something that has no page, or whose type the user can't see. */
 export function typeOf(entry: Pick<Entry, "classes">): EntryType | null {

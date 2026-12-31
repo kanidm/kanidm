@@ -48,6 +48,7 @@ const SETTINGS = {
   oauth2_consent_prompt_enable: "boolean",
   oauth2_allow_insecure_client_disable_pkce: "boolean",
   oauth2_allow_localhost_redirect: "boolean",
+  oauth2_rs_adfs_compat: "boolean",
   // In seconds.
   oauth2_refresh_token_expiry: "number",
 } as const;

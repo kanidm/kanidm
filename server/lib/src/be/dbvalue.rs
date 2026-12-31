@@ -728,6 +728,8 @@ pub enum DbValueOauth2Session {
         issued_at: String,
         #[serde(rename = "r")]
         rs_uuid: Uuid,
+        #[serde(rename = "f", default, skip_serializing_if = "Option::is_none")]
+        rotated_from: Option<i64>,
     },
     /// Required provenance for format-2 dynamic grants. Not a mixed-version activation gate.
     V5 {

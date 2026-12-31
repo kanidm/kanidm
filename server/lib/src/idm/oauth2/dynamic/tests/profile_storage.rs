@@ -29,6 +29,7 @@ fn session(
             label: None,
             pending,
         })),
+        rotated_from: None,
     }
 }
 

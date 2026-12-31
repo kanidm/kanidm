@@ -969,6 +969,10 @@ pub(crate) mod sealed {
                     SyntaxType::Json => Err(OperationError::InvalidAttribute("Json values can not be supplied through modification".to_string())),
                     SyntaxType::Sha256 => Err(OperationError::InvalidAttribute("SHA256 values can not be supplied through modification".to_string())),
                     SyntaxType::Message => Err(OperationError::InvalidAttribute("Message values can not be supplied through modification".to_string())),
+                    // Replication maintains the source of a conflict.
+                    SyntaxType::UuidN if *attr != Attribute::SourceUuid => Uuid::parse_str(value)
+                        .map(Value::UuidN)
+                        .map_err(|_| OperationError::InvalidAttribute("Invalid UUID syntax".to_string())),
                     SyntaxType::UuidN => Err(OperationError::InvalidAttribute("Uuid-Set values can not be supplied through modification".to_string())),
 
                     SyntaxType::Oauth2DcrState => Err(OperationError::InvalidAttribute("Dynamic eligibility state is maintained internally".to_string())),
@@ -3102,6 +3106,13 @@ impl<'a> QueryServerWriteTransaction<'a> {
             && (previous_patch_level < PATCH_LEVEL_5 || previous_version <= DOMAIN_LEVEL_1_12)
         {
             self.migrate_domain_patch_level_5()?;
+        }
+
+        if domain_info_version >= DOMAIN_LEVEL_1_14
+            && domain_info_patch_level >= PATCH_LEVEL_6
+            && (previous_patch_level < PATCH_LEVEL_6 || previous_version <= DOMAIN_LEVEL_1_12)
+        {
+            self.migrate_domain_patch_level_6()?;
         }
 
         // This is here to catch when we increase domain levels but didn't create the migration

@@ -23,7 +23,7 @@ use compact_jwt::{
     crypto::{JweA256GCMEncipher, JweA256KWEncipher},
     jwe::JweBuilder,
     jws::JwsBuilder,
-    JweCompact, JwsCompact, OidcClaims, OidcSubject,
+    JwaAlg, JweCompact, JwsCompact, OidcClaims, OidcSubject,
 };
 use concread::cowcell::*;
 use crypto_glue::{
@@ -63,9 +63,13 @@ use utoipa::ToSchema;
 use crate::utils::{valid_resource_identifier, ResourceSet};
 use crate::valueset::OAuth2Approval;
 
+mod adfs;
+pub use adfs::AdfsKeySet;
+use adfs::{AdfsCode, AdfsCompat, AdfsContext, AdfsRefresh};
 mod transaction;
 pub use transaction::{
-    AuthoriseAccount, AuthoriseStep, AuthoriseTransaction, AUTHORISE_TRANSACTION_TIMEOUT,
+    AuthoriseAccount, AuthoriseStep, AuthoriseTransaction, FormResponse,
+    AUTHORISE_TRANSACTION_TIMEOUT,
 };
 pub mod dynamic;
 use dynamic::{is_dynamic, DynamicAccess, DynamicClient, DynamicContext, DynamicRefresh};
@@ -202,11 +206,16 @@ impl PkceS256Secret {
 #[derive(Debug, Default)]
 pub struct AuthorisationRequestContext {
     resumed: bool,
+    /// The request came from the ADFS endpoints.
+    adfs: bool,
 }
 
 impl AuthorisationRequestContext {
     pub fn resumed_session() -> Self {
-        Self { resumed: true }
+        Self {
+            resumed: true,
+            ..Default::default()
+        }
     }
 }
 
@@ -219,6 +228,8 @@ struct OAuth2SessionContext {
     /// What this access token is for.
     access_resource: Option<ResourceSet>,
     dynamic: Option<DynamicContext>,
+    /// Only present for a grant from the ADFS endpoints.
+    adfs: Option<AdfsContext>,
 }
 
 // == internal state formats that we encrypt and send.
@@ -263,6 +274,9 @@ struct ConsentToken {
     /// The [AuthoriseTransaction] that this belongs to. It can only be used with the same one.
     #[serde(default)]
     pub transaction: Option<Uuid>,
+    /// The client ID that was presented to the ADFS endpoints. Not present for a standard request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adfs_client_id: Option<String>,
 }
 
 impl ConsentToken {
@@ -271,6 +285,10 @@ impl ConsentToken {
         tx: &mut impl QueryServerTransaction<'a>,
         o2rs: &Oauth2RS,
     ) -> Result<Option<Url>, OperationError> {
+        // AD FS doesn't have this parameter.
+        if self.adfs_client_id.is_some() {
+            return Ok(None);
+        }
         let issuer = self
             .issuer
             .clone()
@@ -314,6 +332,9 @@ struct TokenExchangeCode {
     // We stash some details here for oidc.
     pub nonce: Option<String>,
     pub auth_time: Option<OffsetDateTime>,
+    /// Only the ADFS token endpoint accepts a code with this, and it accepts no others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adfs: Option<AdfsCode>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -345,6 +366,9 @@ pub(crate) enum Oauth2TokenType {
         // We stash some details here for oidc.
         nonce: Option<String>,
         auth_time: Option<OffsetDateTime>,
+        /// Only the ADFS token endpoint accepts a token with this, and it accepts no others.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        adfs_client_id: Option<String>,
     },
     // This is a token created through client-credentials grant.
     ClientAccess {
@@ -640,6 +664,8 @@ pub struct Oauth2RS {
     redirect_uris: HashSet<Url>,
     origin_secure_required: bool,
     allowed_resources: BTreeSet<String>,
+    /// Only present if an administrator enabled this. It only affects the ADFS endpoints.
+    adfs_compat: Option<AdfsCompat>,
 
     claim_map: BTreeMap<Uuid, Vec<(String, ClaimValue)>>,
     scope_maps: BTreeMap<Uuid, BTreeSet<String>>,
@@ -679,6 +705,7 @@ impl Oauth2RS {
             .iter()
             // RFC 9728 only has HTTPS URLs. A host name is only here if an administrator
             // registered it for a client that follows draft-ietf-mailmaint-oauth-public.
+            .filter(|resource| valid_resource_identifier(resource))
             .filter(|resource| {
                 resource
                     .split_once(':')
@@ -881,15 +908,66 @@ struct Oauth2RSInner {
     consent_key: JweA256KWEncipher,
     private_rs_set: HashMap<String, Oauth2RS>,
     private_key_map: HashMap<KeyId, String>,
+    /// The names of the clients that have these fixed IDs on the ADFS endpoints.
+    adfs_client_ids: HashMap<Uuid, String>,
 }
 
 impl Oauth2RSInner {
+    /// The client that a browser request is for.
+    fn rs_for_authorisation(&self, client_id: &str, adfs: bool) -> Option<&Oauth2RS> {
+        if adfs {
+            self.adfs_client(client_id)
+        } else {
+            self.rs_set_get(client_id)
+        }
+    }
+
     fn rs_set_get(&self, client_id: &str) -> Option<&Oauth2RS> {
         self.private_rs_set.get(client_id.to_lowercase().as_str())
     }
 
     fn rs_from_uuid(&self, rs_uuid: &Uuid) -> Option<&Oauth2RS> {
         self.private_rs_set.values().find(|rs| rs.uuid == *rs_uuid)
+    }
+
+    /// Verify a signed access token, and find the client that it is from.
+    fn signed_access_token(
+        &self,
+        jwsc: &JwsCompact,
+    ) -> Result<(&Oauth2RS, OAuth2RFC9068Token<OAuth2RFC9068TokenExtensions>), Oauth2Error> {
+        let unverified_kid = jwsc.header().kid.as_ref().ok_or_else(|| {
+            error!("Token does not contain signature key id");
+            Oauth2Error::AuthenticationRequired
+        })?;
+        let unknown_key = || {
+            warn!("Invalid OAuth2 key id");
+            Oauth2Error::AuthenticationRequired
+        };
+        let o2rs = self.rs_from_kid(unverified_kid).ok_or_else(unknown_key)?;
+
+        let token: OAuth2RFC9068Token<OAuth2RFC9068TokenExtensions> = o2rs
+            .key_object
+            .jws_verify(jwsc)
+            .map_err(|err| {
+                error!(?err, "Unable to verify access token");
+                Oauth2Error::AuthenticationRequired
+            })
+            .and_then(|jws| {
+                jws.from_json().map_err(|err| {
+                    error!(?err, "Unable to deserialise access token");
+                    Oauth2Error::InvalidRequest
+                })
+            })?;
+
+        // Other tokens are only valid with the algorithm that the client has now.
+        let standard_alg = match o2rs.sign_alg {
+            SignatureAlgo::Es256 => JwaAlg::ES256,
+            SignatureAlgo::Rs256 => JwaAlg::RS256,
+        };
+        if token.iss != self.adfs_issuer().as_str() && jwsc.header().alg != standard_alg {
+            return Err(unknown_key());
+        }
+        Ok((o2rs, token))
     }
 
     fn rs_from_kid(&self, kid: &str) -> Option<&Oauth2RS> {
@@ -922,6 +1000,7 @@ impl Oauth2ResourceServers {
                 consent_key,
                 private_rs_set: HashMap::new(),
                 private_key_map: HashMap::new(),
+                adfs_client_ids: HashMap::new(),
             }),
         })
     }
@@ -1055,7 +1134,7 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
                 // urls to determine if they are opaque or not.
                 let mut redirect_uris_v = Vec::with_capacity(len_uris);
 
-                redirect_uris_v.push(landing_url);
+                redirect_uris_v.push(landing_url.clone());
                 if let Some(extra_origins) = maybe_extra_urls {
                     for x_origin in extra_origins {
                         redirect_uris_v.push(x_origin.clone());
@@ -1198,6 +1277,24 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
                     }
                 };
 
+                // A basic client can't have this, but two replicas can each have made half of a change.
+                let is_public = matches!(type_, OauthRSType::Public { .. });
+                let is_adfs_compat = is_public
+                    && ent
+                        .get_ava_single_bool(Attribute::OAuth2RsAdfsCompat)
+                        .unwrap_or(false);
+                if is_public {
+                    // The ADFS endpoints always sign with this, whatever the client has otherwise.
+                    // Once they are disabled, their tokens can still be revoked, and are inactive.
+                    // See `signed_access_token`.
+                    kid_map.extend(
+                        key_object
+                            .jws_rs256_kid()
+                            .into_iter()
+                            .map(|kid| (kid.clone(), client_id.clone())),
+                    );
+                }
+
                 // Add the relevant KID's to the lookup map.
                 match sign_alg {
                     SignatureAlgo::Rs256 => {
@@ -1254,6 +1351,21 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
                 if allowed_resources.remove(&client_id) {
                     error!(%client_id, "Ignoring the name of an OAuth2 client as its own resource");
                 }
+
+                let adfs_compat = is_adfs_compat.then(|| {
+                    let client_ids = ent
+                        .get_ava_set(Attribute::OAuth2RsAdfsClientId)
+                        .and_then(|values| values.as_uuid_set())
+                        .cloned()
+                        .unwrap_or_default();
+                    AdfsCompat::new(
+                        client_ids,
+                        &allowed_resources,
+                        &landing_url,
+                        &key_object,
+                        &self.inner.origin,
+                    )
+                });
 
                 let refresh_token_expiry = ent
                     .get_ava_single_uint32(Attribute::OAuth2RefreshTokenExpiry)
@@ -1316,6 +1428,7 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
                     redirect_uris,
                     origin_secure_required,
                     allowed_resources,
+                    adfs_compat,
                     scope_maps,
                     sup_scope_maps,
                     client_scopes,
@@ -1347,6 +1460,7 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
             // Delay getting the inner mut (which may clone) until we know we are ok.
             let inner_ref = self.inner.get_mut();
             // Swap them if we are ok
+            inner_ref.adfs_client_ids = Oauth2RSInner::index_adfs_client_ids(&rs_set);
             std::mem::swap(&mut inner_ref.private_rs_set, &mut rs_set);
             std::mem::swap(&mut inner_ref.private_key_map, &mut kid_map);
         })
@@ -1372,35 +1486,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         // are either signed *or* encrypted, we need to check both options.
 
         let (session_id, expiry, uuid) = if let Ok(jwsc) = JwsCompact::from_str(&revoke_req.token) {
-            let unverified_kid = jwsc.header().kid.as_ref().ok_or_else(|| {
-                error!("Token does not contain signature key id");
-                Oauth2Error::AuthenticationRequired
-            })?;
-
-            // Get the o2rs for the handle.
-            let o2rs = self
-                .oauth2rs
-                .inner
-                .rs_from_kid(unverified_kid)
-                .ok_or_else(|| {
-                    warn!("Invalid OAuth2 key id");
-                    Oauth2Error::AuthenticationRequired
-                })?;
-
-            let access_token = o2rs
-                .key_object
-                .jws_verify(&jwsc)
-                .map_err(|err| {
-                    admin_error!(?err, "Unable to verify access token");
-                    Oauth2Error::AuthenticationRequired
-                })
-                .and_then(|jws| {
-                    jws.from_json().map_err(|err| {
-                        admin_error!(?err, "Unable to deserialise access token");
-                        Oauth2Error::InvalidRequest
-                    })
-                })?;
-
+            let (_, access_token) = self.oauth2rs.inner.signed_access_token(&jwsc)?;
             let OAuth2RFC9068Token::<_> {
                 sub: uuid,
                 exp,
@@ -1583,6 +1669,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 redirect_uri,
                 code_verifier.as_deref(),
                 resource,
+                None,
                 ct,
             ),
             GrantTypeReq::ClientCredentials { scope, resource } => {
@@ -1600,9 +1687,14 @@ impl IdmServerProxyWriteTransaction<'_> {
                 resource,
                 refresh_token,
                 scope,
-            } => {
-                self.check_oauth2_token_refresh(&o2rs, refresh_token, scope.as_ref(), resource, ct)
-            }
+            } => self.check_oauth2_token_refresh(
+                &o2rs,
+                refresh_token,
+                scope.as_ref(),
+                resource,
+                None,
+                ct,
+            ),
             GrantTypeReq::TokenExchange {
                 subject_token,
                 subject_token_type,
@@ -1786,10 +1878,24 @@ impl IdmServerProxyWriteTransaction<'_> {
             return Err(OperationError::InvalidRequestState);
         }
 
-        let issuer = consent_req.response_issuer(&mut self.qs_write, o2rs)?;
-        if !o2rs.permits_resource(consent_req.resource.as_ref()) {
+        if consent_req.adfs_client_id.is_some() && o2rs.adfs_compat.is_none() {
             return Err(OperationError::InvalidRequestState);
         }
+
+        let issuer = consent_req.response_issuer(&mut self.qs_write, o2rs)?;
+        let is_permitted = if consent_req.adfs_client_id.is_some() {
+            o2rs.permits_adfs_resource(consent_req.resource.as_ref())
+        } else {
+            o2rs.permits_resource(consent_req.resource.as_ref())
+        };
+        if !is_permitted {
+            return Err(OperationError::InvalidRequestState);
+        }
+        // Anybody can name these clients, and their requests are weaker than those of the standard
+        // endpoints. So neither kind can use the consent for the other.
+        let remembers_consent = consent_req.adfs_client_id.is_none()
+            && o2rs.remembers_consent(&consent_req.redirect_uri);
+
         // Extract the state, code challenge, redirect_uri
         let xchg_code = TokenExchangeCode {
             resource: consent_req.resource.clone(),
@@ -1801,6 +1907,10 @@ impl IdmServerProxyWriteTransaction<'_> {
             scopes: consent_req.scopes.clone(),
             nonce: consent_req.nonce,
             auth_time: ident.last_verified_at(),
+            adfs: consent_req.adfs_client_id.map(|client_id| AdfsCode {
+                client_id,
+                session_id: Uuid::new_v4(),
+            }),
         };
 
         // Encrypt the exchange token
@@ -1831,7 +1941,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 })?
         };
 
-        if o2rs.remembers_consent(&consent_req.redirect_uri) {
+        if remembers_consent {
             let approval = OAuth2Approval {
                 at: *self.qs_write.get_cid(),
                 redirect_uri: consent_req.redirect_uri.clone(),
@@ -1869,6 +1979,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         token_req_redirect_uri: &Url,
         token_req_code_verifier: Option<&str>,
         resources: &[String],
+        adfs_client_id: Option<&str>,
         ct: Duration,
     ) -> Result<AccessTokenResponse, Oauth2Error> {
         // Check the token_req is within the valid time, and correctly signed for
@@ -1897,6 +2008,12 @@ impl IdmServerProxyWriteTransaction<'_> {
             return Err(Oauth2Error::InvalidRequest);
         }
 
+        let granted_client_id = code_xchg.adfs.as_ref().map(|adfs| adfs.client_id.as_str());
+        if !adfs::same_client(granted_client_id, adfs_client_id) {
+            security_info!("The code was issued by another endpoint, or to another client");
+            return Err(Oauth2Error::InvalidGrant);
+        }
+
         // If we have a verifier present, we MUST assert that a code challenge is present!
         // It is worth noting here that code_xchg is *server issued* and encrypted, with
         // a short validity period. The client controlled value is in token_req.code_verifier
@@ -1916,26 +2033,58 @@ impl IdmServerProxyWriteTransaction<'_> {
                 );
                 return Err(Oauth2Error::InvalidRequest);
             }
-        } else if o2rs.require_pkce() {
+        } else if code_xchg.adfs.is_none() && o2rs.require_pkce() {
             security_info!(
                 "PKCE code verification failed - no code challenge present in PKCE enforced mode"
             );
             return Err(Oauth2Error::InvalidRequest);
         } else if token_req_code_verifier.is_some() {
+            // RFC 9700 §4.8.2: somebody else may have removed the challenge from the request.
+            if code_xchg.adfs.is_none() {
+                security_info!(
+                    "PKCE code verification failed - a code verifier is present, but no code challenge in exchange"
+                );
+                return Err(Oauth2Error::InvalidRequest);
+            }
+            // Mail on iOS always does this, so these endpoints can't tell the difference.
             security_info!(
-                "PKCE code verification failed - a code verifier is present, but no code challenge in exchange"
+                client = %o2rs.name,
+                "Ignored a PKCE code verifier, as the ADFS request had no code challenge"
             );
-            return Err(Oauth2Error::InvalidRequest);
         }
 
         // Validate the redirect_uri is the same as the original.
-        if token_req_redirect_uri != &code_xchg.redirect_uri {
+        let has_same_redirect = if code_xchg.adfs.is_some() {
+            adfs::same_redirect(token_req_redirect_uri, &code_xchg.redirect_uri)
+        } else {
+            token_req_redirect_uri == &code_xchg.redirect_uri
+        };
+        if !has_same_redirect {
             security_info!("Invalid OAuth2 redirect_uri (differs from original request uri)");
             return Err(Oauth2Error::InvalidOrigin);
         }
 
-        let access_resource =
-            o2rs.select_granted_resource(resources, code_xchg.resource.as_ref())?;
+        let access_resource = if code_xchg.adfs.is_some() {
+            o2rs.select_granted_adfs_resource(resources, code_xchg.resource.as_ref())?
+        } else {
+            o2rs.select_granted_resource(resources, code_xchg.resource.as_ref())?
+        };
+
+        // PKCE stops somebody else from using a code. Without it, a second use of a code must at
+        // least end the access that the first one gave.
+        if let Some(adfs) = &code_xchg.adfs {
+            let is_spent = self
+                .qs_write
+                .internal_search_uuid(code_xchg.account_uuid)
+                .map_err(Oauth2Error::ServerError)?
+                .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+                .is_some_and(|sessions| sessions.contains_key(&adfs.session_id));
+            if is_spent {
+                security_info!(session_id = %adfs.session_id, "Attempt to reuse a code detected, destroying session");
+                self.revoke_oauth2_session(code_xchg.account_uuid, adfs.session_id)?;
+                return Err(Oauth2Error::InvalidGrant);
+            }
+        }
 
         /*
         // Check that the UAT we are issuing for still is valid.
@@ -1956,7 +2105,10 @@ impl IdmServerProxyWriteTransaction<'_> {
         // ==== We are now GOOD TO GO! ====
         // Grant the access token response.
         let parent_session_id = Some(code_xchg.session_id);
-        let session_id = Uuid::new_v4();
+        let session_id = code_xchg
+            .adfs
+            .as_ref()
+            .map_or_else(Uuid::new_v4, |adfs| adfs.session_id);
 
         let scopes = code_xchg.scopes;
         let session_ctx = OAuth2SessionContext {
@@ -1966,6 +2118,10 @@ impl IdmServerProxyWriteTransaction<'_> {
             resource: code_xchg.resource,
             access_resource,
             dynamic: None,
+            adfs: code_xchg.adfs.map(|adfs| AdfsContext {
+                client_id: adfs.client_id,
+                refresh: AdfsRefresh::New,
+            }),
         };
 
         self.generate_access_token_response(
@@ -1985,6 +2141,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         refresh_token: &str,
         req_scopes: Option<&BTreeSet<String>>,
         resources: &[String],
+        adfs_client_id: Option<&str>,
         ct: Duration,
     ) -> Result<AccessTokenResponse, Oauth2Error> {
         let jwe_compact = JweCompact::from_str(refresh_token).map_err(|_| {
@@ -2027,9 +2184,17 @@ impl IdmServerProxyWriteTransaction<'_> {
                 nbf: _,
                 nonce,
                 auth_time,
+                adfs_client_id: granted_client_id,
             } => {
                 if exp <= ct.as_secs() as i64 {
                     security_info!(?uuid, "refresh token has expired, ");
+                    return Err(Oauth2Error::InvalidGrant);
+                }
+
+                if !adfs::same_client(granted_client_id.as_deref(), adfs_client_id) {
+                    security_info!(
+                        "The refresh token was issued by another endpoint, or to another client"
+                    );
                     return Err(Oauth2Error::InvalidGrant);
                 }
 
@@ -2047,7 +2212,11 @@ impl IdmServerProxyWriteTransaction<'_> {
                     return Err(Oauth2Error::InvalidGrant);
                 };
 
-                let access_resource = o2rs.select_granted_resource(resources, resource.as_ref())?;
+                let access_resource = if granted_client_id.is_some() {
+                    o2rs.select_granted_adfs_resource(resources, resource.as_ref())?
+                } else {
+                    o2rs.select_granted_resource(resources, resource.as_ref())?
+                };
 
                 // Check the not issued before of the session relative to this refresh iat
                 let oauth2_session = entry
@@ -2065,33 +2234,38 @@ impl IdmServerProxyWriteTransaction<'_> {
                 // this indicates session desync / replay. We must nuke the session at this point.
                 //
                 // Need to think about how to handle this nicely give transactions.
-                if iat < oauth2_session.issued_at.unix_timestamp() {
+                let current_iat = oauth2_session.issued_at.unix_timestamp();
+                let adfs_refresh = if iat >= current_iat {
+                    AdfsRefresh::Rotate {
+                        iat,
+                        current: oauth2_session.issued_at,
+                        expires: match oauth2_session.state {
+                            SessionState::ExpiresAt(expires) => Some(expires),
+                            SessionState::NeverExpires | SessionState::RevokedAt(_) => None,
+                        },
+                    }
+                } else if granted_client_id.is_some()
+                    && oauth2_session.rotated_from == Some(iat)
+                    && (ct.as_secs() as i64) < current_iat + adfs::REFRESH_GRACE
+                {
+                    security_info!(
+                        ?session_id,
+                        "The previous refresh token of an ADFS client was used again within the grace period"
+                    );
+                    AdfsRefresh::Repeat(oauth2_session.issued_at)
+                } else {
                     security_info!(
                         ?session_id,
                         "Attempt to reuse a refresh token detected, destroying session"
                     );
-
-                    // Revoke it
-                    let modlist = ModifyList::new_list(vec![Modify::Removed(
-                        Attribute::OAuth2Session,
-                        PartialValue::Refer(session_id),
-                    )]);
-
-                    self.qs_write
-                        .internal_modify(
-                            &filter!(f_eq(Attribute::Uuid, PartialValue::Uuid(uuid))),
-                            &modlist,
-                        )
-                        .map_err(|e| {
-                            admin_error!("Failed to modify - revoke OAuth2 session {:?}", e);
-                            Oauth2Error::ServerError(e)
-                        })?;
-
+                    self.revoke_oauth2_session(uuid, session_id)?;
                     return Err(Oauth2Error::InvalidGrant);
-                }
+                };
 
                 // Check the scopes are equal or subset, OR none.
-                let update_scopes = if let Some(req_scopes) = req_scopes {
+                let update_scopes = if granted_client_id.is_some() {
+                    o2rs.adfs_refresh_scopes(&entry, req_scopes, scopes)?
+                } else if let Some(req_scopes) = req_scopes {
                     if req_scopes.is_subset(&scopes) {
                         debug!("oauth2 scopes requested, checked as valid.");
                         // We have to return the requested set since it
@@ -2117,6 +2291,10 @@ impl IdmServerProxyWriteTransaction<'_> {
                     resource,
                     access_resource,
                     dynamic: None,
+                    adfs: granted_client_id.map(|client_id| AdfsContext {
+                        client_id,
+                        refresh: adfs_refresh,
+                    }),
                 };
 
                 self.generate_access_token_response(
@@ -2129,6 +2307,22 @@ impl IdmServerProxyWriteTransaction<'_> {
                 )
             }
         }
+    }
+
+    fn revoke_oauth2_session(
+        &mut self,
+        account_uuid: Uuid,
+        session_id: Uuid,
+    ) -> Result<(), Oauth2Error> {
+        self.qs_write
+            .internal_modify(
+                &filter!(f_eq(Attribute::Uuid, PartialValue::Uuid(account_uuid))),
+                &ModifyList::new_remove(Attribute::OAuth2Session, PartialValue::Refer(session_id)),
+            )
+            .map_err(|e| {
+                admin_error!("Failed to modify - revoke OAuth2 session {:?}", e);
+                Oauth2Error::ServerError(e)
+            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2242,6 +2436,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             resource: None,
             access_resource: None,
             dynamic: None,
+            adfs: None,
         };
 
         self.generate_access_token_response(
@@ -2347,6 +2542,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 issued_at: odt_ct,
                 rs_uuid: o2rs.uuid,
                 dynamic: None,
+                rotated_from: None,
             },
         );
 
@@ -2372,6 +2568,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             refresh_token: None,
             scope,
             id_token: None,
+            refresh_token_expires_in: None,
         })
     }
 
@@ -2384,8 +2581,22 @@ impl IdmServerProxyWriteTransaction<'_> {
         session_id: Uuid,
         mut session_ctx: OAuth2SessionContext,
     ) -> Result<AccessTokenResponse, Oauth2Error> {
-        let odt_ct = OffsetDateTime::UNIX_EPOCH + ct;
-        let iat = ct.as_secs() as i64;
+        let now = ct.as_secs() as i64;
+        let odt_now = OffsetDateTime::UNIX_EPOCH + ct;
+        let adfs_refresh = session_ctx.adfs.as_ref().map(|adfs| &adfs.refresh);
+        // This tells a refresh token from the one that it replaces.
+        let refresh_issued_at = match adfs_refresh {
+            // A repeated refresh belongs to the one that replaced its token, and gains no time.
+            Some(AdfsRefresh::Repeat(issued_at)) => *issued_at,
+            // The times are in seconds, and the clock of another replica can be ahead.
+            Some(AdfsRefresh::Rotate { current, .. }) => {
+                odt_now.max(*current + Duration::from_secs(1))
+            }
+            Some(AdfsRefresh::New) | None => odt_now,
+        };
+        // Services can refuse a token from the future.
+        let odt_ct = refresh_issued_at.min(odt_now);
+        let iat = odt_ct.unix_timestamp();
 
         // Disclaimer: It may seem odd here that we are ignoring our session when it comes to expiry
         // times. However, this actually is valid because when we take the initial code exchange
@@ -2398,9 +2609,17 @@ impl IdmServerProxyWriteTransaction<'_> {
         // OAuth2 has no *revocation* mechanism, so we need to be validating and re-issuing
         // access tokens frequently.
         let expiry = odt_ct + Duration::from_secs(OAUTH2_ACCESS_TOKEN_EXPIRY as u64);
-        let expires_in = OAUTH2_ACCESS_TOKEN_EXPIRY;
-        let refresh_expiry = iat + o2rs.refresh_token_expiry as i64;
-        let odt_refresh_expiry = odt_ct + Duration::from_secs(o2rs.refresh_token_expiry as u64);
+        let expires_in = (iat + i64::from(OAUTH2_ACCESS_TOKEN_EXPIRY) - now)
+            .try_into()
+            .unwrap_or(OAUTH2_ACCESS_TOKEN_EXPIRY);
+        let refresh_expiry =
+            refresh_issued_at.unix_timestamp() + i64::from(o2rs.refresh_token_expiry);
+        if matches!(adfs_refresh, Some(AdfsRefresh::Repeat(_))) && refresh_expiry <= now {
+            security_info!("The tokens of the refresh that this repeats have expired");
+            return Err(Oauth2Error::InvalidGrant);
+        }
+        let odt_refresh_expiry =
+            refresh_issued_at + Duration::from_secs(o2rs.refresh_token_expiry as u64);
 
         // The isolated key-bound profile has a fixed deadline from approval.
         // Even the final short-lived bearer token must end by that deadline.
@@ -2427,23 +2646,50 @@ impl IdmServerProxyWriteTransaction<'_> {
 
         let scope = scopes.clone();
 
-        let iss = o2rs.iss.clone();
+        let is_adfs = session_ctx.adfs.is_some();
+        let (iss, sign_alg) = if is_adfs {
+            (self.oauth2rs.inner.adfs_issuer(), SignatureAlgo::Rs256)
+        } else {
+            (o2rs.iss.clone(), o2rs.sign_alg)
+        };
 
         // Just reflect the access token expiry.
         let exp = expiry.unix_timestamp();
 
         // The services that accept the access token. Several dynamic clients can share them.
-        let aud = o2rs.jwt_audience(session_ctx.access_resource.clone());
+        let aud = if is_adfs {
+            // This is always a resource, so there is no name to tell it from.
+            o2rs.audience(session_ctx.access_resource.clone())
+        } else {
+            o2rs.jwt_audience(session_ctx.access_resource.clone())
+        };
 
         // The client that the tokens are issued to.
-        let client_id = match &session_ctx.dynamic {
-            Some(dynamic) => dynamic.client_id.clone(),
-            None => o2rs.name.clone(),
+        let client_id = match (&session_ctx.dynamic, &session_ctx.adfs) {
+            (Some(dynamic), _) => dynamic.client_id.clone(),
+            (None, Some(adfs)) => adfs.client_id.clone(),
+            (None, None) => o2rs.name.clone(),
         };
 
         let entry = match self.qs_write.internal_search_uuid(session_ctx.account_uuid) {
             Ok(entry) => entry,
             Err(err) => return Err(Oauth2Error::ServerError(err)),
+        };
+
+        // Services that expect AD FS find the account with these.
+        let (upn, email) = if is_adfs {
+            let email = entry
+                .get_ava_mail_primary(Attribute::Mail)
+                .map(str::to_string);
+            if let Some(email) = &email {
+                self.check_adfs_mail_address(session_ctx.account_uuid, email)?;
+            }
+            let upn = email
+                .clone()
+                .or_else(|| entry.get_ava_single_proto_string(Attribute::Spn));
+            (upn, email)
+        } else {
+            (None, None)
         };
 
         let auth_time = session_ctx.auth_time;
@@ -2480,7 +2726,15 @@ impl IdmServerProxyWriteTransaction<'_> {
                 Some(_) => &no_claims,
                 None => &o2rs.claim_map,
             };
-            let extra_claims = extra_claims_for_account(&account, claim_map, &scopes);
+            let mut extra_claims = extra_claims_for_account(&account, claim_map, &scopes);
+            // A custom claim can't replace these.
+            if is_adfs {
+                extra_claims.extend(
+                    self.oauth2rs
+                        .inner
+                        .adfs_id_token_claims(session_ctx.account_uuid, upn.as_deref()),
+                );
+            }
 
             let oidc = OidcToken {
                 iss: iss.clone(),
@@ -2508,7 +2762,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                     Oauth2Error::ServerError(OperationError::InvalidState)
                 })?;
 
-            let jwt_signed = match o2rs.sign_alg {
+            let jwt_signed = match sign_alg {
                 SignatureAlgo::Es256 => o2rs.key_object.jws_es256_sign(&oidc, ct),
                 SignatureAlgo::Rs256 => o2rs.key_object.jws_rs256_sign(&oidc, ct),
             }
@@ -2526,7 +2780,11 @@ impl IdmServerProxyWriteTransaction<'_> {
         let domain_level = self.qs_write.get_domain_version();
 
         let access_token =
-            if (!openid_client && o2rs.rfc9068_access_tokens) || domain_level < DOMAIN_LEVEL_1_12 {
+            // Services that expect AD FS validate these without asking us.
+            if is_adfs
+                || (!openid_client && o2rs.rfc9068_access_tokens)
+                || domain_level < DOMAIN_LEVEL_1_12
+            {
                 let access_token_data = OAuth2RFC9068Token {
                     iss: iss.to_string(),
                     sub: session_ctx.account_uuid,
@@ -2544,6 +2802,8 @@ impl IdmServerProxyWriteTransaction<'_> {
                         nonce: session_ctx.nonce.clone(),
                         session_id,
                         parent_session_id,
+                        upn,
+                        email,
                     },
                 };
 
@@ -2554,7 +2814,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                         Oauth2Error::ServerError(OperationError::InvalidState)
                     })?;
 
-                let access_token = match o2rs.sign_alg {
+                let access_token = match sign_alg {
                     SignatureAlgo::Es256 => o2rs.key_object.jws_es256_sign(&access_token_data, ct),
                     SignatureAlgo::Rs256 => o2rs.key_object.jws_rs256_sign(&access_token_data, ct),
                 }
@@ -2634,12 +2894,17 @@ impl IdmServerProxyWriteTransaction<'_> {
                 refresh_token: Some(original.clone()),
                 scope,
                 id_token,
+                refresh_token_expires_in: None,
             });
         }
 
         // A renewed grant can last longer than any that was issued before a resource was removed. It
         // must not get that resource back if an administrator adds it again.
-        session_ctx.resource = o2rs.current_resource(session_ctx.resource.as_ref())?;
+        session_ctx.resource = if is_adfs {
+            o2rs.current_adfs_resource(session_ctx.resource.as_ref())?
+        } else {
+            o2rs.current_resource(session_ctx.resource.as_ref())?
+        };
         if let Some(dynamic) = &mut session_ctx.dynamic {
             dynamic.grant.resource = session_ctx.resource.clone();
         }
@@ -2685,10 +2950,11 @@ impl IdmServerProxyWriteTransaction<'_> {
                     session_id,
                     exp: refresh_expiry,
                     uuid: session_ctx.account_uuid,
-                    iat,
+                    iat: refresh_issued_at.unix_timestamp(),
                     nbf: iat,
                     nonce: session_ctx.nonce,
                     auth_time,
+                    adfs_client_id: session_ctx.adfs.as_ref().map(|adfs| adfs.client_id.clone()),
                 },
             };
 
@@ -2720,9 +2986,32 @@ impl IdmServerProxyWriteTransaction<'_> {
             Some(refresh_token)
         };
 
-        // A stored session is only replaced by one that expires later. For a dynamic grant this
-        // write also spends the code or the earlier refresh token, so it must always apply, even if
-        // the configured expiry became shorter. The refresh token has its own expiry.
+        let refresh_token_expires_in = is_adfs
+            // A second refresh within one second is issued in the next one.
+            .then(|| (refresh_expiry - now).min(i64::from(o2rs.refresh_token_expiry)))
+            .and_then(|seconds| u32::try_from(seconds).ok());
+        let response = AccessTokenResponse {
+            access_token,
+            token_type: AccessTokenType::Bearer,
+            issued_token_type: Some(IssuedTokenType::AccessToken),
+            expires_in,
+            refresh_token,
+            scope,
+            id_token,
+            refresh_token_expires_in,
+        };
+        let (rotated_from, rotated_expires) = match session_ctx.adfs.map(|adfs| adfs.refresh) {
+            // The session already has the values for these tokens. Writing it again would let the
+            // grace period continue.
+            Some(AdfsRefresh::Repeat(_)) => return Ok(response),
+            Some(AdfsRefresh::Rotate { iat, expires, .. }) => (Some(iat), expires),
+            Some(AdfsRefresh::New) | None => (None, None),
+        };
+
+        // A stored session is only replaced by one that expires later. For a dynamic grant or a
+        // refresh of an ADFS client, this write also spends the code or the earlier refresh token,
+        // so it must always apply, even if the configured expiry became shorter. The refresh token
+        // has its own expiry.
         let is_dynamic_grant = session_ctx.dynamic.is_some();
         let (dynamic, odt_session_expiry) = match session_ctx.dynamic {
             Some(DynamicContext { grant, expires, .. }) => {
@@ -2743,7 +3032,13 @@ impl IdmServerProxyWriteTransaction<'_> {
                     after_current.map_or(token_expiry, |after| after.max(token_expiry)),
                 )
             }
-            None => (None, odt_refresh_expiry),
+            None => {
+                let after_current = rotated_expires.map(|expires| expires + Duration::from_secs(1));
+                (
+                    None,
+                    after_current.map_or(odt_refresh_expiry, |after| after.max(odt_refresh_expiry)),
+                )
+            }
         };
 
         // Write the session to the db even with the refresh path, we need to do
@@ -2753,9 +3048,10 @@ impl IdmServerProxyWriteTransaction<'_> {
             OAuth2Session {
                 parent: parent_session_id,
                 state: SessionState::ExpiresAt(odt_session_expiry),
-                issued_at: odt_ct,
+                issued_at: refresh_issued_at,
                 rs_uuid: o2rs.uuid,
                 dynamic,
+                rotated_from,
             },
         );
 
@@ -2780,7 +3076,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 Oauth2Error::ServerError(e)
             })?;
 
-        if is_dynamic_grant {
+        if is_dynamic_grant || rotated_from.is_some() {
             let was_applied = self
                 .qs_write
                 .internal_search_uuid(session_ctx.account_uuid)
@@ -2788,24 +3084,18 @@ impl IdmServerProxyWriteTransaction<'_> {
                 .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
                 .and_then(|sessions| sessions.get(&session_id))
                 .is_some_and(|session| {
-                    session.issued_at == odt_ct
+                    session.issued_at == refresh_issued_at
+                        && session.rotated_from == rotated_from
                         && session.dynamic.as_ref().is_some_and(|grant| !grant.pending)
+                            == is_dynamic_grant
                 });
             if !was_applied {
-                error!(%session_id, "The dynamic grant wasn't updated, refusing to issue tokens");
+                error!(%session_id, "The grant wasn't updated, refusing to issue tokens");
                 return Err(Oauth2Error::ServerError(OperationError::InvalidState));
             }
         }
 
-        Ok(AccessTokenResponse {
-            access_token,
-            token_type: AccessTokenType::Bearer,
-            issued_token_type: Some(IssuedTokenType::AccessToken),
-            expires_in,
-            refresh_token,
-            scope,
-            id_token,
-        })
+        Ok(response)
     }
 
     #[cfg(test)]
@@ -2870,10 +3160,12 @@ impl Oauth2RS {
     fn select_authorisation_resource(
         &self,
         request: &AuthorisationRequest,
+        adfs: bool,
     ) -> Result<Option<ResourceSet>, Oauth2Error> {
         use serde_json::Value;
 
         let values = match request.unknown_keys.get("resource") {
+            None if adfs => Vec::new(),
             None => return Ok(None),
             Some(Value::String(resource)) => vec![resource.clone()],
             Some(Value::Array(values)) if !values.is_empty() => values
@@ -2883,7 +3175,11 @@ impl Oauth2RS {
                 .ok_or(Oauth2Error::InvalidTarget)?,
             Some(_) => return Err(Oauth2Error::InvalidTarget),
         };
-        self.select_resource(&values)
+        if adfs {
+            self.select_adfs_resource(&values)
+        } else {
+            self.select_resource(&values)
+        }
     }
 
     /// What a request asks for, or None if it doesn't name a resource. A single one that isn't
@@ -2905,8 +3201,16 @@ impl Oauth2RS {
         values: &[String],
         granted: Option<&ResourceSet>,
     ) -> Result<Option<ResourceSet>, Oauth2Error> {
-        let requested = self.select_resource(values)?;
-        let current = self.current_resource(granted)?;
+        Self::limit_to_grant(
+            self.select_resource(values)?,
+            self.current_resource(granted)?,
+        )
+    }
+
+    fn limit_to_grant(
+        requested: Option<ResourceSet>,
+        current: Option<ResourceSet>,
+    ) -> Result<Option<ResourceSet>, Oauth2Error> {
         match (requested, current) {
             (None, current) => Ok(current),
             (Some(requested), Some(current)) if requested.is_subset(current.as_ref()) => {
@@ -2996,6 +3300,8 @@ impl IdmServerProxyReadTransaction<'_> {
         let response_mode = match response_mode {
             ResponseMode::Query => SupportedResponseMode::Query,
             ResponseMode::Fragment => SupportedResponseMode::Fragment,
+            // The server turns the address into a form, see `AuthoriseTransaction::form_response`.
+            ResponseMode::FormPost if auth_req_ctx.adfs => SupportedResponseMode::Query,
             ResponseMode::FormPost => {
                 warn!(
                     "Invalid response mode form_post requested - many clients request this incorrectly but proceed with response_mode=query. Remapping to query."
@@ -3049,16 +3355,25 @@ impl IdmServerProxyReadTransaction<'_> {
         //
         let o2rs = match dynamic {
             Some(client) => self.oauth2rs.inner.rs_from_uuid(&client.resource_server()),
-            None => self.oauth2rs.inner.rs_set_get(&auth_req.client_id),
+            None => self
+                .oauth2rs
+                .inner
+                .rs_for_authorisation(&auth_req.client_id, auth_req_ctx.adfs),
         }
         .ok_or_else(|| {
             warn!("Invalid OAuth2 client_id, check the resource server configuration");
             Oauth2Error::InvalidClientId
         })?;
 
-        let code_challenge = o2rs.check_authorisation_request(auth_req, dynamic)?;
+        let code_challenge = if auth_req_ctx.adfs {
+            o2rs.check_adfs_authorisation_request(auth_req)?
+        } else {
+            o2rs.check_authorisation_request(auth_req, dynamic)?
+        };
         let issuer = if dynamic.is_some() {
             o2rs.response_issuer()
+        } else if auth_req_ctx.adfs {
+            None
         } else {
             o2rs.manual_response_issuer(&mut self.qs_read)
         };
@@ -3072,7 +3387,7 @@ impl IdmServerProxyReadTransaction<'_> {
             return Err(Oauth2Error::InvalidOrigin);
         }
 
-        let resource = match o2rs.select_authorisation_resource(auth_req) {
+        let resource = match o2rs.select_authorisation_resource(auth_req, auth_req_ctx.adfs) {
             Ok(resource) => resource,
             Err(error) if transaction.is_some() => {
                 return Ok(AuthoriseResponse::Reject(AuthoriseReject {
@@ -3202,14 +3517,19 @@ impl IdmServerProxyReadTransaction<'_> {
         }
 
         // scopes - you need to have every requested scope or this auth_req is denied.
-        let (req_scopes, granted_scopes) =
-            process_requested_scopes_for_identity(o2rs, ident, Some(&auth_req.scope))?;
+        let (req_scopes, granted_scopes) = if auth_req_ctx.adfs {
+            let scopes = o2rs.adfs_scopes(ident, &auth_req.scope)?;
+            (scopes.clone(), scopes)
+        } else {
+            process_requested_scopes_for_identity(o2rs, ident, Some(&auth_req.scope))?
+        };
 
         // MICRO OPTIMISATION = flag if we have openid first, so we can into_iter here rather than
         // cloning.
         let openid_requested = req_scopes.contains(OAUTH2_SCOPE_OPENID);
 
-        let consent_previously_granted = o2rs.remembers_consent(&auth_req.redirect_uri)
+        let consent_previously_granted = !auth_req_ctx.adfs
+            && o2rs.remembers_consent(&auth_req.redirect_uri)
             && ident.get_oauth2_consent(o2rs.uuid).is_some_and(|consent| {
                 consent.covers(&auth_req.redirect_uri, &granted_scopes, resource.as_ref())
             });
@@ -3249,6 +3569,8 @@ impl IdmServerProxyReadTransaction<'_> {
                 scopes: granted_scopes.into_iter().collect(),
                 nonce: auth_req.nonce.clone(),
                 auth_time,
+                // These always need consent, as they are for a public client and never remembered.
+                adfs: None,
             };
 
             // Encrypt the exchange token with the key of the client
@@ -3338,7 +3660,7 @@ impl IdmServerProxyReadTransaction<'_> {
             let consent_req = ConsentToken {
                 resource: resource.clone(),
                 issuer,
-                client_id: auth_req.client_id.clone(),
+                client_id: o2rs.name.clone(),
                 client_uuid: o2rs.uuid,
                 ident_id: ident.get_event_origin_id(),
                 expiry,
@@ -3350,6 +3672,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 nonce: auth_req.nonce.clone(),
                 response_mode,
                 transaction,
+                adfs_client_id: auth_req_ctx.adfs.then(|| auth_req.client_id.clone()),
             };
 
             let consent_jwe = JweBuilder::into_json(&consent_req)
@@ -3488,36 +3811,9 @@ impl IdmServerProxyReadTransaction<'_> {
         jwsc: &JwsCompact,
         ct: Duration,
     ) -> Result<AccessTokenIntrospectResponse, Oauth2Error> {
-        let unverified_kid = jwsc.header().kid.as_ref().ok_or_else(|| {
-            error!("Token does not contain signature key id");
-            Oauth2Error::AuthenticationRequired
-        })?;
-
-        let o2rs = self
-            .oauth2rs
-            .inner
-            .rs_from_kid(unverified_kid)
-            .ok_or_else(|| {
-                warn!("Invalid OAuth2 key id");
-                Oauth2Error::AuthenticationRequired
-            })?;
-
-        let access_token = o2rs
-            .key_object
-            .jws_verify(jwsc)
-            .map_err(|err| {
-                error!(?err, "Unable to verify access token");
-                Oauth2Error::AuthenticationRequired
-            })
-            .and_then(|jws| {
-                jws.from_json().map_err(|err| {
-                    error!(?err, "Unable to deserialise access token");
-                    Oauth2Error::InvalidRequest
-                })
-            })?;
-
+        let (o2rs, access_token) = self.oauth2rs.inner.signed_access_token(jwsc)?;
         let OAuth2RFC9068Token::<_> {
-            iss: _,
+            iss: token_iss,
             sub,
             aud,
             exp,
@@ -3534,10 +3830,25 @@ impl IdmServerProxyReadTransaction<'_> {
                     nonce,
                     session_id,
                     parent_session_id,
+                    ..
                 },
         } = access_token;
 
-        let Ok(resource) = o2rs.current_resource(Oauth2RS::jwt_resource(aud)?.as_ref()) else {
+        let is_adfs = token_iss == self.oauth2rs.inner.adfs_issuer().as_str();
+        if is_adfs && o2rs.adfs_compat.is_none() {
+            security_info!("ADFS compatibility was disabled after this token was issued");
+            return Ok(AccessTokenIntrospectResponse::inactive(jti));
+        }
+
+        let resource = if is_adfs {
+            let resource = ResourceSet::try_from(aud).map_err(|_| Oauth2Error::InvalidRequest)?;
+            // A service that validates the token itself has to see the same audience.
+            o2rs.current_adfs_resource(Some(&resource))
+                .map(|_| Some(resource))
+        } else {
+            o2rs.current_resource(Oauth2RS::jwt_resource(aud)?.as_ref())
+        };
+        let Ok(resource) = resource else {
             return Ok(AccessTokenIntrospectResponse::inactive(jti));
         };
 
@@ -3566,8 +3877,11 @@ impl IdmServerProxyReadTransaction<'_> {
         }
 
         let prefer_short_username = o2rs.prefer_short_username;
-        let client_id = o2rs.name.clone();
-        let iss = o2rs.iss.to_string();
+        let (client_id, iss) = if is_adfs {
+            (token_client_id, token_iss)
+        } else {
+            (o2rs.name.clone(), o2rs.iss.to_string())
+        };
         let aud = o2rs.audience(resource);
 
         // Is the user expired, or the OAuth2 session invalid?
@@ -3908,7 +4222,7 @@ impl IdmServerProxyReadTransaction<'_> {
             })?;
 
         let OAuth2RFC9068Token::<_> {
-            iss: _,
+            iss: token_iss,
             sub,
             aud,
             exp,
@@ -3925,8 +4239,16 @@ impl IdmServerProxyReadTransaction<'_> {
                     nonce,
                     session_id,
                     parent_session_id,
+                    ..
                 },
         } = access_token;
+
+        // The metadata of the ADFS endpoints doesn't have this endpoint. The audience of their
+        // tokens also has another format.
+        if token_iss == self.oauth2rs.inner.adfs_issuer().as_str() {
+            info!("A token from the ADFS endpoints was used for a userinfo request");
+            return Err(Oauth2Error::InvalidToken);
+        }
 
         let resource = Oauth2RS::jwt_resource(aud)?;
         if !o2rs.accepts_userinfo_audience(resource.as_ref()) {
@@ -4833,7 +5155,7 @@ mod tests {
         (secret, uat, ident, rs_uuid)
     }
 
-    async fn setup_oauth2_resource_server_public(
+    pub(super) async fn setup_oauth2_resource_server_public(
         idms: &IdmServer,
         ct: Duration,
     ) -> (UserAuthToken, Identity, Uuid) {
@@ -9456,6 +9778,7 @@ mod tests {
                         dynamic: None,
                         resource: None,
                         access_resource: None,
+                        adfs: None,
                     },
                 )
                 .unwrap();

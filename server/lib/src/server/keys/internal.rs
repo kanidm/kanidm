@@ -20,6 +20,7 @@ use crypto_glue::{
     hkdf_s256::HkdfSha256,
     hmac_s256::{self, HmacSha256, HmacSha256Key},
     traits::{KeyInit, Mac, Zeroizing},
+    x509::Certificate,
 };
 use smolset::SmolSet;
 use std::{
@@ -31,6 +32,7 @@ use std::{
 
 mod jwe_a128_gcm;
 mod jwe_a256_gcm;
+mod rs256_x509;
 
 pub struct KeyProviderInternal {
     uuid: Uuid,
@@ -956,28 +958,51 @@ impl KeyObjectInternalJwtRs256 {
     }
 
     fn public_jwks(&self) -> JwkKeySet {
+        let keys = self.published_keys().map(|(jwk, _)| jwk).collect();
+        JwkKeySet { keys }
+    }
+
+    /// The published keys. Those that can sign have a certificate from `rs256_x509`.
+    fn public_jwks_x509(&self, host: &str) -> Vec<(Jwk, Option<Certificate>)> {
+        self.published_keys()
+            .map(|(jwk, key)| {
+                let certificate = match &key.status {
+                    InternalJwtRs256Status::Valid { private_der, .. } => {
+                        rs256_x509::self_signed(private_der, key.valid_from, host)
+                            .inspect_err(|err| {
+                                error!(?err, "Unable to create a certificate for an RS256 key");
+                            })
+                            .ok()
+                    }
+                    InternalJwtRs256Status::Retained { .. }
+                    | InternalJwtRs256Status::Revoked { .. } => None,
+                };
+                (jwk, certificate)
+            })
+            .collect()
+    }
+
+    fn published_keys(&self) -> impl Iterator<Item = (Jwk, &InternalJwtRs256)> {
         // A lot of applications assume the first item in the set is the latest
         // key, so we need to return that first.
-        let mut signing_keys: Vec<_> = self.all.iter().collect();
+        let mut signing_keys: Vec<_> = self.all.values().collect();
 
         // Sort by the time they are valid from.
-        signing_keys.sort_unstable_by_key(|(_, k)| Reverse(k.valid_from));
+        signing_keys.sort_unstable_by_key(|k| Reverse(k.valid_from));
 
-        let keys = signing_keys
-            .iter()
-            .filter_map(|(_key_id, rs256)| match &rs256.status {
+        signing_keys
+            .into_iter()
+            .filter_map(|rs256| match &rs256.status {
                 InternalJwtRs256Status::Valid { verifier, .. }
                 | InternalJwtRs256Status::Retained { verifier, .. } => verifier
                     .public_key_as_jwk()
                     .map_err(|err| {
                         error!(?err);
                     })
-                    .ok(),
+                    .ok()
+                    .map(|jwk| (jwk, rs256)),
                 InternalJwtRs256Status::Revoked { .. } => None,
             })
-            .collect::<Vec<_>>();
-
-        JwkKeySet { keys }
     }
 
     fn public_jwk(&self, key_id: &str) -> Result<Option<Jwk>, OperationError> {
@@ -1452,6 +1477,13 @@ impl KeyObjectT for KeyObjectInternal {
         self.jws_rs256
             .as_ref()
             .map(|jws_rs256_object| jws_rs256_object.public_jwks())
+    }
+
+    fn jws_rs256_jwks_x509(&self, host: &str) -> Vec<(Jwk, Option<Certificate>)> {
+        self.jws_rs256
+            .as_ref()
+            .map(|jws_rs256_object| jws_rs256_object.public_jwks_x509(host))
+            .unwrap_or_default()
     }
 
     fn jws_rs256_kid(&self) -> Vec<&KeyId> {

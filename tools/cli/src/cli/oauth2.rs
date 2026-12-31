@@ -1,9 +1,38 @@
 use crate::{
-    handle_client_error, KanidmClientParser, Oauth2ClaimMapJoin, Oauth2Opt, OpType, OutputMode,
+    handle_client_error, AdfsOpt, KanidmClientParser, Named, Oauth2ClaimMapJoin, Oauth2Opt, OpType,
+    OutputMode,
 };
 use anyhow::{Context, Error};
 use kanidm_proto::internal::{ImageValue, Oauth2ClaimMapJoin as ProtoOauth2ClaimMapJoin};
 use std::{fs::read, process::exit};
+
+impl AdfsOpt {
+    pub async fn exec(&self, opt: KanidmClientParser) {
+        let client = opt.to_client(OpType::Write).await;
+        let result = match self {
+            AdfsOpt::Enable(Named { name }) => {
+                client.idm_oauth2_client_set_adfs_compat(name, true).await
+            }
+            AdfsOpt::Disable(Named { name }) => {
+                client.idm_oauth2_client_set_adfs_compat(name, false).await
+            }
+            AdfsOpt::AddClientId { name, client_id } => {
+                client
+                    .idm_oauth2_client_add_adfs_client_id(name, *client_id)
+                    .await
+            }
+            AdfsOpt::RemoveClientId { name, client_id } => {
+                client
+                    .idm_oauth2_client_remove_adfs_client_id(name, *client_id)
+                    .await
+            }
+        };
+        match result {
+            Ok(()) => opt.output_mode.print_message("Success"),
+            Err(e) => handle_client_error(e, opt.output_mode),
+        }
+    }
+}
 
 impl Oauth2Opt {
     pub async fn exec(&self, opt: KanidmClientParser) {

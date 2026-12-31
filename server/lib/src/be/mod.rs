@@ -1788,8 +1788,7 @@ impl<'a> BackendWriteTransaction<'a> {
         // End try_for_each
     }
 
-    #[allow(dead_code)]
-    fn missing_idxs(&mut self) -> Result<Vec<(Attribute, IndexType)>, OperationError> {
+    pub(crate) fn missing_idxs(&mut self) -> Result<Vec<(Attribute, IndexType)>, OperationError> {
         let idx_table_list = self.get_idlayer().list_idxs()?;
 
         // Turn the vec to a real set

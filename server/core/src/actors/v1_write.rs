@@ -1742,6 +1742,32 @@ impl QueryServerWriteV1 {
         }
     }
 
+    #[instrument(
+        level = "info",
+        skip_all,
+        fields(uuid = ?eventid)
+    )]
+    pub async fn handle_oauth2_adfs_token(
+        &self,
+        token_req: AccessTokenRequest,
+        scope: String,
+        eventid: Uuid,
+    ) -> Result<AccessTokenResponse, Oauth2Error> {
+        let mut transaction = self
+            .idms
+            .proxy_write(duration_from_epoch_now())
+            .await
+            .map_err(Oauth2Error::ServerError)?;
+        // The writer can have waited, so this is a new time.
+        let result =
+            transaction.check_oauth2_adfs_token(&token_req, &scope, duration_from_epoch_now());
+        // The use of a spent code or refresh token revokes its session.
+        if matches!(result, Ok(_) | Err(Oauth2Error::InvalidGrant)) {
+            transaction.commit().map_err(Oauth2Error::ServerError)?;
+        }
+        result
+    }
+
     /// Preparation is read-only and its snapshot is dropped before any network
     /// work. Every local denial still enters the ordinary writer, preserving its
     /// precise InvalidGrant/reuse accounting.

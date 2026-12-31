@@ -528,6 +528,81 @@ async fn test_administration_of_oauth2_resource_indicators(rsclient: &KanidmClie
 }
 
 #[kanidmd_testkit::test]
+async fn test_administration_of_adfs_compatibility(rsclient: &KanidmClient) {
+    const OUTLOOK: &str = "d3590ed6-52b3-4102-aeff-aad2292ab01c";
+    const APPLE_MAIL: &str = "f8d98a96-0999-43f5-8af3-69971c7bb423";
+    let mut user = Administrator::new(rsclient, &["idm_oauth2_admins"]).await;
+    user.unlock().await;
+    for (kind, name) in [("_public", "mail"), ("_basic", "wiki")] {
+        let mut client = wiki();
+        client["name"] = json!(name);
+        let (status, client) = user
+            .post(&format!("/scim/v1/OAuth2Service/{kind}"), client)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{client}");
+    }
+    let api = "/v1/oauth2/mail";
+    let ids = format!("{api}/_attr/oauth2_rs_adfs_client_id");
+    let compat = |enabled: &str| json!({ "attrs": { "oauth2_rs_adfs_compat": [enabled] } });
+    let discovery = "/adfs/.well-known/openid-configuration";
+
+    // Only a session that is unlocked can change this.
+    let locked = user
+        .browser
+        .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
+        .await;
+    let unlocked = std::mem::replace(&mut user.bearer, locked);
+    let (status, _) = user.send(Method::PATCH, api, Some(compat("true"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        user.post(&ids, json!([OUTLOOK])).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, body) = user.get(api).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let attrs = &body["attrs"];
+    assert_eq!(attrs["name"], json!(["mail"]));
+    assert!(attrs.get("oauth2_rs_adfs_compat").is_none());
+    assert!(attrs.get("oauth2_rs_adfs_client_id").is_none());
+    assert_eq!(user.get(discovery).await.0, StatusCode::NOT_FOUND);
+    user.bearer = unlocked;
+
+    // A client with a secret can't have this.
+    let (status, _) = user
+        .send(Method::PATCH, "/v1/oauth2/wiki", Some(compat("true")))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(user.get(discovery).await.0, StatusCode::NOT_FOUND);
+
+    let (status, body) = user.send(Method::PATCH, api, Some(compat("true"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(user.get(discovery).await.0, StatusCode::OK);
+
+    let (status, _) = user.post(&ids, json!(["Outlook"])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for id in [OUTLOOK, APPLE_MAIL] {
+        let (status, body) = user.post(&ids, json!([id])).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert_eq!(
+        user.get(api).await.1["attrs"]["oauth2_rs_adfs_client_id"],
+        json!([OUTLOOK, APPLE_MAIL])
+    );
+    let (status, body) = user
+        .send(Method::DELETE, &ids, Some(json!([OUTLOOK])))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        user.get(api).await.1["attrs"]["oauth2_rs_adfs_client_id"],
+        json!([APPLE_MAIL])
+    );
+
+    let (status, body) = user.send(Method::PATCH, api, Some(compat("false"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(user.get(discovery).await.0, StatusCode::NOT_FOUND);
+}
+
+#[kanidmd_testkit::test]
 async fn test_administration_of_oauth2_clients(rsclient: &KanidmClient) {
     let mut user = Administrator::new(rsclient, &["idm_oauth2_admins"]).await;
     // There are none yet.

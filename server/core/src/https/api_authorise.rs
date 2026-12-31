@@ -3,6 +3,7 @@
 //! See "Slice 3: OAuth2 sign-in and consent" in the web client and HTTP API design.
 
 use super::{
+    adfs,
     apidocs::response_schema::ApiResponseWithout200,
     cookies,
     errors::WebError,
@@ -44,6 +45,10 @@ pub(super) const AUTHORISE_PATH: &str = "/ui/authorise";
 
 /// The page of the web client for a request that can't begin.
 pub(super) const AUTHORISE_FAILED_PATH: &str = "/ui/authorise/failed";
+
+pub(super) fn failed_path(eventid: Uuid) -> String {
+    format!("{AUTHORISE_FAILED_PATH}?opid={eventid}")
+}
 
 /// Transactions that issued a code after consent, or were declined, and when that was. A browser
 /// could still send their cookie, for example because two requests were made at the same time.
@@ -145,12 +150,13 @@ pub(crate) async fn authorise_begin_get(
     auth_req: Result<Query<AuthorisationRequest>, QueryRejection>,
     RawQuery(raw): RawQuery,
 ) -> Response {
-    let eventid = kopid.eventid;
-
-    let result = match auth_req {
+    let transaction = match auth_req {
         Ok(Query(auth_req)) => {
             let (auth_req, capture) = oauth2::capture_authorisation_query(auth_req, raw.as_deref());
-            begin(&state, jar, client_auth_info, auth_req, capture, eventid).await
+            Ok(
+                AuthoriseTransaction::new(auth_req, duration_from_epoch_now())
+                    .with_dpop_jkt(capture),
+            )
         }
         Err(_) => {
             // The reason can contain the values of the parameters.
@@ -158,30 +164,46 @@ pub(crate) async fn authorise_begin_get(
             Err(OperationError::UI0003InvalidOauth2Resume)
         }
     };
-
-    result.unwrap_or_else(|err| {
-        warn!(?eventid, ?err, "Unable to begin an authorisation request");
-        Redirect::to(&format!("{AUTHORISE_FAILED_PATH}?opid={eventid}")).into_response()
-    })
+    begin(&state, jar, client_auth_info, transaction, kopid.eventid).await
 }
 
-async fn begin(
+/// Send the browser to the first step of a request, or to an error page if there isn't one.
+pub(super) async fn begin(
     state: &ServerState,
     jar: CookieJar,
     client_auth_info: ClientAuthInfo,
-    auth_req: AuthorisationRequest,
-    capture: kanidm_proto::oauth2::DpopJktCapture,
+    transaction: Result<AuthoriseTransaction, OperationError>,
+    eventid: Uuid,
+) -> Response {
+    let result = match transaction {
+        Ok(transaction) => {
+            begin_transaction(state, jar, client_auth_info, transaction, eventid).await
+        }
+        Err(err) => Err(err),
+    };
+    result.unwrap_or_else(|err| {
+        warn!(?eventid, ?err, "Unable to begin an authorisation request");
+        Redirect::to(&failed_path(eventid)).into_response()
+    })
+}
+
+async fn begin_transaction(
+    state: &ServerState,
+    jar: CookieJar,
+    client_auth_info: ClientAuthInfo,
+    transaction: AuthoriseTransaction,
     eventid: Uuid,
 ) -> Result<Response, OperationError> {
-    let transaction =
-        AuthoriseTransaction::new(auth_req, duration_from_epoch_now()).with_dpop_jkt(capture);
     let (transaction, step) = state
         .qe_r_ref
         .handle_oauth2_transaction_begin(client_auth_info, transaction, eventid)
         .await?;
+    let (jar, step) = adfs::store_form_response(state, jar, &transaction, step)?;
 
     match step {
-        AuthoriseStep::Redirect { location } => Ok(Redirect::to(location.as_str()).into_response()),
+        AuthoriseStep::Redirect { location } => {
+            Ok((jar, Redirect::to(location.as_str())).into_response())
+        }
         AuthoriseStep::Login { .. }
         | AuthoriseStep::Verify { .. }
         | AuthoriseStep::Consent { .. }
@@ -220,7 +242,7 @@ pub(crate) async fn authorise_next_post(
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
     jar: CookieJar,
     tx: Result<Path<Uuid>, PathRejection>,
-) -> Result<Json<AuthoriseStep>, Response> {
+) -> Result<(CookieJar, Json<AuthoriseStep>), Response> {
     let transaction = current_transaction(&state, &jar, tx).map_err(error_response)?;
     let step = state
         .qe_r_ref
@@ -246,7 +268,9 @@ pub(crate) async fn authorise_next_post(
             tokio::time::sleep(delay).await;
         }
     }
-    Ok(Json(step))
+    let (jar, step) =
+        adfs::store_form_response(&state, jar, &transaction, step).map_err(error_response)?;
+    Ok((jar, Json(step)))
 }
 
 #[utoipa::path(
@@ -345,8 +369,11 @@ async fn end_transaction(
         return error_response(OperationError::UI0003InvalidOauth2Resume);
     }
 
-    match action(&transaction).await {
-        Ok(step) => (cookies::destroy_authorise(jar, state), Json(step)).into_response(),
+    let result = action(&transaction)
+        .await
+        .and_then(|step| adfs::store_form_response(state, jar, &transaction, step));
+    match result {
+        Ok((jar, step)) => (cookies::destroy_authorise(jar, state), Json(step)).into_response(),
         Err(err) => {
             state.ended_transactions.restore(transaction.id());
             error_response(err)

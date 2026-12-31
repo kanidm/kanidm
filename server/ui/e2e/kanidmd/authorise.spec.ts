@@ -81,6 +81,48 @@ test("sign in and consent, which is remembered", async ({ page, app, person }) =
   expectAnswerIn((await answer).url(), "code");
 });
 
+test("an answer in a form, for an application that expects AD FS", async ({
+  page,
+  app: { displayName, address },
+  person,
+  accounts,
+}) => {
+  const app = { name: `adfs_${randomBytes(6).toString("hex")}`, displayName, address };
+  await accounts.addApplication(app, person, ["mail"], "public");
+  await accounts.enableAdfs(app);
+  await signIn(page, person);
+  const query = new URLSearchParams({
+    response_type: "code",
+    response_mode: "form_post",
+    client_id: app.name,
+    redirect_uri: address,
+    scope: `${APP_ORIGIN}/mail`,
+    state: `"><script>'&`,
+  });
+  const begin = () => page.goto(`/adfs/oauth2/v2.0/authorize?${query}`);
+  const answered = async (name: string, action: string, value: RegExp) => {
+    const answer = page.waitForRequest((request) => request.url().startsWith(APP_ORIGIN));
+    await button(page, name).click();
+    const request = await answer;
+    expect(request.method()).toBe("POST");
+    expect(request.url()).toBe(address);
+    const fields = new URLSearchParams(request.postData() ?? "");
+    expect([...fields.keys()]).toEqual([action, "state"]);
+    expect(fields.get(action)).toMatch(value);
+    expect(fields.get("state")).toBe(`"><script>'&`);
+    await expect(heading(page)).toHaveText("Synthetic App");
+  };
+
+  await begin();
+  await expect(heading(page)).toHaveText("Continue to Synthetic App?");
+  await answered("Continue", "code", /./);
+  await page.goto(`/adfs/oauth2/response?tx=${crypto.randomUUID()}`);
+  await expect(page).toHaveURL(/\/ui\/authorise\/failed\?opid=/);
+
+  await begin();
+  await answered("Cancel", "error", /^access_denied$/);
+});
+
 test("cancel", async ({ page, app, person }) => {
   await signIn(page, person);
   await page.goto(authorise(app));

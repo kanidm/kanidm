@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getEntry, saveEntry } from "./entry";
 import {
+  addFixedId,
   addResource,
   removeAddress,
+  removeFixedId,
   removeResource,
   setClaimValues,
   setImage,
@@ -58,6 +60,7 @@ describe("getEntry", () => {
     expect(client).toEqual({
       addresses: [],
       resources: [],
+      fixedIds: [],
       scopes: [{ group: reference(), scopes: ["openid"] }],
       extraScopes: [],
       claims: [
@@ -74,6 +77,18 @@ describe("getEntry", () => {
       keys: [],
       image: `/v1/oauth2/${ID}/_image?a%2Fb`,
     });
+  });
+
+  it("has the settings of ADFS compatibility mode", async () => {
+    answerWith({
+      id: ID,
+      oauth2_rs_adfs_compat: true,
+      oauth2_rs_adfs_client_id: ["1b4e28ba-2fa1-41d2-883f-0016d3cca427"],
+      ...access("Grant", "Grant", "Grant"),
+    });
+    const { client, texts } = await getEntry("oauth2_client", ID, signal);
+    expect(texts.oauth2_rs_adfs_compat).toBe("true");
+    expect(client.fixedIds).toEqual(["1b4e28ba-2fa1-41d2-883f-0016d3cca427"]);
   });
 
   it.each([
@@ -125,13 +140,18 @@ it("changes one thing at a time", async () => {
   await setImage(ID, new File(["x"], "logo.png", { type: "image/png" }));
   await addResource(ID, "urn:a:b");
   await removeResource(ID, "urn:a:b");
-  const [scopes, claim, address, image, added, removed] = fetch.mock.calls;
+  await addFixedId(ID, "a");
+  await removeFixedId(ID, "a");
+  const [scopes, claim, address, image, added, removed, addedId, removedId] = fetch.mock.calls;
   expect(scopes).toMatchObject([`/v1/oauth2/${ID}/_scopemap/a%2Fb`, { body: '["openid"]' }]);
   expect(claim).toMatchObject([`/v1/oauth2/${ID}/_claimmap/role/staff`, { body: '["a"]' }]);
   expect(address).toMatchObject([
     `/v1/oauth2/${ID}/_attr/oauth2_rs_origin`,
     { method: "DELETE", body: '["https://a.example/"]' },
   ]);
+  const ids = `/v1/oauth2/${ID}/_attr/oauth2_rs_adfs_client_id`;
+  expect(addedId).toMatchObject([ids, { method: "POST", body: '["a"]' }]);
+  expect(removedId).toMatchObject([ids, { method: "DELETE", body: '["a"]' }]);
   const resources = `/v1/oauth2/${ID}/_attr/oauth2_rs_resource_indicators`;
   expect(added).toMatchObject([resources, { method: "POST", body: '["urn:a:b"]' }]);
   expect(removed).toMatchObject([resources, { method: "DELETE", body: '["urn:a:b"]' }]);

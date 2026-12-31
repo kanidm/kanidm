@@ -163,8 +163,8 @@ Exceptions:
   not apply to the in-progress cookie of cookie mode, which only browsers have.
 - Non-browser users of TLS client certificates also send neither header. Requests that carry a certificate but no Kanidm
   cookie are therefore allowed when both headers are missing. A header that is present must still be valid.
-- `/oauth2/authorise` and `/oauth2/callback` are designed for cross-site navigation. They must not make a change on
-  arrival unless the request is bound to a valid server-issued transaction.
+- `/oauth2/authorise`, `/adfs/oauth2/authorize`, its `v2.0` form and `/oauth2/callback` are designed for cross-site
+  navigation. They must not make a change on arrival unless the request is bound to a valid server-issued transaction.
 
 A header with more than one value is not valid. The comparison uses the configured origin, never the `Host` header. A
 rejection returns `403`, makes no change, and logs the operation ID and path without cookies or tokens.
@@ -468,8 +468,23 @@ A request that is not valid never returns to the OAuth2 client, because its redi
 address of the failed page contains nothing else. The reason is in the log with the operation ID. The syntax of the
 scopes is also checked at this point. Whether the user may have them is only known after the login.
 
-Only the third of these changes the cookies. In particular, a request with `prompt=none` or an invalid request does not
-affect a transaction that is in progress in another tab.
+`GET` and `POST /adfs/oauth2/authorize` and `/adfs/oauth2/v2.0/authorize` have the same responses, for OAuth2 clients
+with [ADFS compatibility](../../integrations/oauth2.md#adfs-compatibility). Only the validation of the request differs,
+and the transaction records that it began at one of these addresses. The other steps are the same. If the resource is
+missing or is not one of the client, but the redirect address is valid, the application gets the error `invalid_target`,
+even without `prompt=none`.
+
+Such a client can ask for `response_mode=form_post`. The address that the browser goes to is then always
+`/adfs/oauth2/response`, and the cookie `__Host-authorise-response` has the response. That page is the only one that is
+not part of the client. It is a form of the protocol, in which applications look for the name `hiddenform`, and it needs
+a policy of its own: no script other than the one that submits it, and no form to another scheme than that of the
+registered redirect address. The cookie is signed, `HttpOnly`, `Secure` and `SameSite=Lax`, has a maximum age of one
+minute, and is removed by the page and on logout. The address has the ID of the transaction, which must match that of
+the cookie. As with the transaction cookie, a later response in another tab replaces it. The code is never in an
+address. The standard endpoints don't have this mode.
+
+Otherwise, only the third of these changes the cookies. In particular, a request with `prompt=none` or an invalid
+request does not affect a transaction that is in progress in another tab.
 
 With `prompt=none`, the errors are `login_required` if there is no session or it is not recent enough,
 `interaction_required` if the user has not consented, and `access_denied` if the user may not use the OAuth2 client.
@@ -925,25 +940,26 @@ A date with a time zone other than UTC is now stored in UTC, as dates from other
 
 ### OAuth2 clients
 
-| Endpoint                                                            | Purpose                                          | New |
-| ------------------------------------------------------------------- | ------------------------------------------------ | --- |
-| `GET /scim/v1/OAuth2Service`                                        | List or search the clients that the user sees    |     |
-| `GET /scim/v1/OAuth2Service/{id}`                                   | One client                                       | Yes |
-| `POST /scim/v1/OAuth2Service/_basic`, `/_public`                    | Create a confidential or public client           | Yes |
-| `PUT /scim/v1/Entry`                                                | Change the details and settings                  |     |
-| `DELETE /scim/v1/Entry/{id}`                                        | Move a client to the recycle bin                 |     |
-| `POST`, `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_origin`             | Add or remove redirect addresses                 |     |
-| `POST`, `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_resource_indicators` | Add or remove resources (RFC 8707)              |     |
-| `GET /v1/oauth2/{id}/_basic_secret`                                 | Show the client secret                           |     |
-| `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_basic_secret`               | Replace the client secret                        |     |
-| `GET`, `POST`, `DELETE /v1/oauth2/{id}/_image`                      | Show, set or remove the image                    |     |
-| `POST`, `DELETE /v1/oauth2/{id}/_scopemap/{group}`                  | Choose who can sign in, and with which scopes    |     |
-| `POST`, `DELETE /v1/oauth2/{id}/_sup_scopemap/{group}`              | Give members of a group extra scopes             |     |
-| `POST /v1/oauth2/{id}/_claimmap/{claim}`                            | Set the format of an extra claim                 |     |
-| `POST`, `DELETE /v1/oauth2/{id}/_claimmap/{claim}/{group}`          | Give members of a group values of an extra claim |     |
-| `POST /v1/oauth2/{id}/_attr/key_action_rotate`, `key_action_revoke` | Replace the keys at a time, or revoke one        |     |
-| `POST /v1/oauth2/{id}/_registration/_query`                        | Read dynamic registration policy or grant observations |     |
-| `POST /v1/oauth2/{id}/_registration`                               | Change dynamic policy or revoke reviewed grants |     |
+| Endpoint                                                             | Purpose                                                | New |
+| -------------------------------------------------------------------- | ------------------------------------------------------ | --- |
+| `GET /scim/v1/OAuth2Service`                                         | List or search the clients that the user sees          |     |
+| `GET /scim/v1/OAuth2Service/{id}`                                    | One client                                             | Yes |
+| `POST /scim/v1/OAuth2Service/_basic`, `/_public`                     | Create a confidential or public client                 | Yes |
+| `PUT /scim/v1/Entry`                                                 | Change the details and settings                        |     |
+| `DELETE /scim/v1/Entry/{id}`                                         | Move a client to the recycle bin                       |     |
+| `POST`, `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_origin`              | Add or remove redirect addresses                       |     |
+| `POST`, `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_resource_indicators` | Add or remove resources (RFC 8707)                     |     |
+| `POST`, `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_adfs_client_id`      | Add or remove fixed client IDs                         |     |
+| `GET /v1/oauth2/{id}/_basic_secret`                                  | Show the client secret                                 |     |
+| `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_basic_secret`                | Replace the client secret                              |     |
+| `GET`, `POST`, `DELETE /v1/oauth2/{id}/_image`                       | Show, set or remove the image                          |     |
+| `POST`, `DELETE /v1/oauth2/{id}/_scopemap/{group}`                   | Choose who can sign in, and with which scopes          |     |
+| `POST`, `DELETE /v1/oauth2/{id}/_sup_scopemap/{group}`               | Give members of a group extra scopes                   |     |
+| `POST /v1/oauth2/{id}/_claimmap/{claim}`                             | Set the format of an extra claim                       |     |
+| `POST`, `DELETE /v1/oauth2/{id}/_claimmap/{claim}/{group}`           | Give members of a group values of an extra claim       |     |
+| `POST /v1/oauth2/{id}/_attr/key_action_rotate`, `key_action_revoke`  | Replace the keys at a time, or revoke one              |     |
+| `POST /v1/oauth2/{id}/_registration/_query`                          | Read dynamic registration policy or grant observations |     |
+| `POST /v1/oauth2/{id}/_registration`                                 | Change dynamic policy or revoke reviewed grants        |     |
 
 - `{id}` is a UUID or name. The `/v1/oauth2` endpoints only accepted a name, which could belong to another client by the
   time that a request arrives. The web client always uses the UUID.
@@ -984,6 +1000,11 @@ A date with a time zone other than UTC is now stored in UTC, as dates from other
   form that the server accepts. The client does not add `mail.example.com:993`, which the server accepts, but takes the
   host for a scheme. The command line tool can add such an address. A server below domain level 1.14 has no such
   setting. That looks the same as not having permission to see it, so the page leaves the card out in both cases.
+- [ADFS compatibility mode](../../integrations/oauth2.md#adfs-compatibility) of a public client is under **Advanced**
+  too. It is off unless somebody turns it on, and the dialog for that says what becomes less secure. The fixed client
+  IDs stay visible while the mode is off, because no other client can have them. While it is on, a resource can also be
+  the UUID of an application, and the server signs with an `RS256` key as well as the usual one. A server below patch
+  level 5 has none of this, so the page leaves the cards out, as it does for a user who can't see them.
 - A user can open the page of a client that they can sign in to. It says which parts they don't have permission to see.
 - A user who can't see groups can still give access to one by its exact name. The server names the groups that a client
   already has.
@@ -1290,8 +1311,8 @@ are improved with each area, and generation can be reconsidered later.
   and the build target. The container build and the default `scripts/run_insecure_dev_server.sh` launch check both paths
   early. With a custom configuration or build options, the script leaves the check to the daemon. The tests in
   `server/testkit` use a small synthetic client, so `cargo test` needs no Node.js.
-- With the `WriteReplicaNoUI` role, the client, `/v1/authorise`, `/oauth2/authorise` and `/oauth2/callback` are not
-  served.
+- With the `WriteReplicaNoUI` role, the client, `/v1/authorise`, `/oauth2/authorise`, `/oauth2/callback` and the pages
+  of `/adfs` are not served.
 - With the `ReadOnlyReplica` role, the client is served as with `WriteReplica`. The server does not refuse changes in
   this role, so the client has nothing to explain. If the role begins to refuse them, the client must state that changes
   are unavailable.

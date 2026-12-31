@@ -75,6 +75,23 @@ To go back to the earlier UI, run the previous version of the server. If it is e
 the authorisation addresses back. If the upgrade also raised the domain level or patch level, follow the rollback steps
 for that change.
 
+## 1.14 Pilot Patch Level 6
+
+Patch level 6 adds [ADFS compatibility](integrations/oauth2.md#adfs-compatibility) for OAuth2 clients at domain level
+1.14 (18). No client has it enabled after the upgrade, and existing clients, grants and tokens continue to work.
+
+Follow the steps for [patch level 4](#114-pilot-patch-level-4) to upgrade and roll back. If you upgrade from before
+patch level 5, one upgrade makes both changes, so also read [its notes](#114-pilot-patch-level-5). Upgrade all replicas
+together, and keep replication paused until then. Don't rely on the server to refuse another patch level: release builds
+do so for changes but not for a full replication refresh, and development builds such as `1.13.0-dev` never do. The
+first start of each replica rebuilds the indexes, which can take a while for a large database. The first replica logs
+`Domain patch level has been raised to 6`. One that gets the patch level by replication first can start without this
+message, and only rebuilds the indexes.
+
+The upgrade gives the built-in OAuth2 administrators access to the attributes `oauth2_rs_adfs_compat` and
+`oauth2_rs_adfs_client_id`. They can then weaken a client, so check who is a member of `idm_oauth2_admins`. The built-in
+access control profile can't be changed.
+
 ## 1.14 Pilot Patch Level 5
 
 Patch level 5 changes how Kanidm [remembers OAuth2 consent](integrations/oauth2.md#remembered-consent). It adds the

@@ -29,6 +29,8 @@ pub const COOKIE_AUTH_SESSION_ID: &str = "auth-session-id";
 pub const COOKIE_LOGIN: &str = "__Host-login";
 /// An OAuth2 authorisation request that the user has not completed yet, of the HTTP API.
 pub const COOKIE_AUTHORISE: &str = "__Host-authorise";
+/// The response to an authorisation request that the browser has to post to the application.
+pub const COOKIE_AUTHORISE_RESPONSE: &str = "__Host-authorise-response";
 pub const COOKIE_BEARER_TOKEN: &str = "bearer";
 
 #[derive(Debug, Serialize, Deserialize, Clone, ToSchema)]

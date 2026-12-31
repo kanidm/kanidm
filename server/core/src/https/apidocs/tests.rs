@@ -47,6 +47,30 @@ fn login_endpoints() {
     assert!(doc["paths"]["/oauth2/callback"]["get"].is_object());
 }
 
+/// The check of all routes finds only one handler in a line, and none with a digit in its name.
+#[test]
+fn adfs_endpoints() {
+    use utoipa::OpenApi;
+
+    let doc = serde_json::to_value(super::ApiDoc::openapi()).unwrap();
+    for (path, method) in [
+        ("/adfs/.well-known/openid-configuration", "get"),
+        ("/adfs/oauth2/.well-known/openid-configuration", "get"),
+        ("/adfs/v2.0/.well-known/openid-configuration", "get"),
+        ("/common/v2.0/.well-known/openid-configuration", "get"),
+        ("/adfs/discovery/keys", "get"),
+        ("/adfs/oauth2/authorize", "get"),
+        ("/adfs/oauth2/authorize", "post"),
+        ("/adfs/oauth2/v2.0/authorize", "get"),
+        ("/adfs/oauth2/v2.0/authorize", "post"),
+        ("/adfs/oauth2/response", "get"),
+        ("/adfs/oauth2/token", "post"),
+        ("/adfs/oauth2/v2.0/token", "post"),
+    ] {
+        assert!(doc["paths"][path][method].is_object(), "{method} {path}");
+    }
+}
+
 /// The web client depends on these parts of the API for OAuth2 authorisation requests.
 #[test]
 fn authorise_endpoints() {

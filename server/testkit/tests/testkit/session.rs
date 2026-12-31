@@ -16,7 +16,7 @@ use crypto_glue::{
 use kanidm_client::{ClientError, KanidmClient, StatusCode};
 use kanidm_proto::{
     constants::KSESSIONID,
-    internal::{ImageValue, COOKIE_AUTHORISE, COOKIE_LOGIN},
+    internal::{ImageValue, COOKIE_AUTHORISE, COOKIE_AUTHORISE_RESPONSE, COOKIE_LOGIN},
     v1::{
         AuthCredential, AuthIssueSession, AuthMech, AuthRequest, AuthResponse, AuthState, AuthStep,
         Entry, UatStatus,
@@ -302,6 +302,8 @@ pub(crate) fn assert_session_cookies_cleared(response: &Response) {
 
     assert_login_cookie(find_cookie(&cookies, COOKIE_LOGIN));
     assert_authorise_cookie(find_cookie(&cookies, COOKIE_AUTHORISE));
+    // The browser may not have posted this yet.
+    find_cookie(&cookies, COOKIE_AUTHORISE_RESPONSE);
 
     let login = find_cookie(&cookies, "auth-session-id");
     assert!(has_attribute(login, "Path=/v1") && is_host_only(login));

@@ -1,5 +1,6 @@
 import { isRefusedScheme } from "@/api/authorise";
 import { parseUrl } from "@/api/url";
+import { parseUuid } from "@/api/uuid";
 
 /** What the server accepts as a scope. */
 const SCOPE = /^[0-9a-zA-Z_]+(?:(?:[:\-.]|:\/\/)[0-9a-zA-Z_]+)*$/;
@@ -67,8 +68,9 @@ export function addressProblem(
   text: string,
   existing: string[],
 ): "invalid" | "fragment" | "exists" | "insecure" | null {
-  // An application on a device can have its own scheme.
-  const url = /^[a-z][a-z0-9+.-]*:\/\S+$/i.test(text) ? parseUrl(text) : null;
+  // An application on a device can have its own scheme, or a URN such as
+  // `urn:ietf:wg:oauth:2.0:oob` if it reads the answer itself.
+  const url = /^(?:[a-z][a-z0-9+.-]*:\/|urn:)\S+$/i.test(text) ? parseUrl(text) : null;
   if (!url || isRefusedScheme(url.protocol)) {
     return "invalid";
   }
@@ -96,18 +98,43 @@ const HOST_NAME =
 const isHostName = (text: string): boolean =>
   HOST_NAME.test(text) && parseUrl(`https://${text}`)?.hostname === text;
 
+/** The address of the home page, which the ADFS endpoints also accept as a resource. */
+export function homeResourceOf(homePage: string | undefined): string | null {
+  const home = parseUrl(homePage ?? "");
+  return home?.protocol === "https:" ? home.origin : null;
+}
+
+/** Whether the ADFS endpoints accept this text with and without a slash at the end. */
+export const hasOtherForm = (address: string): boolean => /^https:\/\/[^/\\?#]+\/?$/i.test(address);
+
+/** The other form of the address of a server, which is the same resource for the ADFS endpoints. */
+export const otherFormOf = (address: string): string =>
+  address.endsWith("/") ? address.slice(0, -1) : `${address}/`;
+
+/** They accept it with or without a slash. */
+export function isHomeResource(address: string, homePage: string | undefined): boolean {
+  const home = homeResourceOf(homePage);
+  return home !== null && [home, otherFormOf(home)].includes(address);
+}
+
 /**
  * Why the server would refuse a resource, or null if it would not. Applications have to send exactly
- * the same text, so this doesn't treat any addresses as equal.
+ * the same text, so this doesn't treat any addresses as equal. The server always accepts the UUID of
+ * an application, but it only works for the ADFS endpoints.
  */
 export function resourceProblem(
   text: string,
   existing: string[],
-): "invalid" | "fragment" | "exists" | null {
+  canBeId = false,
+): "invalid" | "uppercase" | "fragment" | "exists" | null {
   if (text.includes("#")) {
     return "fragment";
   }
-  if (isHostName(text)) {
+  const isId = canBeId && parseUuid(text) !== null;
+  if (isId && text !== text.toLowerCase()) {
+    return "uppercase";
+  }
+  if (isHostName(text) || isId) {
     return existing.includes(text) ? "exists" : null;
   }
   const [, scheme = "", authority, rest = ""] = RESOURCE.exec(text) ?? [];

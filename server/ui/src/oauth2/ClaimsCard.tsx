@@ -17,8 +17,12 @@ import { isUnknown } from "@/administration/membership";
 import { useDialog } from "@/administration/useDialog";
 import { Field, SelectField } from "@/components/Field";
 import { Button } from "@/components/ui/button";
+import { canHaveAdfs } from "@/entry/describe";
 import { GroupField, useGroupCheck } from "./GroupField";
 import { isClaim, isOwnClaim, listOf, valuesIn } from "./values";
+
+/** The server writes these itself in ADFS compatibility mode. */
+const ADFS_CLAIMS = ["oid", "tid", "unique_name", "upn"];
 
 /** What to change. Without a claim or group, the user adds one. */
 type ClaimDialog =
@@ -118,6 +122,7 @@ export function ClaimsCard({ state }: { state: EntryState }) {
           claims={claims}
           claim={dialog.claim}
           group={dialog.group}
+          isAdfs={canHaveAdfs(state.entry)}
           onClose={close}
         />
       )}
@@ -150,12 +155,14 @@ function SetValuesDialog({
   claims,
   claim,
   group: current,
+  isAdfs,
   onClose,
 }: {
   uuid: string;
   claims: Claim[];
   claim: Claim | null;
   group: GroupValues | null;
+  isAdfs: boolean;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -255,7 +262,9 @@ function SetValuesDialog({
             <Field
               {...input}
               label={t("clients.values")}
-              hint={t("clients.valuesHint")}
+              hint={
+                isAdfs && ADFS_CLAIMS.includes(name) ? t("adfs.upnHint") : t("clients.valuesHint")
+              }
               error={problems["values"]}
               name="values"
               value={text}

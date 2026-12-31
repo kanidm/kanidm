@@ -1199,6 +1199,7 @@ mod tests {
                         issued_at,
                         rs_uuid,
                         dynamic: None,
+                        rotated_from: None,
                     },
                 )
             ),

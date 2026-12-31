@@ -8,7 +8,7 @@ import { AddButton, Row, RowsCard, code } from "@/administration/RowsCard";
 import { isUnknown } from "@/administration/membership";
 import type { DialogState } from "@/administration/useDialog";
 import { Button } from "@/components/ui/button";
-import { titleOf } from "@/entry/describe";
+import { canHaveAdfs, titleOf } from "@/entry/describe";
 import { GroupField, useGroupCheck } from "./GroupField";
 import { ScopeFields, USUAL_SCOPES, useScopes } from "./ScopeFields";
 import { listOf } from "./values";
@@ -141,7 +141,12 @@ function SetScopesDialog({
       title={
         current ? t("clients.changeNamed", { name: shortName(current.group.value) }) : texts.title
       }
-      description={current ? texts.changeText : texts.text}
+      description={[
+        current ? texts.changeText : texts.text,
+        isSignIn && canHaveAdfs(client) && t("adfs.scopesText"),
+      ]
+        .filter(Boolean)
+        .join(" ")}
       action={current ? t("actions.save") : texts.action}
       change={() => setScopes(client.uuid, map, current?.group.uuid ?? group.trim(), scopes)}
       done={current ? t("profile.saved") : t("entries.added")}

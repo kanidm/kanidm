@@ -1,6 +1,7 @@
 use super::KeyId;
 use crate::prelude::*;
 use compact_jwt::{compact::JweCompact, jwe::Jwe, Jwk, JwkKeySet, Jws, JwsCompact};
+use crypto_glue::x509::Certificate;
 use smolset::SmolSet;
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -56,6 +57,10 @@ pub trait KeyObjectT {
     ) -> Result<JwsCompact, OperationError>;
 
     fn jws_rs256_jwks(&self) -> Option<JwkKeySet>;
+
+    /// As above, with a self-signed certificate for each key that can sign. `host` names this server
+    /// in these. The certificate of a key is the same on every replica.
+    fn jws_rs256_jwks_x509(&self, host: &str) -> Vec<(Jwk, Option<Certificate>)>;
 
     fn jws_rs256_kid(&self) -> Vec<&KeyId>;
 

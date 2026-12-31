@@ -50,6 +50,7 @@ const HTTPS_CLIENT_CONN_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTPS_CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(60);
 const HTTPS_CLIENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 
+mod adfs;
 mod api_account_request;
 mod api_authorise;
 mod api_login;
@@ -205,12 +206,14 @@ pub async fn create_https_server(
             )
             .merge(api_account_request::route_setup())
             .merge(api_authorise::route_setup())
+            .merge(adfs::authorise_route_setup())
             .merge(web_client::router(&web_client_path)?)
             .route("/", get(|| async { Redirect::to("/ui") })),
         ServerRole::WriteReplicaNoUI => Router::new(),
     };
     let app = Router::new()
         .merge(oauth2::route_setup(state.clone()))
+        .merge(adfs::route_setup())
         .merge(v1_scim::route_setup())
         .merge(v1::route_setup(state.clone()))
         .merge(v1_session::route_setup())

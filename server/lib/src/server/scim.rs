@@ -83,6 +83,8 @@ impl ScimCreateEvent {
                 qs.resolve_scim_json_post(&attr, json_value)
                     .map(|kani_value| (attr, kani_value))
             })
+            // An empty set would be in the presence index.
+            .filter(|result| !matches!(result, Ok((_, values)) if values.is_empty()))
             .collect::<Result<EntryInitNew, _>>()?;
 
         if !classes.is_empty() {
@@ -387,7 +389,9 @@ impl QueryServerWriteTransaction<'_> {
             return Ok(None);
         };
 
-        self.resolve_scim_json(schema_a, value).map(Some)
+        // An empty list unsets the value too. An empty set would still be in the presence index.
+        self.resolve_scim_json(schema_a, value)
+            .map(|values| (!values.is_empty()).then_some(values))
     }
 
     pub(crate) fn resolve_scim_json_post(
