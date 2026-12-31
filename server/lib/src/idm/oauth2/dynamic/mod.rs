@@ -1939,6 +1939,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             }),
             adfs: None,
             lasting: None,
+            replaces: None,
         };
         self.generate_access_token_response(
             o2rs,
@@ -1988,6 +1989,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             }),
             adfs: None,
             lasting: None,
+            replaces: None,
         };
         self.generate_access_token_response(
             o2rs,

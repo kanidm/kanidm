@@ -595,7 +595,8 @@ They differ from the standard endpoints as follows:
   what a form contains.
 - **Several replicas**: If an application refreshes the same grant on two replicas before the first refresh has
   replicated, it can lose its access. People then have to sign in again. Send the requests of one application to the
-  same replica.
+  same replica. If the clocks of replicas differ, the time for which the previous refresh token stays valid can be
+  longer by that difference.
 - **Tokens**: The issuer is `https://idm.example.com/adfs`, and the signature is always `RS256`, whatever algorithm the
   client has otherwise. The audience of the access token is the resource, which is always a string here. The audience of
   the ID token is the client ID from the request.

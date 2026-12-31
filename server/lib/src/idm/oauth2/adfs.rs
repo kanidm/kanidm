@@ -184,8 +184,6 @@ pub struct AdfsKeySet {
 pub(super) struct AdfsCode {
     /// As the application sent it, which can be a fixed ID.
     pub client_id: String,
-    /// The session that the code creates. A code is spent once this exists.
-    pub session_id: Uuid,
 }
 
 /// How to issue tokens for a grant from these endpoints.
@@ -201,12 +199,13 @@ pub(super) enum AdfsRefresh {
     Rotate {
         /// When it was issued.
         iat: i64,
-        /// The same for the current one, and when the stored session expires.
-        current: OffsetDateTime,
+    },
+    /// The current refresh token stays valid.
+    Repeat {
+        issued_at: OffsetDateTime,
+        /// When the stored session expires.
         expires: Option<OffsetDateTime>,
     },
-    /// The current refresh token was issued at this time, and stays valid.
-    Repeat(OffsetDateTime),
 }
 
 /// Does a presented client ID match the one that a code or refresh token was issued to? None is a

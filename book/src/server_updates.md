@@ -86,6 +86,13 @@ for [patch level 6](#114-pilot-patch-level-6). If you upgrade from before patch 
 changes, so also read the notes for each level that you skip. The first replica logs
 `Domain patch level has been raised to 7`.
 
+A server now accepts an authorisation code only once, also for clients that an administrator configured. If such a
+client uses it again before it expires, the session from the first time ends. As always, a service that validates access
+tokens itself can accept one for up to 15 minutes after that. Two replicas that haven't replicated since can both accept
+a code. They then share one session, which ends once a server that knows about both gets a refresh token that is no
+longer valid. If a client got its code before the upgrade and didn't exchange it, the person has to sign in to that
+client again.
+
 The upgrade gives access to these attributes in the built-in profiles:
 
 - OAuth2 administrators can set `oauth2_grant_lifetime` of a client.

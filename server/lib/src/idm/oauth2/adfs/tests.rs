@@ -2391,6 +2391,31 @@ async fn refresh_with_the_first_scopes(idms: &IdmServer, _idms_delayed: &mut Idm
     assert_eq!(second.scope, first.scope);
 }
 
+/// A repeated refresh doesn't change the stored session, so its refresh token can't last longer than
+/// that, even if the configured expiry is longer again.
+#[idm_test]
+async fn repeat_after_the_expiry_changed(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    let (uat, client) = setup(idms).await;
+    let set_expiry = async |expiry| {
+        let changes = vec![
+            Modify::Purged(Attribute::OAuth2RefreshTokenExpiry),
+            Modify::Present(Attribute::OAuth2RefreshTokenExpiry, Value::Uint32(expiry)),
+        ];
+        modify(idms, client, changes).await;
+    };
+    let code = code(idms, &uat, &apple(&[])).await;
+    let grant = code_grant(&code, APPLE_REDIRECT, None);
+    let first = exchange(idms, APPLE_MAIL, grant, at(NOW)).await.unwrap();
+    let refresh = async |ct| exchange(idms, APPLE_MAIL, refresh_grant(&first), at(ct)).await;
+
+    set_expiry(1800).await;
+    let one = refresh(NOW + 60).await.unwrap();
+    assert_eq!(one.refresh_token_expires_in, Some(1800));
+    set_expiry(OAUTH_REFRESH_TOKEN_EXPIRY).await;
+    let two = refresh(NOW + 64).await.unwrap();
+    assert_eq!(two.refresh_token_expires_in, Some(1796));
+}
+
 /// The first refresh can be in the same second as the code, or after the configured expiry became
 /// shorter. The server still has to know which refresh token is the current one.
 #[idm_test]
@@ -2420,9 +2445,7 @@ async fn refresh_is_always_recorded(idms: &IdmServer, _idms_delayed: &mut IdmSer
         let two = refresh(&first, start + 4).await.unwrap();
         let lifetime = expiry.unwrap_or(OAUTH_REFRESH_TOKEN_EXPIRY);
         assert_eq!(one.refresh_token_expires_in, Some(lifetime));
-        // A second refresh within one second is issued in the next one.
-        let delay = if seconds == 0 { 3 } else { 4 };
-        assert_eq!(two.refresh_token_expires_in, Some(lifetime - delay));
+        assert_eq!(two.refresh_token_expires_in, Some(lifetime - 4));
         assert!(is_active(idms, &one, at(start + 5)).await);
         assert_eq!(
             refresh(&first, start + 40).await.unwrap_err(),

@@ -2008,6 +2008,9 @@ mod tests {
         for (winner, loser) in [
             ((until(200), Some(2)), (until(100), Some(1))),
             ((until(200), None), (until(100), Some(1))),
+            // The later refresh, even if the refresh tokens became valid for a shorter time.
+            ((until(100), Some(2)), (until(200), Some(1))),
+            ((until(100), None), (until(200), None)),
             ((revoked, None), (until(200), Some(2))),
         ] {
             let winner_set = session(winner.0.clone(), winner.1, issued_at);

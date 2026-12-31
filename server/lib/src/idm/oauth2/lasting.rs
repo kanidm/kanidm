@@ -26,8 +26,6 @@ pub(super) struct LastingGrant {
     /// No token may be valid after this. None if the session isn't recorded here yet and nothing
     /// else limits the grant, which the next refresh checks again.
     pub end: Option<OffsetDateTime>,
-    /// The issue time of the refresh token that is used. Only present for a refresh.
-    pub replaces: Option<OffsetDateTime>,
 }
 
 impl Oauth2RS {
@@ -90,11 +88,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             .map_err(Oauth2Error::ServerError)?;
         let end =
             self.lasting_grant_end(o2rs, &person, Some(parent_session_id), authorised_at, ct)?;
-        Ok(Some(LastingGrant {
-            authorised_at,
-            end,
-            replaces: None,
-        }))
+        Ok(Some(LastingGrant { authorised_at, end }))
     }
 
     /// The grant that a refresh continues, if it is a lasting one.
@@ -109,11 +103,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             return Ok(None);
         };
         let end = self.lasting_grant_end(o2rs, person, session.parent, authorised_at, ct)?;
-        Ok(Some(LastingGrant {
-            authorised_at,
-            end,
-            replaces: Some(session.issued_at),
-        }))
+        Ok(Some(LastingGrant { authorised_at, end }))
     }
 
     fn lasting_grant_end(

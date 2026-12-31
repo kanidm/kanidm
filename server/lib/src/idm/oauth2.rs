@@ -234,6 +234,9 @@ struct OAuth2SessionContext {
     adfs: Option<AdfsContext>,
     /// Only present for a grant that can outlive the session that approved it.
     lasting: Option<LastingGrant>,
+    /// The issue time of the refresh token that this replaces, or of a later one that is recorded. A
+    /// dynamic grant has its own record of that.
+    replaces: Option<OffsetDateTime>,
 }
 
 // == internal state formats that we encrypt and send.
@@ -321,6 +324,8 @@ struct TokenExchangeCode {
     // key which gives us the assurance that it's the correct combination.
     pub account_uuid: Uuid,
     pub session_id: Uuid,
+    /// The OAuth2 session that the code creates. A code is spent once this exists.
+    oauth2_session_id: Uuid,
 
     pub expiry: u64,
 
@@ -1914,16 +1919,16 @@ impl IdmServerProxyWriteTransaction<'_> {
             resource: consent_req.resource.clone(),
             account_uuid,
             session_id: ident.get_session_id(),
+            oauth2_session_id: Uuid::new_v4(),
             expiry,
             code_challenge: consent_req.code_challenge,
             redirect_uri: consent_req.redirect_uri.clone(),
             scopes: consent_req.scopes.clone(),
             nonce: consent_req.nonce,
             auth_time: ident.last_verified_at(),
-            adfs: consent_req.adfs_client_id.map(|client_id| AdfsCode {
-                client_id,
-                session_id: Uuid::new_v4(),
-            }),
+            adfs: consent_req
+                .adfs_client_id
+                .map(|client_id| AdfsCode { client_id }),
         };
 
         // Encrypt the exchange token
@@ -2083,20 +2088,21 @@ impl IdmServerProxyWriteTransaction<'_> {
             o2rs.select_granted_resource(resources, code_xchg.resource.as_ref())?
         };
 
-        // PKCE stops somebody else from using a code. Without it, a second use of a code must at
-        // least end the access that the first one gave.
-        if let Some(adfs) = &code_xchg.adfs {
-            let is_spent = self
-                .qs_write
-                .internal_search_uuid(code_xchg.account_uuid)
-                .map_err(Oauth2Error::ServerError)?
-                .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
-                .is_some_and(|sessions| sessions.contains_key(&adfs.session_id));
-            if is_spent {
-                security_info!(session_id = %adfs.session_id, "Attempt to reuse a code detected, destroying session");
-                self.revoke_oauth2_session(code_xchg.account_uuid, adfs.session_id)?;
-                return Err(Oauth2Error::InvalidGrant);
-            }
+        // A code works once. We can't tell who used it first, so a second use also ends the access
+        // from the first one, see RFC 6749 section 4.1.2. This comes after the checks of the secret
+        // and the verifier, so that a code alone isn't enough to end the access of somebody. Only an
+        // ADFS client can have neither of these.
+        let session_id = code_xchg.oauth2_session_id;
+        let is_spent = self
+            .qs_write
+            .internal_search_uuid(code_xchg.account_uuid)
+            .map_err(Oauth2Error::ServerError)?
+            .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+            .is_some_and(|sessions| sessions.contains_key(&session_id));
+        if is_spent {
+            security_info!(%session_id, "Attempt to reuse a code detected, destroying session");
+            self.revoke_oauth2_session(code_xchg.account_uuid, session_id)?;
+            return Err(Oauth2Error::InvalidGrant);
         }
 
         /*
@@ -2128,11 +2134,6 @@ impl IdmServerProxyWriteTransaction<'_> {
             authorised_at,
             ct,
         )?;
-        let session_id = code_xchg
-            .adfs
-            .as_ref()
-            .map_or_else(Uuid::new_v4, |adfs| adfs.session_id);
-
         let scopes = code_xchg.scopes;
         let session_ctx = OAuth2SessionContext {
             auth_time: code_xchg.auth_time,
@@ -2146,6 +2147,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 refresh: AdfsRefresh::New,
             }),
             lasting,
+            replaces: None,
         };
 
         self.generate_access_token_response(
@@ -2205,7 +2207,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 exp,
                 uuid,
                 iat,
-                nbf: _,
+                nbf,
                 nonce,
                 auth_time,
                 adfs_client_id: granted_client_id,
@@ -2223,9 +2225,10 @@ impl IdmServerProxyWriteTransaction<'_> {
                 }
 
                 // Check the session is still valid. This call checks the parent session
-                // and the OAuth2 session.
+                // and the OAuth2 session. The time of issue can be a later one than the real one, which
+                // is the start of the validity.
                 let valid = self
-                    .check_oauth2_account_uuid_valid(uuid, session_id, parent_session_id, iat, ct)
+                    .check_oauth2_account_uuid_valid(uuid, session_id, parent_session_id, nbf, ct)
                     .map_err(|_| admin_error!("Account is not valid"));
 
                 let Ok(Some(entry)) = valid else {
@@ -2259,15 +2262,12 @@ impl IdmServerProxyWriteTransaction<'_> {
                 //
                 // Need to think about how to handle this nicely give transactions.
                 let current_iat = oauth2_session.issued_at.unix_timestamp();
+                // Another replica can have issued the token, and this one doesn't know about it yet.
+                let replaces = OffsetDateTime::from_unix_timestamp(iat)
+                    .map_err(|_| Oauth2Error::InvalidRequest)?
+                    .max(oauth2_session.issued_at);
                 let adfs_refresh = if iat >= current_iat {
-                    AdfsRefresh::Rotate {
-                        iat,
-                        current: oauth2_session.issued_at,
-                        expires: match oauth2_session.state {
-                            SessionState::ExpiresAt(expires) => Some(expires),
-                            SessionState::NeverExpires | SessionState::RevokedAt(_) => None,
-                        },
-                    }
+                    AdfsRefresh::Rotate { iat }
                 } else if granted_client_id.is_some()
                     && oauth2_session.rotated_from == Some(iat)
                     && (ct.as_secs() as i64) < current_iat + adfs::REFRESH_GRACE
@@ -2276,7 +2276,10 @@ impl IdmServerProxyWriteTransaction<'_> {
                         ?session_id,
                         "The previous refresh token of an ADFS client was used again within the grace period"
                     );
-                    AdfsRefresh::Repeat(oauth2_session.issued_at)
+                    AdfsRefresh::Repeat {
+                        issued_at: oauth2_session.issued_at,
+                        expires: oauth2_session.state.expires(),
+                    }
                 } else {
                     security_info!(
                         ?session_id,
@@ -2340,6 +2343,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                         refresh: adfs_refresh,
                     }),
                     lasting,
+                    replaces: Some(replaces),
                 };
 
                 self.generate_access_token_response(
@@ -2483,6 +2487,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             dynamic: None,
             adfs: None,
             lasting: None,
+            replaces: None,
         };
 
         self.generate_access_token_response(
@@ -2631,19 +2636,13 @@ impl IdmServerProxyWriteTransaction<'_> {
         let now = ct.as_secs() as i64;
         let odt_now = OffsetDateTime::UNIX_EPOCH + ct;
         let adfs_refresh = session_ctx.adfs.as_ref().map(|adfs| &adfs.refresh);
-        let lasting_replaces = session_ctx
-            .lasting
-            .as_ref()
-            .and_then(|lasting| lasting.replaces);
+        let replaces = session_ctx.replaces;
         // This tells a refresh token from the one that it replaces.
         let refresh_issued_at = match adfs_refresh {
             // A repeated refresh belongs to the one that replaced its token, and gains no time.
-            Some(AdfsRefresh::Repeat(issued_at)) => *issued_at,
+            Some(AdfsRefresh::Repeat { issued_at, .. }) => *issued_at,
             // The times are in seconds, and the clock of another replica can be ahead.
-            Some(AdfsRefresh::Rotate { current, .. }) => {
-                odt_now.max(*current + Duration::from_secs(1))
-            }
-            Some(AdfsRefresh::New) | None => lasting_replaces.map_or(odt_now, |replaced| {
+            _ => replaces.map_or(odt_now, |replaced| {
                 odt_now.max(replaced + Duration::from_secs(1))
             }),
         };
@@ -2665,14 +2664,17 @@ impl IdmServerProxyWriteTransaction<'_> {
         let expires_in = (iat + i64::from(OAUTH2_ACCESS_TOKEN_EXPIRY) - now)
             .try_into()
             .unwrap_or(OAUTH2_ACCESS_TOKEN_EXPIRY);
-        let refresh_expiry =
-            refresh_issued_at.unix_timestamp() + i64::from(o2rs.refresh_token_expiry);
-        if matches!(adfs_refresh, Some(AdfsRefresh::Repeat(_))) && refresh_expiry <= now {
-            security_info!("The tokens of the refresh that this repeats have expired");
-            return Err(Oauth2Error::InvalidGrant);
+        let mut odt_refresh_expiry = odt_ct + Duration::from_secs(o2rs.refresh_token_expiry as u64);
+        if let Some(AdfsRefresh::Repeat { expires, .. }) = adfs_refresh {
+            // The setting can be longer by now, but a repeat doesn't change the stored session.
+            odt_refresh_expiry =
+                expires.map_or(odt_refresh_expiry, |end| end.min(odt_refresh_expiry));
+            if odt_refresh_expiry.unix_timestamp() <= now {
+                security_info!("The tokens of the refresh that this repeats have expired");
+                return Err(Oauth2Error::InvalidGrant);
+            }
         }
-        let odt_refresh_expiry =
-            refresh_issued_at + Duration::from_secs(o2rs.refresh_token_expiry as u64);
+        let refresh_expiry = odt_refresh_expiry.unix_timestamp();
 
         // The isolated key-bound profile has a fixed deadline from approval.
         // Even the final short-lived bearer token must end by that deadline.
@@ -3069,18 +3071,18 @@ impl IdmServerProxyWriteTransaction<'_> {
             id_token,
             refresh_token_expires_in,
         };
-        let (rotated_from, rotated_expires) = match session_ctx.adfs.map(|adfs| adfs.refresh) {
+        let rotated_from = match session_ctx.adfs.map(|adfs| adfs.refresh) {
             // The session already has the values for these tokens. Writing it again would let the
             // grace period continue.
-            Some(AdfsRefresh::Repeat(_)) => return Ok(response),
-            Some(AdfsRefresh::Rotate { iat, expires, .. }) => (Some(iat), expires),
-            Some(AdfsRefresh::New) | None => (None, None),
+            Some(AdfsRefresh::Repeat { .. }) => return Ok(response),
+            Some(AdfsRefresh::Rotate { iat }) => Some(iat),
+            Some(AdfsRefresh::New) | None => None,
         };
 
-        // A stored session is only replaced by one that expires later. For a dynamic grant, or the
-        // refresh of an ADFS client, this write also spends the code or the earlier refresh token,
-        // so it must always apply, even if the configured expiry became shorter. The refresh token
-        // has its own expiry. A lasting grant doesn't need this, as its latest refresh always counts.
+        // The stored session of a dynamic grant is only replaced by one that expires later. This write
+        // also spends the code or the earlier refresh token, so it must always apply, even if the
+        // configured expiry became shorter. The refresh token has its own expiry. Other grants don't
+        // need this, as their latest refresh always counts.
         let is_dynamic_grant = session_ctx.dynamic.is_some();
         let (dynamic, odt_session_expiry) = match session_ctx.dynamic {
             Some(DynamicContext { grant, expires, .. }) => {
@@ -3101,14 +3103,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                     after_current.map_or(token_expiry, |after| after.max(token_expiry)),
                 )
             }
-            None if session_ctx.lasting.is_some() => (None, odt_refresh_expiry),
-            None => {
-                let after_current = rotated_expires.map(|expires| expires + Duration::from_secs(1));
-                (
-                    None,
-                    after_current.map_or(odt_refresh_expiry, |after| after.max(odt_refresh_expiry)),
-                )
-            }
+            None => (None, odt_refresh_expiry),
         };
 
         // Write the session to the db even with the refresh path, we need to do
@@ -3147,19 +3142,27 @@ impl IdmServerProxyWriteTransaction<'_> {
                 Oauth2Error::ServerError(e)
             })?;
 
-        if is_dynamic_grant || rotated_from.is_some() || lasting_replaces.is_some() {
-            let was_applied = self
+        if is_dynamic_grant || replaces.is_some() {
+            let person = self
                 .qs_write
                 .internal_search_uuid(session_ctx.account_uuid)
-                .map_err(Oauth2Error::ServerError)?
+                .map_err(Oauth2Error::ServerError)?;
+            let stored = person
                 .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
-                .and_then(|sessions| sessions.get(&session_id))
-                .is_some_and(|session| {
-                    session.issued_at == refresh_issued_at
-                        && session.rotated_from == rotated_from
-                        && session.dynamic.as_ref().is_some_and(|grant| !grant.pending)
-                            == is_dynamic_grant
-                });
+                .and_then(|sessions| sessions.get(&session_id));
+            // Every change of the person also ends the sessions whose login has expired.
+            if !is_dynamic_grant
+                && stored.is_some_and(|session| matches!(session.state, SessionState::RevokedAt(_)))
+            {
+                security_info!(%session_id, "The session of this grant has ended, refusing to issue tokens");
+                return Err(Oauth2Error::InvalidGrant);
+            }
+            let was_applied = stored.is_some_and(|session| {
+                session.issued_at == refresh_issued_at
+                    && session.rotated_from == rotated_from
+                    && session.dynamic.as_ref().is_some_and(|grant| !grant.pending)
+                        == is_dynamic_grant
+            });
             if !was_applied {
                 error!(%session_id, "The grant wasn't updated, refusing to issue tokens");
                 return Err(Oauth2Error::ServerError(OperationError::InvalidState));
@@ -3634,6 +3637,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 resource,
                 account_uuid,
                 session_id,
+                oauth2_session_id: Uuid::new_v4(),
                 expiry,
                 code_challenge,
                 redirect_uri: auth_req.redirect_uri.clone(),
@@ -8772,6 +8776,96 @@ mod tests {
         assert!(idms_prox_write.commit().is_ok());
     }
 
+    /// Without PKCE, only the secret of the client protects a code. It still works once, and nobody
+    /// can end the access without the secret.
+    #[idm_test]
+    async fn test_idm_oauth2_code_reuse_invalidates_session(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let (secret, _uat, ident, _) =
+            setup_oauth2_resource_server_basic(idms, ct, false, false).await;
+
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
+        let auth_req = AuthorisationRequest {
+            response_type: ResponseType::Code,
+            response_mode: None,
+            client_id: "test_resource_server".to_string(),
+            state: None,
+            pkce_request: None,
+            redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
+            scope: btreeset![OAUTH2_SCOPE_OPENID.to_string()],
+            nonce: None,
+            oidc_ext: Default::default(),
+            max_age: None,
+            ui_locales: Default::default(),
+            prompt: Default::default(),
+            unknown_keys: Default::default(),
+        };
+        let AuthoriseResponse::ConsentRequested { consent_token, .. } = idms_prox_read
+            .check_oauth2_authorisation(
+                Some(&ident),
+                &auth_req,
+                &AuthorisationRequestContext::default(),
+                ct,
+            )
+            .expect("OAuth2 authorisation failed")
+        else {
+            unreachable!();
+        };
+        drop(idms_prox_read);
+
+        let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+        let permit_success = idms_prox_write
+            .check_oauth2_authorise_permit(&ident, &consent_token, ct)
+            .expect("Failed to perform OAuth2 permit");
+        idms_prox_write.commit().unwrap();
+
+        let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
+            code: permit_success.code,
+            redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
+            code_verifier: None,
+        }
+        .into();
+        let session_states = async || {
+            let mut idms_prox_read = idms.proxy_read().await.unwrap();
+            let entry = idms_prox_read
+                .qs_read
+                .internal_search_uuid(UUID_TESTPERSON_1)
+                .unwrap();
+            entry
+                .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+                .into_iter()
+                .flat_map(|sessions| sessions.values())
+                .map(|session| session.state.clone())
+                .collect::<Vec<_>>()
+        };
+
+        for (seconds, secret, error, is_revoked) in [
+            (0, secret.as_str(), None, false),
+            (1, "12345", Some(Oauth2Error::AuthenticationRequired), false),
+            (2, secret.as_str(), Some(Oauth2Error::InvalidGrant), true),
+            (3, secret.as_str(), Some(Oauth2Error::InvalidGrant), true),
+        ] {
+            let ct = ct + Duration::from_secs(seconds);
+            let client_authz = ClientAuthInfo::encode_basic("test_resource_server", secret);
+            let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+            let result = idms_prox_write.check_oauth2_token_exchange(&client_authz, &token_req, ct);
+            assert_eq!(result.err(), error);
+            idms_prox_write.commit().unwrap();
+
+            let states = session_states().await;
+            assert_eq!(states.len(), 1);
+            assert_eq!(
+                matches!(states[0], SessionState::RevokedAt(_)),
+                is_revoked,
+                "after {seconds} seconds"
+            );
+        }
+    }
+
     // Test session divergence. This means that we have to:
     // access + refresh 1
     // use refresh 1 -> access + refresh 2 // don't commit this txn.
@@ -9851,6 +9945,7 @@ mod tests {
                         access_resource: None,
                         adfs: None,
                         lasting: None,
+                        replaces: None,
                     },
                 )
                 .unwrap();

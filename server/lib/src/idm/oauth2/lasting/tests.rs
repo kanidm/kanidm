@@ -161,20 +161,17 @@ impl<'a> Test<'a> {
 
     /// Approve the application with the current session. It uses the code at this time.
     async fn approve(&self, endpoints: Endpoints, used: u64) -> AccessTokenResponse {
+        let code = self.approve_code(endpoints).await;
+        self.use_code(endpoints, &code, used).await.unwrap()
+    }
+
+    /// Approve the application with the current session, and get the code and the verifier for it.
+    async fn approve_code(&self, endpoints: Endpoints) -> (String, Option<String>) {
         let uat = self.uat();
         self.change_person(NOW, vec![Modify::Purged(Attribute::OAuth2Consent)])
             .await;
         match endpoints {
-            Adfs => {
-                let code = code(self.idms, &uat, &apple(&[])).await;
-                exchange(
-                    self.idms,
-                    APPLE_MAIL,
-                    code_grant(&code, APPLE_REDIRECT, None),
-                    at(used),
-                )
-                .await
-            }
+            Adfs => (code(self.idms, &uat, &apple(&[])).await, None),
             Standard => {
                 let (transaction, secret) = Self::request();
                 let (_, _, location) = consent(self.idms, &uat, &transaction).await;
@@ -182,16 +179,23 @@ impl<'a> Test<'a> {
                     .query_pairs()
                     .find_map(|(key, value)| (key == "code").then(|| value.into_owned()))
                     .unwrap();
-                standard_exchange(
-                    self.idms,
-                    "test_resource_server",
-                    code_grant(&code, REDIRECT, Some(secret.verifier())),
-                    at(used),
-                )
-                .await
+                (code, Some(secret.verifier().to_string()))
             }
         }
-        .unwrap()
+    }
+
+    async fn use_code(
+        &self,
+        endpoints: Endpoints,
+        (code, verifier): &(String, Option<String>),
+        ct: u64,
+    ) -> Result<AccessTokenResponse, Oauth2Error> {
+        let redirect = match endpoints {
+            Adfs => APPLE_REDIRECT,
+            Standard => REDIRECT,
+        };
+        let grant = code_grant(code, redirect, verifier.as_deref());
+        self.token(endpoints, grant, ct).await
     }
 
     async fn refresh(
@@ -200,7 +204,15 @@ impl<'a> Test<'a> {
         tokens: &AccessTokenResponse,
         ct: u64,
     ) -> Result<AccessTokenResponse, Oauth2Error> {
-        let grant = refresh_grant(tokens);
+        self.token(endpoints, refresh_grant(tokens), ct).await
+    }
+
+    async fn token(
+        &self,
+        endpoints: Endpoints,
+        grant: GrantTypeReq,
+        ct: u64,
+    ) -> Result<AccessTokenResponse, Oauth2Error> {
         match endpoints {
             Adfs => exchange(self.idms, APPLE_MAIL, grant, at(ct)).await,
             Standard => standard_exchange(self.idms, "test_resource_server", grant, at(ct)).await,
@@ -760,23 +772,23 @@ async fn changed_credential(idms: &IdmServer, _idms_delayed: &mut IdmServerDelay
 /// limits became shorter in between.
 #[idm_test]
 async fn reuse_is_detected(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
-    let test = Test::new(idms, Some(30 * DAY), Some(90 * DAY)).await;
+    let lasting = Some(30 * DAY);
+    let test = Test::new(idms, lasting, Some(90 * DAY)).await;
     for endpoints in [Standard, Adfs] {
-        for (seconds, idle) in [
-            (0, 365 * DAY),
-            (60, 365 * DAY),
-            (5 * DAY, 365 * DAY),
-            (0, HOUR),
-            (60, HOUR),
+        for (lifetime, seconds, idle) in [
+            (lasting, 0, 365 * DAY),
+            (lasting, 60, 365 * DAY),
+            (lasting, 5 * DAY, 365 * DAY),
+            (lasting, 0, HOUR),
+            (lasting, 60, HOUR),
+            (None, 0, 365 * DAY),
+            (None, 60, 365 * DAY),
+            (None, 0, HOUR),
+            (None, 60, HOUR),
         ] {
-            modify(
-                idms,
-                test.client,
-                client_settings(Some(30 * DAY), 365 * DAY),
-            )
-            .await;
+            modify(idms, test.client, client_settings(lifetime, 365 * DAY)).await;
             let first = test.sign_in(endpoints).await;
-            modify(idms, test.client, client_settings(Some(30 * DAY), idle)).await;
+            modify(idms, test.client, client_settings(lifetime, idle)).await;
             let second = test
                 .refresh(endpoints, &first, NOW + seconds)
                 .await
@@ -795,20 +807,221 @@ async fn reuse_is_detected(idms: &IdmServer, _idms_delayed: &mut IdmServerDelaye
     }
 }
 
-/// A code from the ADFS endpoints still works once, and using it again ends the grant.
+/// The clock of another replica can be behind. The refresh there still counts as the later one.
+#[idm_test]
+async fn refresh_with_a_clock_behind(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    let lasting = Some(30 * DAY);
+    let test = Test::new(idms, lasting, Some(90 * DAY)).await;
+    for endpoints in [Standard, Adfs] {
+        for lifetime in [None, lasting] {
+            for idle in [DAY, 2 * DAY, HOUR] {
+                modify(idms, test.client, client_settings(lifetime, DAY)).await;
+                let first = test.sign_in(endpoints).await;
+                let second = test.refresh(endpoints, &first, NOW + 60).await.unwrap();
+                modify(idms, test.client, client_settings(lifetime, idle)).await;
+                let third = test.refresh(endpoints, &second, NOW + 50).await.unwrap();
+                let fourth = test.refresh(endpoints, &third, NOW + 120).await.unwrap();
+                test.assert_ended(endpoints, &second, NOW + 121).await;
+                test.assert_ended(endpoints, &fourth, NOW + 122).await;
+            }
+        }
+    }
+}
+
+/// A refresh on a replica that doesn't know about the last one, and has a clock that is behind. The
+/// client only ever has one refresh token, and it has to stay valid.
+#[idm_test]
+async fn refresh_on_replicas_in_turn(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    refresh_on_replicas_in_turn_with(idms, None).await;
+}
+
+#[idm_test]
+async fn refresh_on_replicas_in_turn_lasting(
+    idms: &IdmServer,
+    _idms_delayed: &mut IdmServerDelayed,
+) {
+    refresh_on_replicas_in_turn_with(idms, Some(30 * DAY)).await;
+}
+
+async fn refresh_on_replicas_in_turn_with(idms: &IdmServer, lifetime: Option<u64>) {
+    let (replica, _delayed, _audit) = setup_idm_test(TestConfiguration::default()).await;
+    let test = Test::new(idms, lifetime, Some(90 * DAY)).await;
+    let on_replica = Test {
+        idms: &replica,
+        client: test.client,
+        uat: Mutex::new(test.uat()),
+    };
+    let mut grants = [
+        (Standard, test.approve(Standard, NOW).await),
+        (Adfs, test.approve(Adfs, NOW).await),
+    ];
+    copy_to(idms, &replica, NOW + 1).await;
+
+    for (endpoints, tokens) in &mut grants {
+        *tokens = test.refresh(*endpoints, tokens, NOW + 60).await.unwrap();
+        *tokens = on_replica
+            .refresh(*endpoints, tokens, NOW + 50)
+            .await
+            .unwrap();
+    }
+    let sessions = async |test: &Test<'_>| {
+        test.person()
+            .await
+            .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+            .cloned()
+            .unwrap()
+    };
+    let latest = sessions(&on_replica).await;
+    replicate(idms, &replica, NOW + 70).await;
+    replicate(&replica, idms, NOW + 71).await;
+    assert_eq!(sessions(&on_replica).await, latest);
+    assert_eq!(sessions(&test).await, latest);
+    for (endpoints, tokens) in &grants {
+        let tokens = test.refresh(*endpoints, tokens, NOW + 120).await.unwrap();
+        assert!(is_active(idms, &tokens, at(NOW + 121)).await);
+    }
+}
+
+/// The refresh itself can be the first change of the person after the login has expired.
+#[idm_test]
+async fn refresh_after_the_login_expired(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    let test = Test::new(idms, None, Some(90 * DAY)).await;
+    for endpoints in [Standard, Adfs] {
+        let tokens = test.sign_in(endpoints).await;
+        test.assert_ended(endpoints, &tokens, LOGIN_END).await;
+        // This is saved, although the client got an error.
+        let person = test.person().await;
+        let sessions = person
+            .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+            .unwrap();
+        assert!(sessions
+            .values()
+            .all(|session| matches!(session.state, SessionState::RevokedAt(_))));
+    }
+}
+
+/// A code works once, and using it again ends the grant.
 #[idm_test]
 async fn code_reuse_is_detected(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
-    let test = Test::new(idms, Some(30 * DAY), Some(90 * DAY)).await;
-    let code = code(idms, &test.uat(), &apple(&[])).await;
-    let grant = || code_grant(&code, APPLE_REDIRECT, None);
-    let tokens = exchange(idms, APPLE_MAIL, grant(), at(NOW)).await.unwrap();
-    assert_eq!(
-        exchange(idms, APPLE_MAIL, grant(), at(NOW + 1))
+    let test = Test::new(idms, None, Some(90 * DAY)).await;
+    for lifetime in [None, Some(30 * DAY)] {
+        modify(idms, test.client, client_settings(lifetime, 365 * DAY)).await;
+        for endpoints in [Standard, Adfs] {
+            let other = test.sign_in(endpoints).await;
+            let code = test.approve_code(endpoints).await;
+            let tokens = test.use_code(endpoints, &code, NOW).await.unwrap();
+            // It doesn't matter whether the client has used the refresh token since.
+            let tokens = test.refresh(endpoints, &tokens, NOW + 1).await.unwrap();
+
+            // Without the verifier, nobody can end the grant either.
+            if endpoints == Standard {
+                for verifier in [None, Some(PkceS256Secret::default().verifier().to_string())] {
+                    let stolen = (code.0.clone(), verifier);
+                    assert!(test.use_code(endpoints, &stolen, NOW + 2).await.is_err());
+                }
+            }
+            assert!(is_active(idms, &tokens, at(NOW + 3)).await);
+
+            for seconds in [4, 5] {
+                assert_eq!(
+                    test.use_code(endpoints, &code, NOW + seconds)
+                        .await
+                        .unwrap_err(),
+                    Oauth2Error::InvalidGrant,
+                    "{endpoints:?} {lifetime:?}"
+                );
+            }
+            assert!(!is_active(idms, &tokens, at(NOW + 6)).await);
+            test.assert_ended(endpoints, &tokens, NOW + 6).await;
+            // The other grant of the same login has nothing to do with it.
+            assert!(test.refresh(endpoints, &other, NOW + 7).await.is_ok());
+        }
+    }
+}
+
+/// Two replicas can't know that both of them accepted a code. They have the same session for it, so
+/// after replication it ends once somebody uses a refresh token that isn't the latest. If both were in
+/// the same second, they stay equal until the next refresh.
+#[idm_test]
+async fn code_reuse_on_replicas(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    code_reuse_on_replicas_with(idms, None, 3, false).await;
+}
+
+#[idm_test]
+async fn code_reuse_on_replicas_lasting(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    code_reuse_on_replicas_with(idms, Some(30 * DAY), 3, false).await;
+}
+
+#[idm_test]
+async fn code_reuse_on_replicas_same_second(
+    idms: &IdmServer,
+    _idms_delayed: &mut IdmServerDelayed,
+) {
+    code_reuse_on_replicas_with(idms, None, 2, false).await;
+}
+
+/// The same if both were also used for a refresh before that.
+#[idm_test]
+async fn code_reuse_on_replicas_refreshed(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    code_reuse_on_replicas_with(idms, None, 3, true).await;
+}
+
+async fn code_reuse_on_replicas_with(
+    idms: &IdmServer,
+    lifetime: Option<u64>,
+    second_use: u64,
+    refresh_before: bool,
+) {
+    let (replica, _delayed, _audit) = setup_idm_test(TestConfiguration::default()).await;
+    let test = Test::new(idms, lifetime, Some(90 * DAY)).await;
+    let on_replica = Test {
+        idms: &replica,
+        client: test.client,
+        uat: Mutex::new(test.uat()),
+    };
+    let codes = [
+        (Standard, test.approve_code(Standard).await),
+        (Adfs, test.approve_code(Adfs).await),
+    ];
+    copy_to(idms, &replica, NOW + 1).await;
+
+    let mut grants = Vec::new();
+    for (endpoints, code) in &codes {
+        let mut first = test.use_code(*endpoints, code, NOW + 2).await.unwrap();
+        let mut second = on_replica
+            .use_code(*endpoints, code, NOW + second_use)
             .await
-            .unwrap_err(),
-        Oauth2Error::InvalidGrant
-    );
-    test.assert_ended(Adfs, &tokens, NOW + 2).await;
+            .unwrap();
+        if refresh_before {
+            first = test.refresh(*endpoints, &first, NOW + 5).await.unwrap();
+            second = on_replica
+                .refresh(*endpoints, &second, NOW + 7)
+                .await
+                .unwrap();
+        }
+        grants.push((*endpoints, first, second));
+    }
+    replicate(idms, &replica, NOW + 10).await;
+    replicate(&replica, idms, NOW + 11).await;
+    let sessions = async |test: &Test<'_>| {
+        test.person()
+            .await
+            .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+            .cloned()
+            .unwrap()
+    };
+    let merged = sessions(&test).await;
+    assert_eq!(merged, sessions(&on_replica).await);
+    assert_eq!(merged.len(), codes.len());
+    assert!(merged
+        .values()
+        .all(|session| session.authorised_at.is_some() == lifetime.is_some()));
+
+    for (endpoints, first, second) in &grants {
+        let second = test.refresh(*endpoints, second, NOW + 60).await.unwrap();
+        test.assert_ended(*endpoints, first, NOW + 120).await;
+        test.assert_ended(*endpoints, &second, NOW + 121).await;
+    }
 }
 
 /// A grant can't keep access that came from a group that the person has left.
@@ -1008,6 +1221,41 @@ async fn lost_login(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
         (Standard, test.approve(Standard, NOW).await),
         (Adfs, test.approve(Adfs, NOW).await),
     ];
+    lose_login(&test).await;
+
+    let mut latest = Vec::new();
+    for (endpoints, mut tokens) in grants {
+        for minute in [2, 4] {
+            tokens = test
+                .refresh(endpoints, &tokens, NOW + minute * 60)
+                .await
+                .unwrap();
+        }
+        latest.push((endpoints, tokens));
+    }
+    for (endpoints, tokens) in &latest {
+        test.assert_ended(*endpoints, tokens, NOW + 6 * 60).await;
+    }
+}
+
+/// A refresh in the same second is issued in the next one, which must not give more time to a grant
+/// without a login.
+#[idm_test]
+async fn lost_login_after_a_refresh(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    let test = Test::new(idms, None, Some(DAY)).await;
+    let mut grants = Vec::new();
+    for endpoints in [Standard, Adfs] {
+        let tokens = test.approve(endpoints, NOW).await;
+        let tokens = test.refresh(endpoints, &tokens, NOW).await.unwrap();
+        grants.push((endpoints, tokens));
+    }
+    lose_login(&test).await;
+    for (endpoints, tokens) in &grants {
+        test.assert_ended(*endpoints, tokens, NOW + 5 * 60).await;
+    }
+}
+
+async fn lose_login(test: &Test<'_>) {
     let person = test.person().await;
     let logins = person
         .get_ava_as_session_map(Attribute::UserAuthTokenSession)
@@ -1026,20 +1274,6 @@ async fn lost_login(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
     // The next change removes the oldest ones.
     test.touch(NOW + 61).await;
     assert_eq!(test.login_state().await, None);
-
-    let mut latest = Vec::new();
-    for (endpoints, mut tokens) in grants {
-        for minute in [2, 4] {
-            tokens = test
-                .refresh(endpoints, &tokens, NOW + minute * 60)
-                .await
-                .unwrap();
-        }
-        latest.push((endpoints, tokens));
-    }
-    for (endpoints, tokens) in &latest {
-        test.assert_ended(*endpoints, tokens, NOW + 6 * 60).await;
-    }
 }
 
 /// Refreshes on two replicas at once. The latest one counts, however often each of them had one.

@@ -326,6 +326,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                         }),
                         adfs: None,
                         lasting: None,
+                        replaces: None,
                     },
                 )
                 .map_err(Into::into)

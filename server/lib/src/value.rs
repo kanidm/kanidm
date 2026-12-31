@@ -1382,12 +1382,13 @@ pub struct OAuth2Session {
 
 impl OAuth2Session {
     /// Whether this record of a session replaces another one of the same session. A revoked one
-    /// always wins. Otherwise the later expiry does, but the expiry of a session that can outlive its
-    /// parent doesn't move once it reaches the end of the grant, so there the later refresh wins.
+    /// always wins. Otherwise the later refresh does. Its expiry can be the earlier one, if the
+    /// settings of the client became shorter or the grant has a fixed end. A dynamic grant always gets
+    /// a later expiry instead, as it can be the final use that has to win.
     pub fn supersedes(&self, other: &Self) -> bool {
         let is_revoked = |session: &Self| matches!(session.state, SessionState::RevokedAt(_));
-        if self.authorised_at.is_some()
-            && other.authorised_at.is_some()
+        if self.dynamic.is_none()
+            && other.dynamic.is_none()
             && !is_revoked(self)
             && !is_revoked(other)
         {
