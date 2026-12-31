@@ -456,17 +456,24 @@
   },
   "consent": {
     "account": "You're signed in as {{user}}",
+    "addresses_one": "{{count}} address",
+    "addresses_other": "{{count}} addresses",
     "changed": "Something changed while this page was open. Check the details, then continue.",
     "continuing": "Continuing…",
     "email": "Your email address",
     "groups": "The groups you're in",
     "later": "If it asks for anything you haven't approved, you'll be asked again.",
     "name": "Your name and username",
-    "other": "It also asked for:",
-    "resource": "It will use this access at:",
-    "seen": "{{app}} will be able to see:",
+    "other": "It also asked for",
+    "resource": "It will use this access at",
+    "scopes_one": "{{count}} other permission",
+    "scopes_other": "{{count}} other permissions",
+    "scopesAndAddresses": "{{scopes}} and {{addresses}}",
+    "seen": "{{app}} will be able to see",
     "sshKeys": "Your SSH public keys",
-    "title": "Continue to {{app}}?"
+    "title": "Continue to {{app}}?",
+    "usedAt_one": "Used at {{count}} address",
+    "usedAt_other": "Used at {{count}} addresses"
   },
   "credentials": {
     "backupCodes": {
@@ -658,7 +665,7 @@
     "deny": "Deny access",
     "label": "App name",
     "noBackground": "It gets access for a short time. Then it has to ask you again.",
-    "seen": "The app will be able to see:",
+    "seen": "The app will be able to see",
     "title": "Allow an unverified app to access {{service}}?",
     "warning": "No administrator added this app. Only allow access if you opened it yourself and trust it."
   },

@@ -1,8 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import type { SeenItem } from "@/api/authorise";
 import type { AuthoriseFlow, AuthoriseState, LoginStep, Step } from "@/authorise/AuthoriseFlow";
+import { RequestedAccess } from "@/authorise/RequestedAccess";
 import { AccountCheck, useAuthorise } from "@/authorise/useAuthorise";
 import { Card } from "@/components/Card";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,6 @@ import { useSite } from "@/layout/SiteLogo";
 import { WithOperationId } from "@/layout/errorText";
 import { SignIn } from "@/login/SignIn";
 import { VerifyIdentity } from "@/login/VerifyIdentity";
-import { listOf } from "@/oauth2/values";
 import { accountOf, refreshSession, siteQuery } from "@/session/queries";
 import { ErrorPage } from "./ErrorPage";
 
@@ -169,58 +168,6 @@ function Login({ tx, flow, state, step }: StepProps<LoginStep["name"]> & { tx: s
   );
 }
 
-/** What the application can see, and the names of the scopes that this client doesn't know. */
-function Access({
-  title,
-  seen,
-  email = null,
-  other,
-  resources,
-  later,
-}: {
-  title: string;
-  seen: SeenItem[];
-  email?: string | null;
-  other: string[];
-  resources: string[];
-  later: string;
-}) {
-  const { t } = useTranslation();
-  const names: Record<SeenItem, string> = {
-    name: t("consent.name"),
-    email: t("consent.email"),
-    groups: t("consent.groups"),
-    sshKeys: t("consent.sshKeys"),
-  };
-  return (
-    <div className="flex flex-col gap-2 wrap-anywhere">
-      <p>{title}</p>
-      <ul className="flex flex-col gap-2 rounded-md bg-secondary px-4 py-3.5">
-        {seen.map((item) => (
-          <li key={item}>
-            {names[item]}
-            {item === "email" && email && <span className="text-muted-foreground"> {email}</span>}
-          </li>
-        ))}
-      </ul>
-      {other.length > 0 && (
-        <p>
-          {t("consent.other")} <span className="font-mono text-sm">{other.join(", ")}</span>
-        </p>
-      )}
-      {resources.length > 0 && (
-        <p>
-          {t("consent.resource")}{" "}
-          <bdi dir="ltr" className="font-mono text-sm">
-            {listOf(resources)}
-          </bdi>
-        </p>
-      )}
-      <p className="text-muted-foreground">{later}</p>
-    </div>
-  );
-}
-
 /** No administrator knows this application, so nothing that it says about itself is confirmed. */
 function UnverifiedApp({ step }: Pick<StepProps<"dynamic_consent">, "step">) {
   const { t } = useTranslation();
@@ -279,31 +226,23 @@ function Consent({ flow, state, step }: StepProps<"consent" | "dynamic_consent">
       </div>
       {note?.kind === "changed" && <Note>{t("consent.changed")}</Note>}
       {note?.kind === "error" && <ErrorNote error={note.error} />}
-      {dynamic ? (
-        <>
-          <UnverifiedApp step={step} />
-          <Access
-            title={t("dynamicConsent.seen")}
-            seen={step.seen}
-            other={step.other}
-            resources={step.resources}
-            later={
-              step.backgroundAccess
-                ? t("dynamicConsent.background")
-                : t("dynamicConsent.noBackground")
-            }
-          />
-        </>
-      ) : (
-        <Access
-          title={t("consent.seen", { app })}
-          seen={step.seen}
-          email={step.email}
-          other={step.other}
-          resources={step.resources}
-          later={t("consent.later")}
-        />
-      )}
+      {dynamic && <UnverifiedApp step={step} />}
+      <RequestedAccess
+        title={dynamic ? t("dynamicConsent.seen") : t("consent.seen", { app })}
+        seen={step.seen}
+        email={dynamic ? null : step.email}
+        other={step.other}
+        resources={step.resources}
+        // Nobody has checked what this app asks for, or it isn't what the user saw before.
+        isOpenAtFirst={dynamic || note?.kind === "changed"}
+      />
+      <p className="text-muted-foreground">
+        {!dynamic
+          ? t("consent.later")
+          : step.backgroundAccess
+            ? t("dynamicConsent.background")
+            : t("dynamicConsent.noBackground")}
+      </p>
       <div className="flex flex-col gap-2.5">
         <Button
           focusableWhenDisabled
