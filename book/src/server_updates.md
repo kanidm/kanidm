@@ -104,8 +104,8 @@ for [patch level 6](#114-pilot-patch-level-6). If you upgrade from before patch 
 changes, so also read the notes for each level that you skip. The first replica logs
 `Domain patch level has been raised to 8`.
 
-Existing sessions and tokens continue to work. The server only records what it needs for this when a client that has
-the setting gets new tokens.
+Existing sessions and tokens continue to work. The server only records what it needs for this when a client that has the
+setting gets new tokens.
 
 The upgrade gives the built-in OAuth2 administrators access to the attribute `oauth2_refresh_token_reuse`. They can then
 make it harder to detect a stolen refresh token, so check who is a member of `idm_oauth2_admins`.
@@ -191,10 +191,9 @@ audience. Grants without an explicit resource keep the default audience.
    authorization-code flow, obtain a fresh grant with `resource` in the authorization request. Confirm the allowlist has
    replicated and check the expected token audience against each issuer that will serve the client.
 
-To roll back, [restore each pre-upgrade backup](backup_and_restore.md) with the build that created it.
-Logical backups are checked against the
-package's major and minor version (`1.13` for `1.13.0-dev`, `1.14` for `1.14.0-rc.1`). Builds with matching package
-versions can have different schemas. On replicas that served dynamic registration, complete
+To roll back, [restore each pre-upgrade backup](backup_and_restore.md) with the build that created it. Logical backups
+are checked against the package's major and minor version (`1.13` for `1.13.0-dev`, `1.14` for `1.14.0-rc.1`). Builds
+with matching package versions can have different schemas. On replicas that served dynamic registration, complete
 [DCR recovery](backup_and_restore.md#dcr-recovery-after-restore-or-a-physical-copy) before reopening DCR traffic.
 
 ### Host Names and Several Resources

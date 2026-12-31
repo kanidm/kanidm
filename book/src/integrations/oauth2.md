@@ -388,8 +388,8 @@ example, use `imaps://mail.example.com:993`. The string `mail.example.com:993` i
 is `mail.example.com`. It has no host and will never match the IMAPS endpoint. Use fragment-free URIs without user
 information. A query is permitted when part of the resource identifier. Configure each additional endpoint identifier
 explicitly, including separate submission or other mail services when the client requests them. The setting is
-independent of redirect URLs and scope mappings. For protocols such as IMAP, some mail clients ask for a [host
-name](#mail-servers) instead of a URI.
+independent of redirect URLs and scope mappings. For protocols such as IMAP, some mail clients ask for a
+[host name](#mail-servers) instead of a URI.
 
 An explicit resource indicator that a manually configured client previously sent without effect now requires an
 allowlist entry. Follow the [1.14 pilot upgrade steps](../server_updates.md#114-pilot-patch-level-4) before reopening
@@ -436,22 +436,22 @@ with DPoP. Its refresh token isn't renewed, and ends at a fixed time after the a
 removal can also be valid for the resource again until they expire.
 
 To revoke a manually configured client's OAuth2 session, send an unexpired access or refresh token from that session as
-a form field named `token` in a `POST` to the discovery document's `revocation_endpoint` (`/oauth2/token/revoke`).
-Send the request to a replica known to hold that session. Repeat for each affected session. With permission to
-read the person's OAuth2 sessions, use `GET /v1/person/{id}/_oauth2_sessions?include_inactive=true`
-and check the matching session's `revoked` timestamp. Let the change replicate before re-adding the URI.
-Manual sessions do not list the resource URI, so use the session ID to identify the record. Neither a successful
-HTTP response nor inactive introspection while the URI is absent proves that the revocation was recorded.
+a form field named `token` in a `POST` to the discovery document's `revocation_endpoint` (`/oauth2/token/revoke`). Send
+the request to a replica known to hold that session. Repeat for each affected session. With permission to read the
+person's OAuth2 sessions, use `GET /v1/person/{id}/_oauth2_sessions?include_inactive=true` and check the matching
+session's `revoked` timestamp. Let the change replicate before re-adding the URI. Manual sessions do not list the
+resource URI, so use the session ID to identify the record. Neither a successful HTTP response nor inactive
+introspection while the URI is absent proves that the revocation was recorded.
 
-If you cannot verify revocation, keep the URI removed until all affected tokens expire, including refresh tokens
-with client-specific lifetimes. Start the wait once all issuing replicas have applied the removal. Also let any
-pending consent requests and authorization codes for that resource expire before re-adding the URI.
+If you cannot verify revocation, keep the URI removed until all affected tokens expire, including refresh tokens with
+client-specific lifetimes. Start the wait once all issuing replicas have applied the removal. Also let any pending
+consent requests and authorization codes for that resource expire before re-adding the URI.
 
 The equivalent administrative API appends or removes a JSON array of strings using `POST` or `DELETE` on
 `/v1/oauth2/{name}/_attr/oauth2_rs_resource_indicators`.
 
-An explicit remigration that reapplies the built-in OAuth2 administration profiles restores their
-resource indicator permissions.
+An explicit remigration that reapplies the built-in OAuth2 administration profiles restores their resource indicator
+permissions.
 
 ### Mail servers
 
@@ -500,10 +500,9 @@ kanidm system oauth2 prefer-spn-username <client name>
 
 ## Extended Options for Legacy Clients
 
-Not all clients support modern standards like PKCE or ECDSA. In these situations it may be necessary to disable or
-alter these settings on a per-client basis. Changing these on one client will not affect others. These settings
-are explained in detail in
-[our FAQ](../frequently_asked_questions.html#oauth2)
+Not all clients support modern standards like PKCE or ECDSA. In these situations it may be necessary to disable or alter
+these settings on a per-client basis. Changing these on one client will not affect others. These settings are explained
+in detail in [our FAQ](../frequently_asked_questions.html#oauth2)
 
 > [!WARNING]
 >
@@ -709,9 +708,9 @@ it needs is from published reports.
 
 ## Keeping People Signed In
 
-A client loses access when the login session ends with which the person signed in to it, which is after a day by default.
-People then have to sign in again. On domain level 1.14, you can let some clients keep access for longer, such as mail
-on a phone or a desktop, without longer sessions in the browser. This needs three settings:
+A client loses access when the login session ends with which the person signed in to it, which is after a day by
+default. People then have to sign in again. On domain level 1.14, you can let some clients keep access for longer, such
+as mail on a phone or a desktop, without longer sessions in the browser. This needs three settings:
 
 ```bash
 # How long people stay signed in to this client, here 90 days.
@@ -799,8 +798,8 @@ A client that presents an old token within this time gets the current refresh to
 - If two replicas can't replicate and the client uses both, the use on one of them can be missed. An old token can then
   work for longer or for less time, by up to the time that they were apart.
 
-The server logs each old token that it accepts because of this setting, with the person, the client, the
-session and how old the token is.
+The server logs each old token that it accepts because of this setting, with the person, the client, the session and how
+old the token is.
 
 > [!WARNING]
 >
@@ -976,13 +975,13 @@ returns `interaction_required` instead of asking.
 
 Kanidm can only skip the question if the redirect address or a secret proves which application it is:
 
-| Client                                                       | Consent is remembered                                   |
-| ------------------------------------------------------------ | ------------------------------------------------------- |
-| Confidential                                                 | At every redirect address                               |
-| Public, registered `https` address of a server               | Yes                                                     |
-| Public, own URI scheme, `http`, `localhost` or loopback IP   | No, any application on a device can use such an address |
-| Registered by the application itself                         | No                                                      |
-| Any, on the [ADFS endpoints](#adfs-compatibility)            | No                                                      |
+| Client                                                     | Consent is remembered                                   |
+| ---------------------------------------------------------- | ------------------------------------------------------- |
+| Confidential                                               | At every redirect address                               |
+| Public, registered `https` address of a server             | Yes                                                     |
+| Public, own URI scheme, `http`, `localhost` or loopback IP | No, any application on a device can use such an address |
+| Registered by the application itself                       | No                                                      |
+| Any, on the [ADFS endpoints](#adfs-compatibility)          | No                                                      |
 
 Kanidm keeps a person's approvals of the last eight different requests for each client, in the attribute
 `oauth2_consent` of the account. They are withdrawn when:
@@ -1008,8 +1007,8 @@ By default Kanidm will present the user with a consent prompt when they first au
 [asks for something that they haven't approved](#remembered-consent) - this is a required part of the OIDC spec
 ([Section 3.1.2.4][oidc-consent]).
 
-In some cases, such as an enterprise deployment, this consent can be gathered by other means (e.g. employee contract) and
-the interactive prompt is not necessary. To disable it:
+In some cases, such as an enterprise deployment, this consent can be gathered by other means (e.g. employee contract)
+and the interactive prompt is not necessary. To disable it:
 
 ```bash
 kanidm system oauth2 disable-consent-prompt <name>
