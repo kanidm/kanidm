@@ -410,8 +410,10 @@ async fn outlook_flow(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
     assert_eq!(id["unique_name"], MAIL);
     assert_eq!(id["oid"], json!(UUID_TESTPERSON_1));
     assert_eq!(id["uid"], json!(UUID_TESTPERSON_1));
+    assert_eq!(id["sid"], json!(security_identifier(UUID_TESTPERSON_1)));
     // Only the application needs these.
     assert!(access.get("oid").is_none());
+    assert!(access.get("sid").is_none());
     assert!(access.get("uid").is_none());
     let tenant = Uuid::new_v5(&Uuid::NAMESPACE_URL, b"https://idm.example.com/adfs");
     assert_eq!(id["tid"], json!(tenant));
@@ -1009,25 +1011,33 @@ async fn consent_is_not_shared(idms: &IdmServer, _idms_delayed: &mut IdmServerDe
     }
 }
 
+/// This is an object ID and the SID that Entra ID gives it.
+#[test]
+fn security_identifier_of_an_account() {
+    let account = Uuid::parse_str("73d664e4-0886-4a73-b745-c694da45ddb4").unwrap();
+    assert_eq!(
+        security_identifier(account),
+        "S-1-12-1-1943430372-1249052806-2496021943-3034400218"
+    );
+}
+
 /// Outlook for Mac sends its scopes with the code again, and only accepts an answer that has them.
 #[idm_test]
 async fn scope_with_a_code(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
     const SCOPE: &str = "profile offline_access openid https://mail.example.com//openid";
     let (uat, client) = setup(idms).await;
     // A custom claim can't make a person look like another one.
-    modify(
-        idms,
-        client,
-        vec![Modify::Present(
+    let claim = |name: &str| {
+        Modify::Present(
             Attribute::OAuth2RsClaimMap,
             Value::OauthClaimValue(
-                "uid".to_string(),
+                name.to_string(),
                 UUID_IDM_ALL_PERSONS,
                 ["somebody".to_string()].into(),
             ),
-        )],
-    )
-    .await;
+        )
+    };
+    modify(idms, client, vec![claim("uid"), claim("sid")]).await;
     let grant = async || {
         let parameters = [&APPLE_REQUEST[..3], &[("scope", SCOPE)]].concat();
         code_grant(&code(idms, &uat, &parameters).await, APPLE_REDIRECT, None)
@@ -1039,6 +1049,8 @@ async fn scope_with_a_code(idms: &IdmServer, _idms_delayed: &mut IdmServerDelaye
     assert!(tokens.scope.contains("https://mail.example.com//openid"));
     let id = verify(idms, tokens.id_token.as_deref().unwrap()).await;
     assert_eq!(id["uid"], json!(UUID_TESTPERSON_1));
+    let sid = json!(security_identifier(UUID_TESTPERSON_1));
+    assert_eq!(id["sid"], sid);
     let next = GrantTypeReq::RefreshToken {
         refresh_token: tokens.refresh_token.clone().unwrap(),
         scope: None,
@@ -1048,6 +1060,8 @@ async fn scope_with_a_code(idms: &IdmServer, _idms_delayed: &mut IdmServerDelaye
         .await
         .unwrap();
     assert_eq!(next.scope, tokens.scope);
+    let id = verify(idms, next.id_token.as_deref().unwrap()).await;
+    assert_eq!(id["sid"], sid);
 
     // The answer never names a permission that wasn't granted.
     let scope = "https://mail.example.com/full_access_as_app openid";

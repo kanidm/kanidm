@@ -222,6 +222,7 @@ async fn test_adfs_mail_clients(rsclient: &KanidmClient) {
     assert_eq!(access["aud"], RESOURCE);
     assert_eq!(id["aud"], outlook);
     assert_eq!(id["uid"], id["sub"]);
+    assert!(id["sid"].as_str().unwrap().starts_with("S-1-12-1-"));
     for claims in [access, id] {
         assert_eq!(claims["iss"], rsclient.make_url("/adfs").as_str());
         assert_eq!(claims["upn"], NOT_ADMIN_TEST_EMAIL);

@@ -602,8 +602,9 @@ They differ from the standard endpoints as follows:
   the ID token is the client ID from the request.
 - **Claims**: The claim `upn` is the primary mail address of the person, or the SPN if there is none. A person whose
   primary mail address is the SPN of another account gets no tokens. The ID token also has `unique_name`, which is the
-  same as `upn`, `oid` and `uid`, which are the UUID of the person, and `tid`, which is the same for everybody. They
-  replace custom claims of these names.
+  same as `upn`, `oid` and `uid`, which are the UUID of the person, `sid`, which is a Windows security identifier that
+  Kanidm makes from the UUID, and `tid`, which is the same for everybody. They replace custom claims of these names. The
+  `sid` starts with `S-1-12-1`, and isn't the identifier that the person has in a Windows domain.
 - **Certificates**: Each key that can sign has a self-signed certificate in `x5c`, because some applications refuse a
   key without one. It proves nothing about the key. Applications trust it because it comes from this server.
 
@@ -702,9 +703,9 @@ It may still show its own form with a password first. Enter the mail address the
 only asks for it after that.
 
 The Mail application of iOS 27.3 and the accounts of macOS 27.3 have signed in through these endpoints and read mail. An
-iPhone can send no challenge, but then a verifier. Outlook 16.118 for Mac has signed in too, with a proxy that added to
-the answers what these endpoints now send themselves. Outlook on Windows, iOS and Android has not been tested. What it
-needs is from published reports.
+iPhone can send no challenge, but then a verifier. Outlook 16.118 for Mac has signed in and read mail too, with a custom
+claim that had the same `sid` as these endpoints now send. Outlook on Windows, iOS and Android has not been tested. What
+it needs is from published reports.
 
 ## Keeping People Signed In
 

@@ -542,6 +542,17 @@ impl Oauth2RS {
     }
 }
 
+/// A Windows security identifier for an account, made like Entra ID makes one from an object ID. AD FS
+/// sends the one from the Windows domain, which starts with `S-1-5-21`, so the two are never the same.
+fn security_identifier(account: Uuid) -> String {
+    let bytes = account.to_bytes_le();
+    let mut sid = "S-1-12-1".to_string();
+    for part in bytes.as_chunks().0 {
+        sid.push_str(&format!("-{}", u32::from_le_bytes(*part)));
+    }
+    sid
+}
+
 impl Oauth2RSInner {
     /// Find the clients for fixed IDs. The database refuses a duplicate, but two replicas can each
     /// accept one, and then nobody can tell which client is meant.
@@ -600,7 +611,9 @@ impl Oauth2RSInner {
         let tenant = Uuid::new_v5(&Uuid::NAMESPACE_URL, self.adfs_issuer().as_str().as_bytes());
         [
             ("oid", Some(account.to_string())),
-            // Outlook for Mac refuses the sign-in without this.
+            // Outlook for Mac refuses the sign-in without `sid`, and then reports that `uid` is missing,
+            // also if it's here.
+            ("sid", Some(security_identifier(account))),
             ("uid", Some(account.to_string())),
             ("tid", Some(tenant.to_string())),
             ("upn", upn.map(str::to_string)),
