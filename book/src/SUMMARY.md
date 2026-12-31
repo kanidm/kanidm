@@ -89,6 +89,7 @@
   - [Cryptography Key Domains (2024)](developers/designs/cryptography_key_domains.md)
   - [Domain Join - Machine Accounts](developers/designs/domain_join_machine_accounts.md)
   - [Elevated Priv Mode](developers/designs/elevated_priv_mode.md)
+  - [OAuth2 Access Tokens on the ADFS Endpoints](developers/designs/oauth2_adfs_token_client.md)
   - [OAuth2 Device Flow](developers/designs/oauth2_device_flow.md)
   - [OAuth2 Refresh Tokens](developers/designs/oauth2_refresh_tokens.md)
   - [Dynamic OAuth2 Registration](developers/designs/oauth2_dynamic_registration.md)
