@@ -912,7 +912,7 @@ pub fn from_result_value_iter(
         Value::EmailAddress(a, _) => ValueSetEmailAddress::new(a),
         Value::UiHint(u) => ValueSetUiHint::new(u),
         Value::AuditLogString(c, s) => ValueSetAuditLogString::new((c, s)),
-        Value::Image(imagevalue) => image::ValueSetImage::new(imagevalue),
+        Value::Image(imagevalue) => image::ValueSetImage::new(imagevalue)?,
         Value::CredentialType(c) => ValueSetCredentialType::new(c),
         Value::Certificate(c) => ValueSetCertificate::new(c)?,
         Value::WebauthnAttestationCaList(_)
@@ -993,7 +993,7 @@ pub fn from_value_iter(mut iter: impl Iterator<Item = Value>) -> Result<ValueSet
         Value::UiHint(u) => ValueSetUiHint::new(u),
         Value::TotpSecret(l, t) => ValueSetTotpSecret::new(l, t),
         Value::AuditLogString(c, s) => ValueSetAuditLogString::new((c, s)),
-        Value::Image(imagevalue) => image::ValueSetImage::new(imagevalue),
+        Value::Image(imagevalue) => image::ValueSetImage::new(imagevalue)?,
         Value::CredentialType(c) => ValueSetCredentialType::new(c),
         Value::WebauthnAttestationCaList(ca_list) => {
             ValueSetWebauthnAttestationCaList::new(ca_list)

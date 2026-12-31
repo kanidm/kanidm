@@ -1272,9 +1272,11 @@ impl QueryServerWriteV1 {
             })?;
 
         if let Some(image) = &image {
+            // Validate before opening the modify so the caller gets the reason
+            // the image was rejected, rather than a generic schema error.
             image.validate_image().map_err(|err| {
                 error!(?err, "Invalid image in handle_image_update");
-                OperationError::InvalidRequestState
+                err.into_operation_error()
             })?;
         }
 

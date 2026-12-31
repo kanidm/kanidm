@@ -140,6 +140,18 @@ pub struct ScimCertificate {
     pub der: Vec<u8>,
 }
 
+/// An image to set on an entry, such as an OAuth2 client logo.
+/// `contents` is the raw file, standard (padded) base64 encoded.
+#[serde_as]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScimImage {
+    pub filename: String,
+    pub filetype: crate::internal::ImageType,
+    #[serde_as(as = "base64::Base64")]
+    pub contents: Vec<u8>,
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScimAddress {
