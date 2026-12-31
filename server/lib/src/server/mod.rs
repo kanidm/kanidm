@@ -98,6 +98,7 @@ pub struct DomainInfo {
     pub(crate) d_ldap_allow_unix_pw_bind: bool,
     pub(crate) d_allow_easter_eggs: bool,
     pub(crate) d_allow_account_recovery: bool,
+    pub(crate) d_allow_email_login: bool,
     // In future this should be image reference instead of the image itself.
     d_image: Option<ImageValue>,
 
@@ -134,6 +135,11 @@ impl DomainInfo {
         self.d_allow_account_recovery
     }
 
+    /// Whether people can enter an email address in place of their username to sign in.
+    pub fn allow_email_login(&self) -> bool {
+        self.d_allow_email_login
+    }
+
     pub fn allow_account_signup(&self) -> bool {
         self.feature_config.account_signup.enabled
     }
@@ -150,6 +156,7 @@ impl DomainInfo {
             d_ldap_allow_unix_pw_bind: false,
             d_allow_easter_eggs: false,
             d_allow_account_recovery: false,
+            d_allow_email_login: false,
             d_image: None,
             feature_config: FeatureConfig::default(),
         })
@@ -2166,6 +2173,7 @@ impl QueryServer {
             d_ldap_allow_unix_pw_bind: false,
             d_allow_easter_eggs: false,
             d_allow_account_recovery: false,
+            d_allow_email_login: false,
             d_image: None,
             feature_config: FeatureConfig::default(),
         }));
@@ -2978,6 +2986,10 @@ impl<'a> QueryServerWriteTransaction<'a> {
             .get_ava_single_bool(Attribute::DomainAllowAccountRecovery)
             .unwrap_or_default();
 
+        let domain_allow_email_login = domain_info
+            .get_ava_single_bool(Attribute::DomainAllowEmailLogin)
+            .unwrap_or_default();
+
         // We have to set the domain version here so that features which check for it
         // will now see it's been increased. This also prevents recursion during reloads
         // inside of a domain migration.
@@ -2991,6 +3003,7 @@ impl<'a> QueryServerWriteTransaction<'a> {
         mut_d_info.d_devel_taint = domain_info_devel_taint;
         mut_d_info.d_allow_easter_eggs = domain_allow_easter_eggs;
         mut_d_info.d_allow_account_recovery = domain_allow_account_recovery;
+        mut_d_info.d_allow_email_login = domain_allow_email_login;
 
         debug!(?mut_d_info);
 
@@ -3127,6 +3140,13 @@ impl<'a> QueryServerWriteTransaction<'a> {
             && (previous_patch_level < PATCH_LEVEL_8 || previous_version <= DOMAIN_LEVEL_1_12)
         {
             self.migrate_domain_patch_level_8()?;
+        }
+
+        if domain_info_version >= DOMAIN_LEVEL_1_14
+            && domain_info_patch_level >= PATCH_LEVEL_9
+            && (previous_patch_level < PATCH_LEVEL_9 || previous_version <= DOMAIN_LEVEL_1_12)
+        {
+            self.migrate_domain_patch_level_9()?;
         }
 
         // This is here to catch when we increase domain levels but didn't create the migration

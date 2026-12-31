@@ -1389,7 +1389,18 @@ impl IdmServerAuthTransaction<'_> {
                 //
                 // Check anything needed? Get the current auth-session-id from request
                 // because it associates to the nonce's etc which were all cached.
-                let euuid = self.qs_read.name_to_uuid(init.username.as_str())?;
+                //
+                // A username, SPN or UUID always comes first. Only if there is none can this be an
+                // email address, which then finds the account and nothing more. One that begins with
+                // an equals sign is not a valid name.
+                let (euuid, is_by_email) = match self.qs_read.name_to_uuid(init.username.as_str()) {
+                    Err(OperationError::NoMatchingEntries | OperationError::InvalidValueState)
+                        if self.qs_read.domain_info().allow_email_login() =>
+                    {
+                        (self.email_to_account_uuid(init.username.as_str())?, true)
+                    }
+                    result => (result?, false),
+                };
 
                 // Get the first / single entry we expect here ....
                 let entry = self.qs_read.internal_search_uuid(euuid)?;
@@ -1406,8 +1417,14 @@ impl IdmServerAuthTransaction<'_> {
                 // typing and functionality so we can assess what auth types can
                 // continue, and helps to keep non-needed entry specific data
                 // out of the session tree.
-                let (account, account_policy) =
+                let (mut account, account_policy) =
                     Account::try_from_entry_with_policy(entry.as_ref(), &mut self.qs_read)?;
+
+                if is_by_email {
+                    // The browser takes this to the external provider before the person has proven
+                    // who they are, so it must not say more than what they entered.
+                    account.set_oauth2_login_hint(init.username.as_str());
+                }
 
                 trace!(?account.primary);
 

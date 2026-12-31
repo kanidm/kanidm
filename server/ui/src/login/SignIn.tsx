@@ -237,6 +237,9 @@ function UsernameForm({
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
   const [isMissing, setIsMissing] = useState(false);
+  // This can change while the page is open.
+  const { data: site, refetch } = useQuery({ ...siteQuery, staleTime: 0 });
+  const byEmail = site?.email_login_enabled ?? false;
   const { failure, waitingFor } = state;
 
   useEffect(() => selectAll(input.current), []);
@@ -244,7 +247,10 @@ function UsernameForm({
     if (failure) {
       selectAll(input.current);
     }
-  }, [failure]);
+    if (failure?.kind === "unknownUsername") {
+      void refetch();
+    }
+  }, [failure, refetch]);
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -259,15 +265,15 @@ function UsernameForm({
 
   let error: string | null = null;
   if (isMissing) {
-    error = t("login.enterUsername");
+    error = byEmail ? t("login.enterUsernameOrEmail") : t("login.enterUsername");
   } else if (failure?.kind === "unknownUsername") {
-    error = t("login.unknownUsername");
+    error = byEmail ? t("login.unknownUsernameOrEmail") : t("login.unknownUsername");
   }
   return (
     <form noValidate onSubmit={submit} className="flex flex-col gap-4.5">
       <Field
         ref={input}
-        label={t("login.username")}
+        label={byEmail ? t("login.usernameOrEmail") : t("login.username")}
         error={error}
         aria-describedby={failure ? NOTE_ID : undefined}
         name="username"

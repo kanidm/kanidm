@@ -7,6 +7,8 @@ const Site = v.object({
   has_image: v.boolean(),
   signup_enabled: v.boolean(),
   recovery_enabled: v.boolean(),
+  /** Whether people can also sign in with an email address of their account. */
+  email_login_enabled: v.boolean(),
 });
 
 export type Site = v.InferOutput<typeof Site>;

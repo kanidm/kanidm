@@ -219,9 +219,13 @@ Public. Returns only what the login page needs.
   "display_name": "Example",
   "has_image": true,
   "signup_enabled": false,
-  "recovery_enabled": true
+  "recovery_enabled": true,
+  "email_login_enabled": false
 }
 ```
+
+`email_login_enabled` says whether people can also begin a login with an
+[email address](#signing-in-with-an-email-address). The login page only uses it for its texts.
 
 The image is served without authentication from `GET /v1/site/image`. It returns `404` when `has_image` is `false`.
 
@@ -323,6 +327,21 @@ challenge to the browser's WebAuthn API and returns the result.
 The request and response types of `/v1/auth` and `/v1/reauth` do not change, apart from the additional
 [state for external providers](#external-providers) of `/v1/auth`. The body of `/v1/reauth` remains `"cookie"` or
 `"token"`.
+
+### Signing in with an email address
+
+If `domain_allow_email_login` is `true`, the `username` of `init2` in `POST /v1/auth` can also be an email address of
+the account. It is off by default. Only the first step of a login uses it. LDAP, UNIX logins and every API that names an
+entry work as before.
+
+- The server first looks for a name, SPN or UUID as always. Only if there is none, it looks for an account with this
+  address, ignoring case. An address that belongs to more than one account, a group or a deleted account is not found.
+- Not found has the same answer for an address and a username. After that, everything depends on the account that was
+  found, and nothing on how it was found.
+- No answer before the login succeeds contains the username. The client shows what the user entered. The `login_hint`
+  for an external provider is then also what the user entered, and not the name that the account has there.
+- The search uses the existing index for parts of an address, which ignores case, and then compares whole addresses. It
+  never searches without an index. Uniqueness of addresses still depends on their case.
 
 ### `POST /v1/reauth/_verify`
 
@@ -836,15 +855,17 @@ Administration is delivered in four parts. Each has its own contract, and its se
   "group": { "view": true, "create": false },
   "oauth2_client": { "view": false, "create": false },
   "service_account": { "view": false, "create": false },
-  "custom_field": { "view": false, "create": false }
+  "custom_field": { "view": false, "create": false },
+  "domain": { "view": false, "create": false }
 }
 ```
 
 - `view` is `true` if the user can see the name of at least one such entry other than their own.
-  [Custom fields](#custom-person-fields) are not entries, and have their own rule.
+  [Custom fields](#custom-person-fields) are not entries, and have their own rule. For `domain`, it is `true` if the
+  user can see the [settings](#settings).
 - `create` is `true` if the user can create such an entry when editing is unlocked. It does not depend on the current
   [privilege](#get-v1session) of the session, which the client already knows. A `read_only` session can't create
-  anything whatever the value is.
+  anything whatever the value is. It is always `false` for `domain`, which can't be created.
 
 The server derives both from the access controls of the user, and never from the names of their groups. They only decide
 what the client offers. Every request is checked by itself, so a wrong value can't permit anything.
@@ -1160,6 +1181,16 @@ A service account is for software and not for a person. Software signs in as one
   can't be deleted.
 - These stay in the command line tool: generated passwords, SSH keys, the UNIX account and sessions.
 
+### Settings
+
+`/ui/settings` has the settings of the whole server, which are attributes of the domain entry
+(`00000000-0000-0000-0000-ffffff000025`). The client reads it with `GET /scim/v1/Entry/{id}?extAccessCheck=true`, and
+changes one attribute with `PUT /scim/v1/Entry`. There is no new endpoint.
+
+The only setting so far is `domain_allow_email_login`. The client shows the page to users who can see this attribute,
+and offers the change to those who can make it. The built-in profile for domain administrators permits both. After a
+change, the client loads `GET /v1/site` again.
+
 ## Custom person fields
 
 An operator can extend every person with text fields, whose names begin with `ext_`. See
@@ -1467,6 +1498,8 @@ Slice 5 requires tests for:
 
 - what the user can administer: for no access, access to people only, and access to groups only, with editing locked and
   unlocked
+- the settings: without access, with editing locked and with it unlocked, confirming that a refused request changes
+  nothing
 - each new endpoint without a session, without access and with it, confirming that a refused request changes nothing
 - an entry of another type, one that the user can't see, and the classes of a new entry
 - filters that begin with a group or `not`, and deeply nested filters

@@ -1,6 +1,9 @@
 use crate::{ClientError, KanidmClient};
 use kanidm_proto::{
-    constants::{ATTR_DOMAIN_ALLOW_ACCOUNT_RECOVERY, ATTR_DOMAIN_ALLOW_EASTER_EGGS},
+    constants::{
+        ATTR_DOMAIN_ALLOW_ACCOUNT_RECOVERY, ATTR_DOMAIN_ALLOW_EASTER_EGGS,
+        ATTR_DOMAIN_ALLOW_EMAIL_LOGIN,
+    },
     internal::ImageValue,
 };
 use reqwest::multipart;
@@ -25,6 +28,16 @@ impl KanidmClient {
     ) -> Result<(), ClientError> {
         self.perform_put_request(
             &format!("/v1/domain/_attr/{}", ATTR_DOMAIN_ALLOW_ACCOUNT_RECOVERY),
+            vec![enable.to_string()],
+        )
+        .await
+    }
+
+    /// Whether people can sign in with an email address of their account, and not only with their
+    /// username.
+    pub async fn idm_set_domain_allow_email_login(&self, enable: bool) -> Result<(), ClientError> {
+        self.perform_put_request(
+            &format!("/v1/domain/_attr/{}", ATTR_DOMAIN_ALLOW_EMAIL_LOGIN),
             vec![enable.to_string()],
         )
         .await

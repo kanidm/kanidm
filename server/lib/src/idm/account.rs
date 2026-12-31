@@ -910,6 +910,14 @@ impl Account {
         self.oauth2_client_provider.as_ref()
     }
 
+    /// Tell the external provider this in place of the name that it knows the person by. It does not
+    /// decide who can sign in, which only `user_sub` does.
+    pub(crate) fn set_oauth2_login_hint(&mut self, hint: &str) {
+        if let Some(credential) = &mut self.oauth2_client_provider {
+            credential.user_id = hint.to_string();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn setup_oauth2_client_provider(
         &mut self,

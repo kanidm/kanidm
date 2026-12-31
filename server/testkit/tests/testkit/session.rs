@@ -602,6 +602,7 @@ async fn test_site_info(rsclient: &KanidmClient) {
             "has_image": false,
             "signup_enabled": false,
             "recovery_enabled": false,
+            "email_login_enabled": false,
         })
     );
     let response = browser.send(Method::GET, "/v1/site/image", None).await;
@@ -621,6 +622,10 @@ async fn test_site_info(rsclient: &KanidmClient) {
         .idm_set_domain_allow_account_recovery(true)
         .await
         .expect("Failed to enable recovery");
+    rsclient
+        .idm_set_domain_allow_email_login(true)
+        .await
+        .expect("Failed to allow email addresses");
 
     assert_eq!(
         site().await,
@@ -629,6 +634,7 @@ async fn test_site_info(rsclient: &KanidmClient) {
             "has_image": true,
             "signup_enabled": false,
             "recovery_enabled": true,
+            "email_login_enabled": true,
         })
     );
 

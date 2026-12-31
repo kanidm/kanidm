@@ -42,10 +42,11 @@ describe("getAdministration", () => {
     });
   });
 
-  it("reads registration availability and outbound SCIM access from the server", async () => {
+  it("reads registration availability and access to outbound SCIM and settings from the server", async () => {
     const administration = {
       ...permissions,
       scim_outbound: { view: true, create: true },
+      domain: { view: true, create: false },
       dynamic_registration_available: true,
     };
     answerWith(administration);

@@ -24,6 +24,8 @@ pub(crate) struct SiteInfo {
     has_image: bool,
     signup_enabled: bool,
     recovery_enabled: bool,
+    /// If true, people can sign in with an email address of their account.
+    email_login_enabled: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -98,6 +100,7 @@ pub(crate) async fn site_get(DomainInfo(domain_info): DomainInfo) -> Json<SiteIn
         has_image: domain_info.has_custom_image(),
         signup_enabled: domain_info.allow_account_signup(),
         recovery_enabled: domain_info.allow_account_recovery(),
+        email_login_enabled: domain_info.allow_email_login(),
     })
 }
 

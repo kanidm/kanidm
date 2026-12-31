@@ -102,6 +102,7 @@ pub const ATTR_DISPLAYNAME: &str = "displayname";
 pub const ATTR_DN: &str = "dn";
 pub const ATTR_DOMAIN_ALLOW_EASTER_EGGS: &str = "domain_allow_easter_eggs";
 pub const ATTR_DOMAIN_ALLOW_ACCOUNT_RECOVERY: &str = "domain_allow_account_recovery";
+pub const ATTR_DOMAIN_ALLOW_EMAIL_LOGIN: &str = "domain_allow_email_login";
 pub const ATTR_DOMAIN_DEVELOPMENT_TAINT: &str = "domain_development_taint";
 pub const ATTR_DOMAIN_DISPLAY_NAME: &str = "domain_display_name";
 pub const ATTR_DOMAIN_SCHEMA_MANIFEST: &str = "domain_schema_manifest";

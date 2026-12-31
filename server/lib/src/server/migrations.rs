@@ -1171,6 +1171,15 @@ impl QueryServerWriteTransaction<'_> {
             syntax: SyntaxType::Uint32,
             ..Default::default()
         });
+        attrs.push(SchemaAttribute {
+            name: Attribute::DomainAllowEmailLogin,
+            uuid: uuid!("4a775e4f-711f-4dec-94a7-d085da3d443c"),
+            description:
+                "Whether people can sign in with an email address of their account in place of the username"
+                    .into(),
+            syntax: SyntaxType::Boolean,
+            ..Default::default()
+        });
         classes.extend(scim_outbound::classes());
         oauth2_dcr::extend_classes(&mut classes)?;
         let resource_server = classes
@@ -1197,6 +1206,15 @@ impl QueryServerWriteTransaction<'_> {
         account_policy
             .systemmay
             .push(Attribute::OAuth2GrantLifetimeLimit);
+        let domain_info = classes
+            .iter_mut()
+            .find(|class| class.name == EntryClass::DomainInfo.as_str())
+            .ok_or_else(|| {
+                OperationError::InvalidSchemaState(
+                    "compiled schema is missing the domain info class".into(),
+                )
+            })?;
+        domain_info.systemmay.push(Attribute::DomainAllowEmailLogin);
         // Only a public client can be served without a client secret.
         let public_client = classes
             .iter_mut()
@@ -1320,6 +1338,19 @@ impl QueryServerWriteTransaction<'_> {
             &[
                 Attribute::AcpSearchAttr,
                 Attribute::AcpCreateAttr,
+                Attribute::AcpModifyPresentAttr,
+                Attribute::AcpModifyRemovedAttr,
+            ],
+        )
+    }
+
+    /// Those who manage the other settings of the domain can manage this one too.
+    pub(crate) fn migrate_domain_patch_level_9(&mut self) -> Result<(), OperationError> {
+        self.extend_builtin_access(
+            UUID_IDM_ACP_DOMAIN_ADMIN_V1,
+            ATTR_DOMAIN_ALLOW_EMAIL_LOGIN,
+            &[
+                Attribute::AcpSearchAttr,
                 Attribute::AcpModifyPresentAttr,
                 Attribute::AcpModifyRemovedAttr,
             ],
@@ -1635,6 +1666,28 @@ mod tests {
                 })
                 .collect(),
         );
+        let email_lists = [
+            Attribute::AcpSearchAttr,
+            Attribute::AcpModifyPresentAttr,
+            Attribute::AcpModifyRemovedAttr,
+        ];
+        let email_name = || PartialValue::new_iutf8(ATTR_DOMAIN_ALLOW_EMAIL_LOGIN);
+        let has_email_access = async |server: &QueryServer| {
+            let mut tx = server.read().await.unwrap();
+            assert!(!tx.domain_info().allow_email_login());
+            let profile = tx
+                .internal_search_uuid(UUID_IDM_ACP_DOMAIN_ADMIN_V1)
+                .unwrap();
+            email_lists
+                .clone()
+                .map(|list| profile.attribute_equality(list, &email_name()))
+        };
+        let remove_email_access = ModifyList::new_list(
+            email_lists
+                .iter()
+                .map(|list| Modify::Removed(list.clone(), email_name()))
+                .collect(),
+        );
         let has_all_indexes = async |server: &QueryServer| {
             let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
             tx.get_be_txn().missing_idxs().unwrap().is_empty()
@@ -1729,6 +1782,7 @@ mod tests {
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_5)),
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_6)),
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_7)),
+            (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_8)),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let database = dir.path().join("kanidm.db");
@@ -1837,7 +1891,14 @@ mod tests {
                     if patch_level < PATCH_LEVEL_7 {
                         remove_grant_access(&mut tx);
                     }
-                    tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_reuse_access)
+                    if patch_level < PATCH_LEVEL_8 {
+                        tx.internal_modify_uuid(
+                            UUID_IDM_ACP_OAUTH2_MANAGE_V1,
+                            &remove_reuse_access,
+                        )
+                        .unwrap();
+                    }
+                    tx.internal_modify_uuid(UUID_IDM_ACP_DOMAIN_ADMIN_V1, &remove_email_access)
                         .unwrap();
                     tx.internal_modify_uuid(
                         UUID_DOMAIN_INFO,
@@ -1880,6 +1941,7 @@ mod tests {
             assert_eq!(has_adfs_access(&server).await, [true; 8]);
             assert_eq!(has_grant_access(&server).await, [true; 8]);
             assert_eq!(has_reuse_access(&server).await, [true; 4]);
+            assert_eq!(has_email_access(&server).await, [true; 3]);
             assert_eq!(stored_sessions(&server).await, sessions_before);
             assert!(has_all_indexes(&server).await);
 
@@ -2047,6 +2109,26 @@ mod tests {
             assert_eq!(has_reuse_access(&server).await, [true; 4]);
             assert!(!has_resource_access(&server).await);
 
+            // And for signing in with an email address.
+            let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+            tx.internal_modify_uuid(UUID_IDM_ACP_DOMAIN_ADMIN_V1, &remove_email_access)
+                .unwrap();
+            tx.internal_modify_uuid(
+                UUID_DOMAIN_INFO,
+                &ModifyList::new_purge_and_set(Attribute::PatchLevel, Value::Uint32(PATCH_LEVEL_8)),
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            assert_eq!(has_email_access(&server).await, [false; 3]);
+            drop(server);
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
+                .await
+                .unwrap();
+            assert_eq!(has_email_access(&server).await, [true; 3]);
+            assert!(!has_resource_access(&server).await);
+
             // An explicit remigration that reapplies the built-in profiles
             // also restores the permissions from the patches.
             let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
@@ -2056,6 +2138,7 @@ mod tests {
             assert_eq!(consent_profiles(&server).await, consent_access.len());
             assert_eq!(has_grant_access(&server).await, [true; 8]);
             assert_eq!(has_reuse_access(&server).await, [true; 4]);
+            assert_eq!(has_email_access(&server).await, [true; 3]);
         }
     }
 

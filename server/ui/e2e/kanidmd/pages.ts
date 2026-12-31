@@ -6,8 +6,12 @@ export const heading = (page: Page) => page.getByRole("heading", { level: 1 });
 export const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 export const field = (page: Page, name: string) => page.getByLabel(name, { exact: true });
 
+/** What to sign in with. Another test can turn on sign-in with an email address at any time. */
+export const usernameField = (page: Page) =>
+  page.getByLabel(/^Username( or email address)?$/, { exact: true });
+
 export async function enterUsername(page: Page, username: string) {
-  await field(page, "Username").fill(username);
+  await usernameField(page).fill(username);
   await button(page, "Continue").click();
 }
 

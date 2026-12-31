@@ -13,6 +13,7 @@ pub mod authentication;
 pub(crate) mod authsession;
 pub mod credupdatesession;
 pub mod delayed;
+mod email_login;
 pub mod event;
 pub mod group;
 pub mod identityverification;

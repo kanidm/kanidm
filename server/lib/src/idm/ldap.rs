@@ -970,6 +970,47 @@ mod tests {
 
     const TEST_PASSWORD: &str = "ntaoeuntnaoeuhraohuercahu😍";
 
+    /// Signing in with an email address is only for the sign-in page.
+    #[idm_test]
+    async fn test_ldap_bind_with_email_address(idms: &IdmServer, _idms_delayed: &IdmServerDelayed) {
+        const ADDRESS: &str = "admin@mail.example.org";
+        let ldaps = LdapServer::new(idms).await.expect("failed to start ldap");
+        let mut write = idms.proxy_write(duration_from_epoch_now()).await.unwrap();
+        let changes = ModifyList::new_list(vec![
+            Modify::Present(Attribute::Class, EntryClass::PosixAccount.into()),
+            Modify::Present(
+                Attribute::Mail,
+                Value::new_email_address_primary_s(ADDRESS).unwrap(),
+            ),
+        ]);
+        write
+            .qs_write
+            .internal_modify_uuid(UUID_ADMIN, &changes)
+            .unwrap();
+        let allow =
+            ModifyList::new_purge_and_set(Attribute::DomainAllowEmailLogin, Value::Bool(true));
+        write
+            .qs_write
+            .internal_modify_uuid(UUID_DOMAIN_INFO, &allow)
+            .unwrap();
+        let password = UnixPasswordChangeEvent::new_internal(UUID_ADMIN, TEST_PASSWORD);
+        write.set_unix_account_password(&password).unwrap();
+        write.commit().unwrap();
+
+        let bound = ldaps.do_bind(idms, "admin", TEST_PASSWORD).await.unwrap();
+        assert_eq!(
+            bound.unwrap().effective_session,
+            LdapSession::UnixBind(UUID_ADMIN)
+        );
+        for name in [ADDRESS.to_string(), format!("mail={ADDRESS}")] {
+            assert_eq!(
+                ldaps.do_bind(idms, &name, TEST_PASSWORD).await.err(),
+                Some(OperationError::NoMatchingEntries),
+                "{name}"
+            );
+        }
+    }
+
     #[idm_test]
     async fn test_ldap_simple_bind(idms: &IdmServer, _idms_delayed: &IdmServerDelayed) {
         let ldaps = LdapServer::new(idms).await.expect("failed to start ldap");

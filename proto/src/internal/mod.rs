@@ -68,6 +68,10 @@ pub struct AdministrationAccess {
     pub custom_field: EntryTypeAccess,
     #[serde(default)]
     pub scim_outbound: EntryTypeAccess,
+    /// The settings of the whole server that the web client has. There is one entry with them, which
+    /// nobody can create.
+    #[serde(default)]
+    pub domain: EntryTypeAccess,
     /// Whether the server has installed dynamic registration administration.
     #[serde(default)]
     #[schema(required = true)]

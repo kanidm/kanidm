@@ -9,6 +9,7 @@ import {
   ListPlusIcon,
   MonitorIcon,
   MonitorSmartphoneIcon,
+  Settings2Icon,
   UserIcon,
   UsersIcon,
 } from "lucide-react";
@@ -66,6 +67,12 @@ export function Navigation({ session, onNavigate }: Props) {
       label: t("provisioning.title"),
       icon: ArrowRightLeftIcon,
       visible: isOffered(data?.scim_outbound),
+    },
+    {
+      to: "/settings",
+      label: t("settings.title"),
+      icon: Settings2Icon,
+      visible: isOffered(data?.domain),
     },
   ] as const;
   const listOf = (items: typeof own | typeof administration) => (

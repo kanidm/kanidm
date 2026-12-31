@@ -968,7 +968,10 @@
     "wrongAfterSecurityKey": "The password is wrong. Start again with your security key.",
     "wrongBackupCode": "The password or backup code is wrong. Each backup code works only once.",
     "wrongCode": "The password or code is wrong. Check both, then try again.",
-    "wrongPassword": "The password is wrong. Try again."
+    "wrongPassword": "The password is wrong. Try again.",
+    "enterUsernameOrEmail": "Enter your username or email address.",
+    "unknownUsernameOrEmail": "Username or email address not found. Check it, then try again.",
+    "usernameOrEmail": "Username or email address"
   },
   "notFound": {
     "description": "The address may be wrong, or the page may have been removed.",
@@ -1170,6 +1173,33 @@
     "until": "Until {{date}}",
     "unverified": "The app chose this name itself, and nobody has checked it.",
     "yesterday": "yesterday"
+  },
+  "settings": {
+    "title": "Settings",
+    "description": "These apply to everybody who uses this server.",
+    "denied": "You can't view the settings",
+    "failed": "Couldn't load the settings",
+    "changeDenied": "You don't have permission to change this setting.",
+    "refused": "You don't have permission to change this setting. Nothing was changed.",
+    "unconfirmed": "The server didn't confirm the change. Reload this page to see whether the setting changed.",
+    "turnOn": "Turn on",
+    "turnOff": "Turn off",
+    "turnedOn": "Turned on",
+    "turnedOff": "Turned off",
+    "emailTitle": "Sign in with an email address",
+    "emailText": "Mail and calendar apps often fill in the email address on the sign-in page. With this on, people can sign in with it, and don't have to replace it with their username.",
+    "emailOn": "On. People can enter their username or an email address of their account.",
+    "emailOff": "Off. People can only enter their username.",
+    "emailTurnOnTitle": "Let people sign in with an email address?",
+    "emailTurnOnText": "On the sign-in page, people can then enter their username or any email address of their account.",
+    "emailTurnOffTitle": "Turn off sign-in with an email address?",
+    "emailTurnOffText": "People then need their username on the sign-in page. If an app fills in their email address, they have to replace it. Nobody is signed out.",
+    "privacyName": "Privacy",
+    "privacy": "Anyone who can open the sign-in page can check whether an email address has an account here. They can already do this with usernames.",
+    "usernamesName": "Usernames first",
+    "usernames": "If what somebody enters is a username, with or without the domain, it always means that account.",
+    "othersName": "Other sign-ins",
+    "others": "LDAP and UNIX logins still need the username."
   },
   "signedOut": {
     "credentialsSaved": "This ended your session. Sign in again to carry on.",

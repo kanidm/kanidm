@@ -150,6 +150,36 @@ link sent to their email. Users must prove knowledge of one of their account ema
 > The account recovery form requires a proof-of-work challenge to be completed by the clients browser as a minimal
 > anti-spam mechanism. Other anti-spam protections may be added in the future.
 
+## Sign In With an Email Address
+
+People sign in with their username. Mail and calendar applications often fill in their email address on the sign-in page
+instead. You can let people sign in with any email address of their account as well. This is disabled by default, and
+applies to the whole server.
+
+A member of `domain_admins` can change this on the **Settings** page, or with:
+
+```bash
+kanidm system domain set-allow-email-login true
+```
+
+> [!WARNING]
+>
+> When this is enabled, anyone who can open the sign-in page can check whether an email address has an account. They can
+> already do this with usernames, but email addresses are often known more widely.
+
+- A username always comes first. If what somebody enters is a name, SPN or UUID, it means that entry, also if it is the
+  email address of somebody else.
+- The case of the address does not matter. If the addresses of two accounts only differ in case, neither can sign in
+  with that address.
+- An address that is longer than 254 characters can't be used. Mail can't be sent to such an address either.
+- The address only finds the account. Its credentials, account policy, validity and lockout after failed attempts are
+  the same as with the username.
+- LDAP and UNIX logins still need the username.
+- `kanidm login` accepts an address too, and shows the username. Other commands find the session by that username, so use
+  it for `--name` and `KANIDM_NAME`.
+
+If you disable this again, people need their username the next time that they sign in. Nobody is signed out.
+
 ## Credential Deletion
 
 When a person deletes a credential, all sessions that were created by that credential are immediately logged out and

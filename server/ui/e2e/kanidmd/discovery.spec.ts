@@ -5,7 +5,7 @@ import type { Application } from "../../dev/accounts.ts";
 import { CONTENT_SECURITY_POLICY, LOCK_PORT, type Login } from "../../dev/settings.ts";
 import { checkAccessibility } from "../mock/accessibility.ts";
 import { expect, test as base, uniqueName } from "./accounts.ts";
-import { button, enterUsername, expectSignedIn, field, heading } from "./pages.ts";
+import { button, enterUsername, expectSignedIn, field, heading, usernameField } from "./pages.ts";
 
 /** Applications that only know the issuer, and learn every other address from it. */
 
@@ -231,7 +231,7 @@ for (const [name, change] of [
       new URL(page.url()).searchParams.get("opid") ?? "none",
     );
     await page.getByRole("link", { name: "Go to applications" }).click();
-    await expect(field(page, "Username")).toBeVisible();
+    await expect(usernameField(page)).toBeVisible();
     await expect(page).toHaveURL("/ui/login");
   });
 }

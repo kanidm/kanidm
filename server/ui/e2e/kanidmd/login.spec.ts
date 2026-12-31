@@ -11,6 +11,7 @@ import {
   readyToUnlock,
   signIn,
   unlockDialog,
+  usernameField,
 } from "./pages.ts";
 
 /** The page can have another one. */
@@ -62,8 +63,8 @@ test("password, and unlocking editing", async ({ page }) => {
 test("unknown username", async ({ page }) => {
   await page.goto("/ui/");
   await enterUsername(page, "nobody_has_this_name");
-  await expect(field(page, "Username")).toHaveAccessibleDescription(
-    "Username not found. Check it, then try again.",
+  await expect(usernameField(page)).toHaveAccessibleDescription(
+    /^Username( or email address)? not found\. Check it, then try again\.$/,
   );
 });
 

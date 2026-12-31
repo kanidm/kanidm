@@ -172,6 +172,12 @@ const TYPES = {
 const BUILT_IN_GROUP = ["member"];
 const BUILT_IN_ACCOUNT = ["account_expire", "account_valid_from", "api_token_session", "mail"];
 const NAMES = v.array(v.string());
+/** The settings of the whole server. Most people can't see them. */
+export const DOMAIN: MockEntry = {
+  id: "00000000-0000-0000-0000-ffffff000025",
+  class: ["domain_info", "object", "system"],
+  name: "domain_local",
+};
 const ATTRIBUTES = v.looseObject({});
 
 /** People, groups, OAuth2 clients and service accounts as kanidmd answers them, for the filters that the client uses. */
@@ -182,6 +188,8 @@ export class MockDirectory {
     oauth2_client: { view: false, create: false },
     service_account: { view: false, create: false },
   };
+  /** The same for the settings of the whole server. */
+  canViewSettings = false;
   entries: MockEntry[] = structuredClone([
     CAROL,
     DAVE,
@@ -245,7 +253,8 @@ export class MockDirectory {
     if (pathname === "/v1/self/_administration") {
       const custom_field = this.customFields.administration;
       const scim_outbound = this.provisioning.administration;
-      return this.#json({ ...this.administration, custom_field, scim_outbound });
+      const domain = { view: this.canViewSettings, create: false };
+      return this.#json({ ...this.administration, custom_field, scim_outbound, domain });
     }
     if (pathname.startsWith("/v1/scim_outbound")) {
       return this.provisioning.handle(request, isUnlocked);

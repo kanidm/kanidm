@@ -1511,6 +1511,14 @@ pub enum DomainOpt {
         #[clap(name = "allow", action = clap::ArgAction::Set)]
         enable: bool,
     },
+    /// Enable or disable signing in with an email address. If enabled, people can enter any email
+    /// address of their account in place of their username. Anyone who can open the sign-in page
+    /// can then check whether an email address has an account. LDAP and UNIX logins still need the
+    /// username.
+    SetAllowEmailLogin {
+        #[clap(name = "allow", action = clap::ArgAction::Set)]
+        enable: bool,
+    },
     /// Enable or disable easter eggs in the server. This includes seasonal icons, kanidm
     /// birthday surprises and other fun components. Defaults to false for production releases
     /// and true in development builds.

@@ -18,6 +18,8 @@ const Administration = v.object({
   custom_field: TypeAccess,
   /** Missing from a server that has no list of destinations. */
   scim_outbound: v.optional(TypeAccess),
+  /** The settings of the whole server, which always exist. */
+  domain: v.optional(TypeAccess),
   dynamic_registration_available: v.optional(v.boolean(), false),
 });
 export type Administration = v.InferOutput<typeof Administration>;

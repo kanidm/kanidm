@@ -6,6 +6,7 @@ import {
   CODE,
   OPERATION_ID,
   PASSWORD,
+  SITE,
   denied,
   expect,
   expectSignedIn,
@@ -370,6 +371,58 @@ test("unknown username", async ({ page }) => {
   await expect(alert(page)).toHaveCount(1);
   await begin(page);
   await expect(button(page, "Use a passkey")).toBeFocused();
+});
+
+test("signing in with an email address", async ({ page, api }) => {
+  api.site = json({ ...SITE, email_login_enabled: true });
+  await page.goto("/ui/login");
+  const entry = page.getByLabel("Username or email address", { exact: true });
+  await expect(entry).toHaveAttribute("autocomplete", "username");
+  await checkAccessibility(page);
+
+  await button(page, "Continue").click();
+  await expect(entry).toHaveAccessibleDescription("Enter your username or email address.");
+  await begin(page, "nobody@mail.example");
+  await expect(entry).toHaveAccessibleDescription(
+    "Username or email address not found. Check it, then try again.",
+  );
+  await expect(entry).toHaveValue("nobody@mail.example");
+
+  // The page shows what was entered, as it doesn't know the username.
+  api.login.answers.push(state({ choose: api.login.methods }));
+  await begin(page, "Alice@mail.example");
+  await expect(page.getByText("as Alice@mail.example")).toBeVisible();
+  await button(page, "Not you?").click();
+  await expect(entry).toHaveValue("Alice@mail.example");
+});
+
+test("signing in with an email address is off", async ({ page }) => {
+  await page.goto("/ui/login");
+  await expect(page.getByLabel("Username", { exact: true })).toBeVisible();
+  await button(page, "Continue").click();
+  await expect(username(page)).toHaveAccessibleDescription("Enter your username.");
+  await begin(page, "alice@mail.example");
+  await expect(username(page)).toHaveAccessibleDescription(
+    "Username not found. Check it, then try again.",
+  );
+});
+
+test("the setting changes while the page is open", async ({ page, api }) => {
+  await page.goto("/ui/login");
+  await expect(page.getByLabel("Username", { exact: true })).toBeVisible();
+  await username(page).fill("alice@mail.example");
+  api.site = json({ ...SITE, email_login_enabled: true });
+  await page.evaluate(returnToPage);
+  await expect(page.getByLabel("Username or email address", { exact: true })).toHaveValue(
+    "alice@mail.example",
+  );
+
+  // The page also finds out when the server doesn't know what was entered.
+  api.site = json(SITE);
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Username", { exact: true })).toHaveAccessibleDescription(
+    "Username not found. Check it, then try again.",
+  );
 });
 
 for (const [reason, text] of [

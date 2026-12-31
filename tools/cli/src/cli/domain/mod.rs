@@ -85,6 +85,13 @@ impl DomainOpt {
                     Err(e) => handle_client_error(e, opt.output_mode),
                 }
             }
+            DomainOpt::SetAllowEmailLogin { enable } => {
+                let client = opt.to_client(OpType::Write).await;
+                match client.idm_set_domain_allow_email_login(*enable).await {
+                    Ok(_) => println!("Success"),
+                    Err(e) => handle_client_error(e, opt.output_mode),
+                }
+            }
             DomainOpt::SetAllowEasterEggs { enable } => {
                 let client = opt.to_client(OpType::Write).await;
                 match client.idm_set_domain_allow_easter_eggs(*enable).await {

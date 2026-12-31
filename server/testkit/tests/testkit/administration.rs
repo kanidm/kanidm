@@ -130,6 +130,7 @@ fn access(
         "service_account": { "view": service_account.0, "create": service_account.1 },
         "custom_field": { "view": false, "create": false },
         "scim_outbound": { "view": false, "create": false },
+        "domain": { "view": false, "create": false },
         "dynamic_registration_available": true
     })
 }
@@ -1148,6 +1149,76 @@ async fn test_administration_of_anonymous(rsclient: &KanidmClient) {
     assert_eq!(status, StatusCode::OK, "{token}");
     let token = token.as_str().expect("Not a string");
     assert_eq!(token_status(&user, token).await, StatusCode::OK);
+}
+
+#[kanidmd_testkit::test]
+async fn test_administration_of_settings(rsclient: &KanidmClient) {
+    const DOMAIN: &str = "00000000-0000-0000-0000-ffffff000025";
+    const SETTING: &str = "domain_allow_email_login";
+    let path = format!("/scim/v1/Entry/{DOMAIN}?extAccessCheck=true");
+    let change = |value: Value| json!({ "id": DOMAIN, "extAccessCheck": true, SETTING: value });
+    let mut user = Administrator::new(rsclient, &["idm_people_admins"]).await;
+    let is_on = async |user: &Administrator<'_>| {
+        let (status, site) = user.get("/v1/site").await;
+        assert_eq!(status, StatusCode::OK);
+        site["email_login_enabled"].as_bool().expect("No setting")
+    };
+    let can = |entry: &Value, allowed: &str| match &entry["extAccessCheck"][allowed] {
+        Value::String(access) if access == "Grant" => true,
+        Value::String(access) if access == "Deny" => false,
+        access => access["Allow"]
+            .as_array()
+            .expect("Not an effective access")
+            .contains(&json!(SETTING)),
+    };
+
+    // Somebody else can't see or change it, also when they have unlocked editing.
+    user.unlock().await;
+    assert_eq!(user.access().await["domain"], access_to(false));
+    let not_found = (StatusCode::NOT_FOUND, json!("nomatchingentries"));
+    assert_eq!(user.get(&path).await, not_found);
+    assert_eq!(user.put(change(json!(true))).await, not_found);
+    assert!(!is_on(&user).await);
+
+    // Only `admin` can add somebody to this group.
+    rsclient
+        .auth_simple_password(ADMIN_TEST_USER, ADMIN_TEST_PASSWORD)
+        .await
+        .expect("Failed to authenticate as admin");
+    rsclient
+        .idm_group_add_members("domain_admins", &[NOT_ADMIN_TEST_USERNAME])
+        .await
+        .expect("Failed to add the member");
+    user.bearer = user
+        .browser
+        .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
+        .await;
+    recorded_sessions(&user.browser, &user.bearer, 2).await;
+    assert_eq!(user.access().await["domain"], access_to(true));
+
+    // They can only change it after they unlock editing.
+    let (status, entry) = user.get(&path).await;
+    assert_eq!(status, StatusCode::OK, "{entry}");
+    assert!(can(&entry, "search") && !can(&entry, "modifyPresent"));
+    assert!(entry.get(SETTING).is_none());
+    let (status, body) = user.put(change(json!(true))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body, "accessdenied");
+    assert!(!is_on(&user).await);
+
+    user.unlock().await;
+    let (_, entry) = user.get(&path).await;
+    assert!(can(&entry, "modifyPresent") && can(&entry, "modifyRemove"));
+    for value in [true, false] {
+        let (status, entry) = user.put(change(json!(value))).await;
+        assert_eq!(status, StatusCode::OK, "{entry}");
+        assert_eq!(entry[SETTING], value);
+        assert_eq!(is_on(&user).await, value);
+    }
+}
+
+fn access_to(view: bool) -> Value {
+    json!({ "view": view, "create": false })
 }
 
 #[kanidmd_testkit::test]

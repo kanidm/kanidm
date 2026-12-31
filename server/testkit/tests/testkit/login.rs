@@ -14,11 +14,11 @@ use hyper::{
     Request,
 };
 use hyper_util::rt::TokioIo;
-use kanidm_client::{KanidmClient, StatusCode};
+use kanidm_client::{ClientError, KanidmClient, StatusCode};
 use kanidm_proto::{
     backup::BackupCompression,
     constants::KSESSIONID,
-    internal::{CURegState, Filter, Modify, ModifyList, COOKIE_LOGIN},
+    internal::{CURegState, Filter, Modify, ModifyList, OperationError, COOKIE_LOGIN},
     v1::{
         AuthAllowed, AuthCredential, AuthIssueSession, AuthMech, AuthRequest, AuthResponse,
         AuthState, AuthStep, Entry,
@@ -1242,4 +1242,119 @@ async fn test_callback_without_web_ui(rsclient: &KanidmClient) {
         .send(Method::GET, "/oauth2/callback?code=a&state=b", None)
         .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+/// The address only finds the account. Nothing before the end of the login says whose it is.
+#[kanidmd_testkit::test]
+async fn test_login_with_email_address(rsclient: &KanidmClient) {
+    const ADDRESS: &str = "Maya.Okafor@mail.example.org";
+    const ENTERED: &str = "maya.okafor@mail.example.org";
+    const UNIX_PASSWORD: &str = "synthetic unix password of Maya";
+    let browser = Browser::new(rsclient);
+    create_person(rsclient).await;
+    rsclient
+        .idm_person_account_set_attr(NOT_ADMIN_TEST_USERNAME, "mail", &[ADDRESS])
+        .await
+        .expect("Failed to set the address");
+    rsclient
+        .idm_person_account_unix_extend(NOT_ADMIN_TEST_USERNAME, None, None)
+        .await
+        .expect("Failed to extend the account");
+    rsclient
+        .idm_person_account_unix_cred_put(NOT_ADMIN_TEST_USERNAME, UNIX_PASSWORD)
+        .await
+        .expect("Failed to set the UNIX password");
+    let begin = async |username: &str| {
+        let init = json!({ "step": { "init2": {
+            "username": username, "issue": "cookie", "privileged": false
+        }}});
+        let response = browser
+            .bare(Method::POST, "/v1/auth", None)
+            .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
+            .json(&init)
+            .send()
+            .await
+            .expect("Failed to send request");
+        let status = response.status();
+        let cookies = set_cookies(&response);
+        let mut body: Value = response.json().await.expect("Invalid answer");
+        // This differs each time.
+        if let Some(id) = body.get_mut("sessionid") {
+            *id = Value::Null;
+        }
+        (status, cookies, body)
+    };
+
+    for is_on in [false, true, false] {
+        rsclient
+            .idm_set_domain_allow_email_login(is_on)
+            .await
+            .expect("Failed to change the setting");
+
+        // An address that is not found gets the same answer as a username that is not found.
+        let unknown = begin("nobody").await;
+        assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+        assert_eq!(begin("nobody@mail.example.org").await, unknown);
+
+        let (status, cookies, body) = begin(ENTERED).await;
+        if is_on {
+            let (_, _, expected) = begin(NOT_ADMIN_TEST_USERNAME).await;
+            assert_eq!((status, &body), (StatusCode::OK, &expected));
+            let cookie = assert_login_started(&cookies, AuthIssueSession::Cookie);
+            let sent = format!("{body} {}", cookie_content(cookie));
+            assert!(!sent.contains(NOT_ADMIN_TEST_USERNAME), "{sent}");
+
+            let bearer = browser.cookie_login(ENTERED, NOT_ADMIN_TEST_PASSWORD).await;
+            let session = browser.session(Some(&bearer)).await;
+            assert_eq!(
+                session["spn"],
+                format!("{NOT_ADMIN_TEST_USERNAME}@localhost")
+            );
+        } else {
+            assert_eq!((status, cookies, body), unknown);
+        }
+
+        // A UNIX login needs the username.
+        let verify = |name| rsclient.idm_account_unix_cred_verify(name, UNIX_PASSWORD);
+        assert!(matches!(verify(NOT_ADMIN_TEST_USERNAME).await, Ok(Some(_))));
+        for address in [ADDRESS, ENTERED] {
+            assert!(matches!(
+                verify(address).await,
+                Err(ClientError::Http(
+                    StatusCode::NOT_FOUND,
+                    Some(OperationError::NoMatchingEntries),
+                    _
+                ))
+            ));
+        }
+    }
+}
+
+/// The address of an external provider can have a hint for whom to sign in. It is in the browser
+/// before the login succeeds, so it must not have the username of somebody who entered an address.
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
+async fn test_external_login_with_email_address(rsclient: &KanidmClient) {
+    const ADDRESS: &str = "maya.okafor@mail.example.org";
+    let browser = Browser::new(rsclient);
+    let _provider = Provider::setup(rsclient).await;
+    rsclient
+        .idm_person_account_set_attr(EXTERNAL_USER, "mail", &[ADDRESS])
+        .await
+        .expect("Failed to set the address");
+    rsclient
+        .idm_set_domain_allow_email_login(true)
+        .await
+        .expect("Failed to change the setting");
+
+    for entered in [EXTERNAL_USER, ADDRESS] {
+        let (login, _) = Login::begin(&browser, entered).await;
+        let external = login.external().await;
+        assert_eq!(query(&external, "login_hint"), entered);
+        assert!(entered == EXTERNAL_USER || !external.as_str().contains(EXTERNAL_USER));
+
+        let response = navigate(&browser, &callback(&external, "code1"), &login.cookies()).await;
+        let bearer = assert_session_issued(&set_cookies(&response));
+        let session = browser.session(Some(&bearer)).await;
+        assert_eq!(session["spn"], format!("{EXTERNAL_USER}@localhost"));
+    }
 }

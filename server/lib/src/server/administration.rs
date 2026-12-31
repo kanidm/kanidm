@@ -91,6 +91,14 @@ impl QueryServerReadTransaction<'_> {
             },
             custom_field: self.person_field_permissions(ident)?.into(),
             scim_outbound: catalog::access(self, ident),
+            domain: EntryTypeAccess {
+                view: self.can_read(
+                    ident,
+                    &Attribute::DomainAllowEmailLogin,
+                    f_eq(Attribute::Uuid, PartialValue::Uuid(UUID_DOMAIN_INFO)),
+                )?,
+                create: false,
+            },
             dynamic_registration_available: dynamic::installed(self),
         })
     }
@@ -282,6 +290,7 @@ mod tests {
             UUID_IDM_GROUP_ADMINS,
             UUID_IDM_OAUTH2_ADMINS,
             UUID_IDM_SERVICE_ACCOUNT_ADMINS,
+            UUID_DOMAIN_ADMINS,
         ] {
             let modlist = if groups.contains(&group) {
                 ModifyList::new_append(Attribute::Member, Value::ReferN(UUID_PERSON))
@@ -427,11 +436,16 @@ mod tests {
                     service_account,
                     custom_field: NOTHING,
                     scim_outbound: NOTHING,
+                    domain: NOTHING,
                     dynamic_registration_available: true,
                 },
                 "{groups:?}"
             );
         }
+
+        // The settings of the server always exist.
+        let access = access_of_member(server, &[UUID_DOMAIN_ADMINS]).await;
+        assert_eq!(access.domain, VIEW);
 
         // Someone who manages a group or a service account sees that one, whether they do so in
         // person or as the member of a group.
@@ -464,6 +478,7 @@ mod tests {
                     service_account: expected,
                     custom_field: NOTHING,
                     scim_outbound: NOTHING,
+                    domain: NOTHING,
                     dynamic_registration_available: true,
                 },
                 "{manager}"

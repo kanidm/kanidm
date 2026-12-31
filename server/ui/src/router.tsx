@@ -34,6 +34,7 @@ import { RevokePage } from "@/pages/RevokePage";
 import { ServiceAccountPage } from "@/pages/ServiceAccountPage";
 import { ServiceAccountsPage } from "@/pages/ServiceAccountsPage";
 import { SessionsPage } from "@/pages/SessionsPage";
+import { SettingsPage } from "@/pages/SettingsPage";
 import { SignupPage } from "@/pages/SignupPage";
 import { VerifySignupPage } from "@/pages/VerifySignupPage";
 import { SessionGate } from "@/session/SessionGate";
@@ -192,6 +193,12 @@ const customFieldRoute = createRoute({
   staticData: { parent: { to: "/custom-fields", title: (t) => t("fields.title") } },
 });
 
+const settingsRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/settings",
+  component: SettingsPage,
+});
+
 const notFoundRoute = createRoute({
   getParentRoute: () => sessionRoute,
   path: "$",
@@ -289,6 +296,7 @@ export function createAppRouter() {
         accountRoute,
         customFieldsRoute,
         customFieldRoute,
+        settingsRoute,
         notFoundRoute,
       ]),
       loginRoute,

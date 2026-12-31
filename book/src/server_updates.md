@@ -75,6 +75,23 @@ To go back to the earlier UI, run the previous version of the server. If it is e
 the authorisation addresses back. If the upgrade also raised the domain level or patch level, follow the rollback steps
 for that change.
 
+## 1.14 Pilot Patch Level 9
+
+Patch level 9 lets people
+[sign in with an email address](accounts/authentication_and_credentials.md#sign-in-with-an-email-address), at domain
+level 1.14 (18). This is off after the upgrade, and people still need their username until an administrator turns it on.
+
+Follow the steps for [patch level 4](#114-pilot-patch-level-4) to upgrade and roll back, and the notes about replicas
+for [patch level 6](#114-pilot-patch-level-6). If you upgrade from before patch level 8, one upgrade makes all of these
+changes, so also read the notes for each level that you skip. The first replica logs
+`Domain patch level has been raised to 9`.
+
+Existing sessions and tokens continue to work.
+
+The upgrade gives the built-in domain administrators access to the attribute `domain_allow_email_login`. They can then
+let anyone who can open the sign-in page check whether an email address has an account, so check who is a member of
+`domain_admins`.
+
 ## 1.14 Pilot Patch Level 8
 
 Patch level 8 lets

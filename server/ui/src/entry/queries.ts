@@ -11,12 +11,12 @@ import {
   type ListOptions,
 } from "@/api/administration";
 import { listCustomFields } from "@/api/customFields";
-import { getEntry, type EntryType } from "@/api/entry";
+import { getDomain, getEntry, type EntryType } from "@/api/entry";
 import type { AuthenticatedSession } from "@/api/session";
 
 /**
- * The key of everything about people, groups, OAuth2 clients, service accounts, custom fields and
- * provisioning, which one change can affect in several places.
+ * The key of everything about people, groups, OAuth2 clients, service accounts, custom fields,
+ * provisioning and settings, which one change can affect in several places.
  */
 export const ENTRIES_KEY = ["entries"];
 
@@ -31,6 +31,14 @@ export const entryQuery = (type: EntryType, uuid: string, session: Authenticated
   queryOptions({
     queryKey: [...ENTRIES_KEY, type, uuid, viewer(session)],
     queryFn: ({ signal }) => getEntry(type, uuid, signal),
+    placeholderData: keepPreviousData,
+  });
+
+/** The settings of the whole server, and what the user can do with them. */
+export const domainQuery = (session: AuthenticatedSession) =>
+  queryOptions({
+    queryKey: [...ENTRIES_KEY, "domain", viewer(session)],
+    queryFn: ({ signal }) => getDomain(signal),
     placeholderData: keepPreviousData,
   });
 

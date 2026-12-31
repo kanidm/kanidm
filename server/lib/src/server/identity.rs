@@ -196,7 +196,6 @@ impl Identity {
         &self.limits
     }
 
-    #[cfg(test)]
     pub(crate) fn limits_mut(&mut self) -> &mut Limits {
         &mut self.limits
     }

@@ -49,6 +49,7 @@ const SETTINGS = {
   oauth2_allow_insecure_client_disable_pkce: "boolean",
   oauth2_allow_localhost_redirect: "boolean",
   oauth2_rs_adfs_compat: "boolean",
+  domain_allow_email_login: "boolean",
   // In seconds.
   oauth2_refresh_token_expiry: "number",
   oauth2_grant_lifetime: "number",
@@ -185,6 +186,13 @@ export const PATHS = {
 export function getEntry(type: EntryType, id: string, signal?: AbortSignal): Promise<Entry> {
   const path = `${PATHS[type]}/${encodeURIComponent(id)}?extAccessCheck=true` as const;
   return request("GET", path, Entry, signal ? { signal } : {});
+}
+
+/** The entry with the settings of the whole server. */
+export const DOMAIN = "00000000-0000-0000-0000-ffffff000025";
+
+export function getDomain(signal: AbortSignal): Promise<Entry> {
+  return request("GET", `/scim/v1/Entry/${DOMAIN}?extAccessCheck=true`, Entry, { signal });
 }
 
 /** Change only these attributes, and return the entry that results. */
