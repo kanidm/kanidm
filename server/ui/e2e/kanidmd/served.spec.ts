@@ -13,6 +13,7 @@ const PAGES = {
   "/ui/": "Applications",
   "/ui/profile": "Profile",
   "/ui/credentials": "Credentials",
+  "/ui/sessions": "Sessions",
   "/ui/people": "People",
   "/ui/groups": "Groups",
   [`/ui/groups/${IDM_ADMINS}`]: "idm_admins",

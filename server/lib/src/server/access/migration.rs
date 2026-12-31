@@ -125,6 +125,7 @@ pub fn migration_entry_attrs(
             Attribute::LimitSearchMaxResults,
             Attribute::LimitSearchMaxFilterTest,
             Attribute::AllowPrimaryCredFallback,
+            Attribute::OAuth2GrantLifetimeLimit,
         ]);
     }
 

@@ -46,7 +46,11 @@ test("navigation shows only what the session supports", async ({ page, api }) =>
   // Including hints that this client doesn't know.
   api.session = json({ ...ALICE, ui_hints: ["experimentalfeatures", "posixaccount", "future"] });
   await page.goto("/ui/");
-  await expect(navigation(page).getByRole("link")).toHaveText(["Applications", "Profile"]);
+  await expect(navigation(page).getByRole("link")).toHaveText([
+    "Applications",
+    "Profile",
+    "Sessions",
+  ]);
 });
 
 for (const access of [

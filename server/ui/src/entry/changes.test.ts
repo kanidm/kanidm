@@ -98,5 +98,9 @@ describe("changesOf", () => {
     expect(withHours("1.5")).toEqual({});
     expect(withHours("0.1")).toEqual({ [attribute]: "360" });
     expect(withHours("")).toEqual({ [attribute]: null });
+    const days = "oauth2_grant_lifetime";
+    const longer = { texts: { [days]: "90" }, mail: entry.mail };
+    expect(draftOf({ ...entry, texts: { [days]: "43200" } }).texts).toEqual({ [days]: "0.5" });
+    expect(changesOf(entry, longer, [days])).toEqual({ [days]: "7776000" });
   });
 });

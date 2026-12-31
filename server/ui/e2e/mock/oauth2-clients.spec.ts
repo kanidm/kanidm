@@ -518,6 +518,7 @@ test.describe("advanced", () => {
       "Required",
       "ES256",
       "16 hours (default)",
+      "Until their login ends (default)",
     ]);
     await panel.getByRole("button", { name: "Edit" }).click();
     await expect(field(page, "Username format")).toBeFocused();
@@ -530,6 +531,12 @@ test.describe("advanced", () => {
       await expect(alert(page)).toHaveText("Enter a number above 0, or leave it empty.");
     }
     await field(page, "Refresh tokens work for (hours)").fill("1.5");
+    for (const days of ["-1", "0", "many", "49711"]) {
+      await field(page, "Keep people signed in for (days)").fill(days);
+      await button(page, "Save").click();
+      await expect(alert(page)).toHaveText("Enter a number above 0, or leave it empty.");
+    }
+    await field(page, "Keep people signed in for (days)").fill("90");
     await button(page, "Save").click();
     await expect(settings).toHaveText([
       "Short: alice",
@@ -537,6 +544,7 @@ test.describe("advanced", () => {
       "Not required (less secure)",
       "RS256 (for older applications)",
       "1.5 hours",
+      "90 days",
     ]);
     expect(api.directory.changes).toEqual([
       [
@@ -549,15 +557,44 @@ test.describe("advanced", () => {
           oauth2_allow_insecure_client_disable_pkce: true,
           oauth2_id_token_algorithm: "RS256",
           oauth2_refresh_token_expiry: 5400,
+          oauth2_grant_lifetime: 7_776_000,
         },
       ],
+    ]);
+
+    // The server has seconds, so a short time isn't shown as none.
+    await panel.getByRole("button", { name: "Edit" }).click();
+    await field(page, "Keep people signed in for (days)").fill("0.0001");
+    await button(page, "Save").click();
+    await expect(settings.last()).toHaveText("0.000104 days");
+    await panel.getByRole("button", { name: "Edit" }).click();
+    await field(page, "Keep people signed in for (days)").fill("1000");
+    await button(page, "Save").click();
+    await expect(settings.last()).toHaveText("1000 days");
+
+    // Without a value, access ends with the login again.
+    await panel.getByRole("button", { name: "Edit" }).click();
+    await expect(field(page, "Keep people signed in for (days)")).toHaveValue("1000");
+    await field(page, "Keep people signed in for (days)").fill("");
+    await button(page, "Save").click();
+    await expect(settings.last()).toHaveText("Until their login ends (default)");
+    expect(api.directory.changes.at(-1)).toEqual([
+      "PUT",
+      "/scim/v1/Entry",
+      { id: WIKI.id, extAccessCheck: true, oauth2_grant_lifetime: null },
     ]);
   });
 
   test("a public client", async ({ page }) => {
     await page.goto(`/ui/oauth2-clients/${NOTES.id}`);
     const settings = (await tab(page, "Advanced")).getByRole("definition");
-    await expect(settings).toHaveText([/^With the domain/, "ES256", /default/, "Not allowed"]);
+    await expect(settings).toHaveText([
+      /^With the domain/,
+      "ES256",
+      /default/,
+      /default/,
+      "Not allowed",
+    ]);
     await tab(page, "Connection");
     await expect(details(page)).toHaveCount(8);
     await expect(details(page).last()).toHaveText("None. Public clients can't keep one.");

@@ -22,6 +22,7 @@ import { useCustomFieldLabels } from "@/entry/useCustomFieldLabels";
 import { usePageView } from "@/layout/usePageView";
 import { useSession } from "@/session/SessionGate";
 import { refreshSession } from "@/session/queries";
+import { PersonApplications } from "@/sessions/PersonApplications";
 
 export function PersonPage({ id }: { id: string }) {
   const { t } = useTranslation();
@@ -76,6 +77,7 @@ function Person({ state }: { state: EntryState }) {
           <TabsTrigger value="details">{t("entries.details")}</TabsTrigger>
           <TabsTrigger value="groups">{t("groups.title")}</TabsTrigger>
           <TabsTrigger value="credentials">{t("credentials.title")}</TabsTrigger>
+          <TabsTrigger value="applications">{t("applications.title")}</TabsTrigger>
         </TabsList>
         {/* Changes that are not saved stay in the form. */}
         <TabsContent value="details" keepMounted className="data-hidden:hidden">
@@ -94,6 +96,9 @@ function Person({ state }: { state: EntryState }) {
         </TabsContent>
         <TabsContent value="credentials">
           <ResetCard state={state} title={title} />
+        </TabsContent>
+        <TabsContent value="applications">
+          <PersonApplications state={state} title={title} />
         </TabsContent>
       </Tabs>
     </>

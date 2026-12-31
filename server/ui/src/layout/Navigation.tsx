@@ -8,6 +8,7 @@ import {
   LayoutGridIcon,
   ListPlusIcon,
   MonitorIcon,
+  MonitorSmartphoneIcon,
   UserIcon,
   UsersIcon,
 } from "lucide-react";
@@ -37,6 +38,7 @@ export function Navigation({ session, onNavigate }: Props) {
       icon: KeyIcon,
       visible: session.ui_hints.includes("credentialupdate"),
     },
+    { to: "/sessions", label: t("sessions.title"), icon: MonitorSmartphoneIcon, visible: true },
   ] as const;
   const administration = [
     { to: "/people", label: t("people.title"), icon: UsersIcon, visible: isOffered(data?.person) },

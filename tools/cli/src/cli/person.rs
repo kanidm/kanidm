@@ -1,7 +1,8 @@
 use crate::{
     common::try_expire_at_from_string, handle_client_error, password_prompt, AccountCertificate,
     AccountCredential, AccountRadius, AccountSsh, AccountUserAuthToken, AccountValidity,
-    KanidmClientParser, OpType, OutputMode, PersonApplicationOpt, PersonOpt, PersonPosix,
+    KanidmClientParser, OpType, OutputMode, PersonApplicationOpt, PersonOauth2Session, PersonOpt,
+    PersonPosix,
 };
 use dialoguer::{theme::ColorfulTheme, Confirm, Input, Password, Select};
 use kanidm_client::{ClientError, KanidmClient};
@@ -34,6 +35,18 @@ use uuid::Uuid;
 use crate::webauthn::get_authenticator;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use webauthn_authenticator_rs::WebauthnAuthenticator;
+
+/// Whether this name or id is of the account that is logged in. False if we can't tell.
+async fn is_own_account(client: &KanidmClient, id: &str) -> bool {
+    let Ok(Some(account)) = client.whoami().await else {
+        return false;
+    };
+    ["uuid", "name", "spn"]
+        .iter()
+        .filter_map(|attribute| account.attrs.get(*attribute))
+        .flatten()
+        .any(|value| value.eq_ignore_ascii_case(id))
+}
 
 impl PersonOpt {
     pub async fn exec(&self, opt: KanidmClientParser) {
@@ -189,6 +202,38 @@ impl PersonOpt {
                     }
                 }
             }, // End PersonOpt::Session
+            PersonOpt::Oauth2Session { commands } => match commands {
+                PersonOauth2Session::Status(apo) => {
+                    let client = opt.to_client(OpType::Read).await;
+                    match client
+                        .idm_person_oauth2_sessions(apo.aopts.account_id.as_str())
+                        .await
+                    {
+                        Ok(sessions)
+                            if sessions.is_empty()
+                                && matches!(opt.output_mode, OutputMode::Text) =>
+                        {
+                            println!("No sessions exist")
+                        }
+                        Ok(sessions) => opt.output_mode.print_vec(&sessions),
+                        Err(e) => handle_client_error(e, opt.output_mode),
+                    }
+                }
+                PersonOauth2Session::Destroy { aopts, session_id } => {
+                    // People can end their own without a reauthentication, as they can in the browser.
+                    let mut client = opt.to_client(OpType::Read).await;
+                    if !is_own_account(&client, aopts.account_id.as_str()).await {
+                        client = opt.to_client(OpType::Write).await;
+                    }
+                    match client
+                        .idm_person_oauth2_session_destroy(aopts.account_id.as_str(), *session_id)
+                        .await
+                    {
+                        Ok(()) => opt.output_mode.print_message("Success"),
+                        Err(e) => handle_client_error(e, opt.output_mode),
+                    }
+                }
+            }, // End PersonOpt::Oauth2Session
             PersonOpt::Ssh { commands } => match commands {
                 AccountSsh::List(aopt) => {
                     let client = opt.to_client(OpType::Read).await;

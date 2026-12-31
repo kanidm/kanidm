@@ -13,6 +13,8 @@ pub(crate) struct AccountPolicy {
     limit_search_max_filter_test: Option<u64>,
     limit_search_max_results: Option<u64>,
     allow_primary_cred_fallback: Option<bool>,
+    /// None if the policy limits neither this nor sessions.
+    oauth2_grant_lifetime_limit: Option<u32>,
 }
 
 impl From<&EntrySealedCommitted> for Option<AccountPolicy> {
@@ -55,6 +57,15 @@ impl From<&EntrySealedCommitted> for Option<AccountPolicy> {
         let allow_primary_cred_fallback =
             val.get_ava_single_bool(Attribute::AllowPrimaryCredFallback);
 
+        // A policy that limits sessions but not this was written before OAuth2 access could outlive
+        // a session, so it doesn't allow that.
+        let oauth2_grant_lifetime_limit = val
+            .get_ava_single_uint32(Attribute::OAuth2GrantLifetimeLimit)
+            .or_else(|| {
+                val.attribute_pres(Attribute::AuthSessionExpiry)
+                    .then_some(0)
+            });
+
         Some(AccountPolicy {
             privilege_expiry,
             authsession_expiry,
@@ -64,6 +75,7 @@ impl From<&EntrySealedCommitted> for Option<AccountPolicy> {
             limit_search_max_filter_test,
             limit_search_max_results,
             allow_primary_cred_fallback,
+            oauth2_grant_lifetime_limit,
         })
     }
 }
@@ -80,6 +92,7 @@ pub(crate) struct ResolvedAccountPolicy {
     limit_search_max_filter_test: Option<u64>,
     limit_search_max_results: Option<u64>,
     allow_primary_cred_fallback: Option<bool>,
+    oauth2_grant_lifetime_limit: Option<u32>,
 }
 
 impl ResolvedAccountPolicy {
@@ -95,6 +108,7 @@ impl ResolvedAccountPolicy {
             limit_search_max_filter_test: Some(DEFAULT_LIMIT_SEARCH_MAX_FILTER_TEST),
             limit_search_max_results: Some(DEFAULT_LIMIT_SEARCH_MAX_RESULTS),
             allow_primary_cred_fallback: None,
+            oauth2_grant_lifetime_limit: None,
         }
     }
 
@@ -113,6 +127,7 @@ impl ResolvedAccountPolicy {
             limit_search_max_filter_test: None,
             limit_search_max_results: None,
             allow_primary_cred_fallback: None,
+            oauth2_grant_lifetime_limit: None,
         };
 
         iter.for_each(|acc_pol| {
@@ -171,6 +186,13 @@ impl ResolvedAccountPolicy {
                         None => Some(allow_primary_cred_fallback),
                     };
             }
+
+            // Take the smaller limit
+            accumulate.oauth2_grant_lifetime_limit = accumulate
+                .oauth2_grant_lifetime_limit
+                .into_iter()
+                .chain(acc_pol.oauth2_grant_lifetime_limit)
+                .min();
         });
 
         // Per NIST, if a password can be used as a single factor authenticator,
@@ -218,6 +240,12 @@ impl ResolvedAccountPolicy {
 
     pub(crate) fn allow_primary_cred_fallback(&self) -> Option<bool> {
         self.allow_primary_cred_fallback
+    }
+
+    /// How long OAuth2 access may outlive the session that approved it, in seconds since it was
+    /// approved. Without any policy that is not at all.
+    pub(crate) fn oauth2_grant_lifetime_limit(&self) -> u32 {
+        self.oauth2_grant_lifetime_limit.unwrap_or(0)
     }
 }
 
@@ -300,6 +328,7 @@ jAGGiQIwHFj+dJZYUJR786osByBelJYsVZd2GbHQu209b5RCmGQ21gpSAk9QZW4B
             limit_search_max_filter_test: Some(10),
             limit_search_max_results: Some(10),
             allow_primary_cred_fallback: None,
+            oauth2_grant_lifetime_limit: Some(500),
         };
 
         let mut att_ca_builder = AttestationCaListBuilder::new();
@@ -322,6 +351,7 @@ jAGGiQIwHFj+dJZYUJR786osByBelJYsVZd2GbHQu209b5RCmGQ21gpSAk9QZW4B
             limit_search_max_filter_test: Some(5),
             limit_search_max_results: Some(15),
             allow_primary_cred_fallback: Some(false),
+            oauth2_grant_lifetime_limit: Some(400),
         };
 
         let rap = ResolvedAccountPolicy::fold_from([policy_a, policy_b].into_iter());
@@ -333,6 +363,7 @@ jAGGiQIwHFj+dJZYUJR786osByBelJYsVZd2GbHQu209b5RCmGQ21gpSAk9QZW4B
         assert_eq!(rap.limit_search_max_results(), Some(15));
         assert_eq!(rap.limit_search_max_filter_test(), Some(10));
         assert_eq!(rap.allow_primary_cred_fallback(), Some(false));
+        assert_eq!(rap.oauth2_grant_lifetime_limit(), 400);
 
         let mut att_ca_builder = AttestationCaListBuilder::new();
 

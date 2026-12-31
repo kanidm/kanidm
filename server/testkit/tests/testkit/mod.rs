@@ -13,6 +13,7 @@ mod ip_addr_extractors;
 mod ldap_basic;
 mod login;
 mod oauth2_registration_test;
+mod oauth2_sessions;
 mod oauth2_test;
 mod person;
 mod proto_v1_test;

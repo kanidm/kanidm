@@ -659,7 +659,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.goto(`/ui/people/${CAROL.id}`);
       await expect(heading(page)).toHaveText("Carol Jones");
       await checkAccessibility(page);
-      for (const name of ["Groups", "Credentials"]) {
+      for (const name of ["Groups", "Credentials", "Applications"]) {
         await expect(await tab(page, name)).toContainText("Carol Jones");
         await checkAccessibility(page);
       }

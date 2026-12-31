@@ -962,7 +962,7 @@ impl QueryServerReadV1 {
                 error!(?err, "Error resolving id to target");
             })?;
 
-        let lte = ListUserAuthTokenEvent { ident, target };
+        let lte = ListUserAuthTokenEvent { ident, target, ct };
 
         idms_prox_read.account_list_user_auth_tokens(&lte)
     }

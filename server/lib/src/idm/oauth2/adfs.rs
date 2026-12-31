@@ -44,7 +44,7 @@ use url::{Host, Url};
 pub(super) const REFRESH_GRACE: i64 = 30;
 
 /// The claims that these clients need are only allowed by these scopes.
-const REQUIRED_SCOPES: [&str; 3] = [
+pub(super) const REQUIRED_SCOPES: [&str; 3] = [
     OAUTH2_SCOPE_OPENID,
     OAUTH2_SCOPE_PROFILE,
     OAUTH2_SCOPE_EMAIL,
@@ -846,4 +846,4 @@ impl IdmServerProxyReadTransaction<'_> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

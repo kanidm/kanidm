@@ -2303,6 +2303,35 @@ pub async fn person_id_oauth2_sessions_get(
 }
 
 #[utoipa::path(
+    delete,
+    path = "/v1/person/{id}/_oauth2_sessions/{session_id}",
+    params(
+        ("id" = String, Path, description = "Id of the person that approved the client"),
+        ("session_id" = Uuid, Path, description = "Id of the OAuth2 session to end"),
+    ),
+    responses(
+        DefaultApiResponse,
+    ),
+    security(("token_jwt" = [])),
+    tag = "person",
+    operation_id = "person_oauth2_sessions_delete"
+)]
+/// End the access that a person gave to an OAuth2 client. People can always do this for themselves.
+pub async fn person_id_oauth2_sessions_delete(
+    State(state): State<ServerState>,
+    Path((id, session_id)): Path<(String, Uuid)>,
+    Extension(kopid): Extension<KOpId>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+) -> Result<Json<()>, WebError> {
+    state
+        .qe_w_ref
+        .handle_account_oauth2_session_destroy(client_auth_info, id, session_id, kopid.eventid)
+        .await
+        .map(Json::from)
+        .map_err(WebError::from)
+}
+
+#[utoipa::path(
     get,
     path = "/v1/group",
     responses(
@@ -3485,6 +3514,10 @@ pub(crate) fn route_setup(state: ServerState) -> Router<ServerState> {
         .route(
             "/v1/person/{id}/_oauth2_sessions",
             get(person_id_oauth2_sessions_get),
+        )
+        .route(
+            "/v1/person/{id}/_oauth2_sessions/{session_id}",
+            delete(person_id_oauth2_sessions_delete),
         )
         // Service accounts
         .route(

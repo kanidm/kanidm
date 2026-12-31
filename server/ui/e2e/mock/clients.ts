@@ -7,6 +7,7 @@ export const CLIENT_ATTRIBUTES = [
   "oauth2_allow_insecure_client_disable_pkce",
   "oauth2_allow_localhost_redirect",
   "oauth2_consent_prompt_enable",
+  "oauth2_grant_lifetime",
   "oauth2_id_token_algorithm",
   "oauth2_prefer_short_username",
   "oauth2_refresh_token_expiry",

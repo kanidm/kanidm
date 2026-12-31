@@ -81,6 +81,9 @@ pub struct UatStatus {
     pub account_id: Uuid,
     pub session_id: Uuid,
     pub state: UatStatusState,
+    /// Whether the session has reached its expiry, by the clock of the server.
+    #[serde(default)]
+    pub expired: bool,
     #[serde(with = "time::serde::timestamp")]
     pub issued_at: time::OffsetDateTime,
     pub purpose: UatPurposeStatus,
@@ -142,6 +145,14 @@ pub struct OAuth2Session {
     #[serde_as(as = "Rfc3339")]
     pub issued_at: OffsetDateTime,
     pub oauth_client: String,
+    /// Only present if the reader can see the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_client_display_name: Option<String>,
+    /// When the person approved the client. Only present if the client had a lifetime for
+    /// grants then. The account policy decides whether this session can outlive its parent.
+    #[serde_as(as = "Option<Rfc3339>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorised_at: Option<OffsetDateTime>,
     /// Only present if a dynamically registered client holds this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic: Option<OAuth2DynamicSession>,
@@ -172,6 +183,9 @@ impl fmt::Display for OAuth2Session {
         }
         writeln!(f, "issued_at: {}", self.issued_at)?;
         writeln!(f, "oauth2_client_name: {}", self.oauth_client)?;
+        if let Some(authorised_at) = self.authorised_at {
+            writeln!(f, "authorised_at: {authorised_at}")?;
+        }
         if let Some(dynamic) = &self.dynamic {
             writeln!(f, "registration: {}", dynamic.registration)?;
             if let Some(label) = &dynamic.unverified_label {

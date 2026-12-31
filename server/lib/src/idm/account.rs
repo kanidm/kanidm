@@ -989,6 +989,48 @@ impl IdmServerProxyWriteTransaction<'_> {
             })
     }
 
+    /// End the access that a person gave to an OAuth2 client. The event has the id of that OAuth2
+    /// session.
+    pub fn account_destroy_oauth2_session(
+        &mut self,
+        dte: &DestroySessionTokenEvent,
+    ) -> Result<(), OperationError> {
+        // The attribute also matches the UUID of a client, for all of its sessions. This must only end
+        // the session with this id.
+        let is_session = self
+            .qs_write
+            .internal_search_uuid(dte.target)?
+            .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+            .is_some_and(|sessions| sessions.contains_key(&dte.token_id));
+        if !is_session {
+            return Err(OperationError::NoMatchingEntries);
+        }
+
+        let modlist =
+            ModifyList::new_remove(Attribute::OAuth2Session, PartialValue::Refer(dte.token_id));
+        let target = [
+            f_eq(Attribute::Uuid, PartialValue::Uuid(dte.target)),
+            f_eq(Attribute::OAuth2Session, PartialValue::Refer(dte.token_id)),
+        ];
+
+        // As with a login session, people can always end their own without a reauthentication.
+        // Anybody else needs the privileges for the account.
+        let ident = if dte.ident.get_uuid() == dte.target {
+            dte.ident.project_with_scope(AccessScope::ReadWrite)
+        } else {
+            dte.ident.clone()
+        };
+
+        self.qs_write
+            .impersonate_modify(
+                &filter!(f_and(target.to_vec())),
+                &filter_all!(f_and(target.to_vec())),
+                &modlist,
+                &ident,
+            )
+            .inspect_err(|err| error!(?err, "Failed to destroy an OAuth2 session"))
+    }
+
     /// End the session that made this request. The event must be for that same session.
     pub fn account_logout(
         &mut self,
@@ -1007,6 +1049,46 @@ impl IdmServerProxyWriteTransaction<'_> {
             }
             result => result,
         }
+    }
+
+    /// End a session that has expired, if it is still recorded. That is the case while the access of
+    /// an OAuth2 client outlives it, which has to end when the person logs out. The caller only needs
+    /// the token of that session, as this gives no access to anything.
+    pub fn account_logout_expired(
+        &mut self,
+        client_auth_info: &ClientAuthInfo,
+    ) -> Result<(), OperationError> {
+        let Some(token) = client_auth_info.bearer_token_jws() else {
+            return Ok(());
+        };
+        let verified = self
+            .qs_write
+            .get_domain_key_object_handle()?
+            .jws_verify(token)
+            .ok()
+            .and_then(|jws| jws.from_json::<UserAuthToken>().ok());
+        let Some(uat) = verified else {
+            return Ok(());
+        };
+
+        let entry = match self.qs_write.internal_search_uuid(uat.uuid) {
+            Err(OperationError::NoMatchingEntries) => return Ok(()),
+            result => result?,
+        };
+        let is_recorded = entry
+            .get_ava_as_session_map(Attribute::UserAuthTokenSession)
+            .and_then(|sessions| sessions.get(&uat.session_id))
+            .is_some_and(|session| !matches!(session.state, SessionState::RevokedAt(_)));
+        if !is_recorded {
+            return Ok(());
+        }
+        self.qs_write.internal_modify_uuid(
+            uat.uuid,
+            &ModifyList::new_remove(
+                Attribute::UserAuthTokenSession,
+                PartialValue::Refer(uat.session_id),
+            ),
+        )
     }
 
     /// Revoke an interactive session that isn't recorded on its account yet. Sessions are recorded
@@ -1145,6 +1227,7 @@ pub struct ListUserAuthTokenEvent {
     pub ident: Identity,
     // Who is it targeting?
     pub target: Uuid,
+    pub ct: Duration,
 }
 
 impl IdmServerProxyReadTransaction<'_> {
@@ -1193,6 +1276,9 @@ impl IdmServerProxyReadTransaction<'_> {
                                                 account_id,
                                                 session_id: *u,
                                                 state,
+                                                expired: s.state.expires().is_some_and(|exp| {
+                                                    exp <= OffsetDateTime::UNIX_EPOCH + lte.ct
+                                                }),
                                                 issued_at: s.issued_at,
                                                 purpose,
                                             })
@@ -1244,11 +1330,8 @@ impl IdmServerProxyReadTransaction<'_> {
                     })
                     .filter(|(_, session)| {
                         !lse.active_only
-                            || match session.state {
-                                SessionState::ExpiresAt(exp) => exp > now,
-                                SessionState::NeverExpires => true,
-                                SessionState::RevokedAt(_) => false,
-                            }
+                            || (!matches!(session.state, SessionState::RevokedAt(_))
+                                && session.state.expires().is_none_or(|exp| exp > now))
                     })
                     .collect()
             })
@@ -1278,7 +1361,10 @@ impl IdmServerProxyReadTransaction<'_> {
                     .flat_map(|rs| {
                         Some((
                             rs.get_ava_single_uuid(Attribute::Uuid)?,
-                            rs.get_ava_single_proto_string(Attribute::Name)?,
+                            (
+                                rs.get_ava_single_proto_string(Attribute::Name)?,
+                                rs.get_ava_single_proto_string(Attribute::DisplayName),
+                            ),
                         ))
                     })
                     .collect::<BTreeMap<_, _>>()
@@ -1287,22 +1373,27 @@ impl IdmServerProxyReadTransaction<'_> {
 
         Ok(sessions
             .into_iter()
-            .map(|(id, s)| ProtoOAuth2Session {
-                id: *id,
-                expires: s.state.expires(),
-                revoked: s.state.revoked_odt(),
-                issued_at: s.issued_at,
-                parent: s.parent,
-                oauth_client: rs_entries
+            .map(|(id, s)| {
+                let (oauth_client, oauth_client_display_name) = rs_entries
                     .get(&s.rs_uuid)
                     .cloned()
-                    .unwrap_or_else(|| s.rs_uuid.to_string()),
-                dynamic: s.dynamic.as_ref().map(|grant| OAuth2DynamicSession {
-                    registration: grant.registration,
-                    unverified_label: grant.label.clone(),
-                    scopes: grant.scopes.clone(),
-                    authorised_at: grant.authorised_at,
-                }),
+                    .unwrap_or_else(|| (s.rs_uuid.to_string(), None));
+                ProtoOAuth2Session {
+                    id: *id,
+                    expires: s.state.expires(),
+                    revoked: s.state.revoked_odt(),
+                    issued_at: s.issued_at,
+                    parent: s.parent,
+                    oauth_client,
+                    oauth_client_display_name,
+                    authorised_at: s.authorised_at,
+                    dynamic: s.dynamic.as_ref().map(|grant| OAuth2DynamicSession {
+                        registration: grant.registration,
+                        unverified_label: grant.label.clone(),
+                        scopes: grant.scopes.clone(),
+                        authorised_at: grant.authorised_at,
+                    }),
+                }
             })
             .collect())
     }

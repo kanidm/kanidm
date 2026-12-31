@@ -286,6 +286,17 @@ export class Accounts {
     await this.#send("PATCH", `/v1/oauth2/${name}`, { attrs: { oauth2_rs_adfs_compat: ["true"] } });
   }
 
+  /** Let everybody stay signed in to an application for longer than their login lasts. */
+  async keepSignedIn({ name }: Application, seconds: number): Promise<void> {
+    const lifetime = [String(seconds)];
+    // The application doesn't have to be used in that time either.
+    const attrs = { oauth2_grant_lifetime: lifetime, oauth2_refresh_token_expiry: lifetime };
+    await this.#send("PATCH", `/v1/oauth2/${name}`, { attrs });
+    // This group limits sessions, so it has to allow more for applications.
+    const limit = "/v1/group/idm_all_accounts/_attr/oauth2_grant_lifetime_limit";
+    await this.#send("PUT", limit, lifetime);
+  }
+
   /** Requires the draft registration schema in the disposable test server. */
   async enableRegistration(
     { name }: Application,

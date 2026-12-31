@@ -30,6 +30,8 @@ pub(crate) struct SiteInfo {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum SessionInfo {
     Authenticated {
+        /// The id of this session among the login sessions of the account.
+        session_id: Uuid,
         uuid: Uuid,
         spn: String,
         display_name: String,
@@ -69,6 +71,7 @@ impl From<PrivilegesActive> for SessionPrivilege {
 impl From<&AuthenticatedSessionMetadata> for SessionInfo {
     fn from(session: &AuthenticatedSessionMetadata) -> Self {
         SessionInfo::Authenticated {
+            session_id: session.session_id,
             uuid: session.uuid,
             spn: session.spn.clone(),
             display_name: session.displayname.clone(),

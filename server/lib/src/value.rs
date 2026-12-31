@@ -1375,6 +1375,27 @@ pub struct OAuth2Session {
     /// The issue time in seconds of the refresh token that the current one replaced. Only the ADFS
     /// endpoints record it, for clients that refresh several times at once.
     pub rotated_from: Option<i64>,
+    /// When the person approved the client. Only present if the client had a lifetime for grants
+    /// then, which lets this session outlive its parent.
+    pub authorised_at: Option<OffsetDateTime>,
+}
+
+impl OAuth2Session {
+    /// Whether this record of a session replaces another one of the same session. A revoked one
+    /// always wins. Otherwise the later expiry does, but the expiry of a session that can outlive its
+    /// parent doesn't move once it reaches the end of the grant, so there the later refresh wins.
+    pub fn supersedes(&self, other: &Self) -> bool {
+        let is_revoked = |session: &Self| matches!(session.state, SessionState::RevokedAt(_));
+        if self.authorised_at.is_some()
+            && other.authorised_at.is_some()
+            && !is_revoked(self)
+            && !is_revoked(other)
+        {
+            (self.issued_at, &self.state) > (other.issued_at, &other.state)
+        } else {
+            self.state > other.state
+        }
+    }
 }
 
 /// One replica's last committed effective eligibility observation for a person and policy.

@@ -200,13 +200,28 @@ impl SessionConsistency {
                 entry.remove_avas(Attribute::UserAuthTokenSession, invalidate);
             }
 
-            // * If a UAT is past its expiry, remove it.
+            // * If a UAT is past its expiry, remove it. A grant that can outlive its session still needs
+            //   to know that nobody ended that one, so then the expired session stays as it is. A replica
+            //   that is behind and doesn't have the grant yet ends both of them.
+            let needed: BTreeSet<Uuid> = entry
+                .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+                .into_iter()
+                .flat_map(|sessions| sessions.values())
+                .filter(|session| {
+                    session.authorised_at.is_some()
+                        && session.state.expires().is_some_and(|exp| exp > curtime_odt)
+                })
+                .filter_map(|session| session.parent)
+                .collect();
+
             let expired: Option<BTreeSet<_>> = entry.get_ava_as_session_map(Attribute::UserAuthTokenSession)
                 .map(|sessions| {
                     sessions.iter().filter_map(|(session_id, session)| {
                         trace!(?session_id, ?session);
                         match &session.state {
-                            SessionState::ExpiresAt(exp) if exp <= &curtime_odt => {
+                            SessionState::ExpiresAt(exp)
+                                if exp <= &curtime_odt && !needed.contains(session_id) =>
+                            {
                                 info!(%session_id, "Removing expired auth session");
                                 Some(PartialValue::Refer(*session_id))
                             }
@@ -222,6 +237,8 @@ impl SessionConsistency {
 
             // * If an oauth2 session is past it's expiry, remove it.
             // * If this change removes the api token that is the parent of an oauth2 session, remove it.
+            // * If the parent session of an oauth2 session is revoked, remove it. The same if it has
+            //   expired, unless this one can outlive it.
             // * If an oauth2 session is past the grace window, and no parent session exists, remove it.
             let oauth2_remove: Option<BTreeSet<_>> = entry.get_ava_as_oauth2session_map(Attribute::OAuth2Session).map(|oauth2_sessions| {
                 // If we have oauth2 sessions, we need to be able to lookup if sessions exist in the uat.
@@ -259,6 +276,23 @@ impl SessionConsistency {
                                 token.expiry.is_none_or(|expiry| curtime_odt < expiry)
                             });
 
+                            // The grace window is for a parent that isn't recorded yet. This one is, so we
+                            // know that it ended. An expired one is only still here if another oauth2
+                            // session needs it, which must not keep this one.
+                            let parent_ended = session.parent.as_ref()
+                                .and_then(|parent_id| sessions.and_then(|sessions| sessions.get(parent_id)))
+                                .is_some_and(|parent| match &parent.state {
+                                    SessionState::RevokedAt(_) => true,
+                                    SessionState::ExpiresAt(exp) => {
+                                        session.authorised_at.is_none() && exp <= &curtime_odt
+                                    }
+                                    SessionState::NeverExpires => false,
+                                });
+                            if parent_ended {
+                                info!(%o2_session_id, parent_id = ?session.parent, "Removing oauth2 session whose parent ended");
+                                return Some(PartialValue::Refer(*o2_session_id));
+                            }
+
                             // Okay, now check the issued / grace time for parent enforcement.
                                 if api_token_valid || sessions.map(|session_map| {
                                     if let Some(parent_session_id) = session.parent.as_ref() {
@@ -280,8 +314,10 @@ impl SessionConsistency {
                                     debug!("Parent session remains valid.");
                                     None
                                 } else {
-                                    // Can't find the parent. Are we within grace window
-                                    if session.issued_at + AUTH_TOKEN_GRACE_WINDOW <= curtime_odt {
+                                    // Can't find the parent. Are we within grace window. A client must
+                                    // not extend that by refreshing a session that can outlive it.
+                                    let since = session.authorised_at.unwrap_or(session.issued_at);
+                                    if since + AUTH_TOKEN_GRACE_WINDOW <= curtime_odt {
                                         info!(%o2_session_id, parent_id = ?session.parent, "Removing orphaned oauth2 session");
                                         Some(PartialValue::Refer(*o2_session_id))
                                     } else {
@@ -528,6 +564,7 @@ mod tests {
                         rs_uuid,
                         dynamic: None,
                         rotated_from: None,
+                        authorised_at: None,
                     },
                 )
             ),
@@ -619,9 +656,19 @@ mod tests {
     // test removal of a session removes related oauth2 sessions.
     #[qs_test]
     async fn test_session_consistency_oauth2_removed_by_parent(server: &QueryServer) {
+        oauth2_removed_by_parent(server, AUTH_TOKEN_GRACE_WINDOW).await
+    }
+
+    // The grace window is only for a parent that is missing, not for one that is revoked.
+    #[qs_test]
+    async fn test_session_consistency_oauth2_removed_by_parent_in_grace(server: &QueryServer) {
+        oauth2_removed_by_parent(server, Duration::from_secs(1)).await
+    }
+
+    async fn oauth2_removed_by_parent(server: &QueryServer, after: Duration) {
         let curtime = duration_from_epoch_now();
         let curtime_odt = OffsetDateTime::UNIX_EPOCH + curtime;
-        let exp_curtime = curtime + AUTH_TOKEN_GRACE_WINDOW;
+        let exp_curtime = curtime + after;
 
         let p = CryptoPolicy::minimum();
         let cred =
@@ -705,6 +752,7 @@ mod tests {
                         rs_uuid,
                         dynamic: None,
                         rotated_from: None,
+                        authorised_at: None,
                     },
                 )
             ),
@@ -755,7 +803,6 @@ mod tests {
             .expect("No session map found");
         assert!(matches!(session.state, SessionState::NeverExpires));
 
-        // We need the time to be past grace_window.
         assert!(server_txn.commit().is_ok());
         let mut server_txn = server.write(exp_curtime).await.unwrap();
 
@@ -869,6 +916,7 @@ mod tests {
                 rs_uuid,
                 dynamic: None,
                 rotated_from: None,
+                authorised_at: None,
             },
         );
 

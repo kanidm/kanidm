@@ -34,6 +34,20 @@ export function useSession(): AuthenticatedSession {
   return session;
 }
 
+const SignOutContext = createContext<(() => Promise<void>) | null>(null);
+
+/**
+ * Sign out of the current session. `SessionGate` shows a failure even if the server removed the
+ * cookies, which takes away the page that called this.
+ */
+export function useSignOut(): () => Promise<void> {
+  const signOut = use(SignOutContext);
+  if (!signOut) {
+    throw new Error("There is no session");
+  }
+  return signOut;
+}
+
 const CredentialsSavedContext = createContext<(isSaved: boolean) => void>(() => undefined);
 
 /**
@@ -112,31 +126,33 @@ function SessionPages({ session, children }: { session: Session; children: React
   return (
     // The key discards everything that components hold for the previous account.
     <SessionContext key={session.uuid} value={session}>
-      <CredentialsSavedContext value={setHasSavedCredentials}>
-        <LeaveGuardContext value={setLeaveGuard}>
-          <ToastProvider>
-            <UnlockEditing session={session}>
-              <AppLayout
-                session={session}
-                checkedAt={dataUpdatedAt}
-                isSigningOut={signOut.isPending}
-                onSignOut={() => {
-                  const leave = () => signOut.mutate();
-                  if (leaveGuard.current) {
-                    leaveGuard.current(leave);
-                  } else {
-                    leave();
-                  }
-                }}
-              >
-                {error && <CheckError error={error} />}
-                {signOut.error && <SignOutError error={signOut.error} />}
-                {children}
-              </AppLayout>
-            </UnlockEditing>
-          </ToastProvider>
-        </LeaveGuardContext>
-      </CredentialsSavedContext>
+      <SignOutContext value={signOut.mutateAsync}>
+        <CredentialsSavedContext value={setHasSavedCredentials}>
+          <LeaveGuardContext value={setLeaveGuard}>
+            <ToastProvider>
+              <UnlockEditing session={session}>
+                <AppLayout
+                  session={session}
+                  checkedAt={dataUpdatedAt}
+                  isSigningOut={signOut.isPending}
+                  onSignOut={() => {
+                    const leave = () => signOut.mutate();
+                    if (leaveGuard.current) {
+                      leaveGuard.current(leave);
+                    } else {
+                      leave();
+                    }
+                  }}
+                >
+                  {error && <CheckError error={error} />}
+                  {signOut.error && <SignOutError error={signOut.error} />}
+                  {children}
+                </AppLayout>
+              </UnlockEditing>
+            </ToastProvider>
+          </LeaveGuardContext>
+        </CredentialsSavedContext>
+      </SignOutContext>
     </SessionContext>
   );
 }

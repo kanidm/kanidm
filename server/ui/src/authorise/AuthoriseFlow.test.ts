@@ -15,6 +15,7 @@ const EMAILS = new Map([
 function account(uuid: string, spn: string) {
   return {
     state: "authenticated",
+    session_id: "66666666-7777-4888-9999-aaaaaaaaaaaa",
     uuid,
     spn,
     display_name: spn,

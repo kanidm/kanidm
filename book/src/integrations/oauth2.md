@@ -686,11 +686,9 @@ that the audience is its own resource, and that the scope has the permission for
 [introspect](https://datatracker.ietf.org/doc/html/rfc7662) the token at `/oauth2/token/introspect`, so that access ends
 when you revoke it. `upn` is the name of the mailbox.
 
-People have to sign in again when their login session ends, which is after a day unless you change
-[`auth-expiry`](../accounts/account_policy.md#setting-maximum-session-time). That also changes how long people stay
-signed in to Kanidm in a browser. They also have to if the application hasn't connected for 16 hours, unless you change
-that with `kanidm system oauth2 set-refresh-token-expiry`. The sign-in window of macOS may not offer a saved passkey.
-People who add an account there may need a password and TOTP.
+People have to sign in again when their login session ends, which is after a day by default, or if the application
+hasn't connected for 16 hours. You can [keep them signed in](#keeping-people-signed-in) for longer. The sign-in window
+of macOS may not offer a saved passkey. People who add an account there may need a password and TOTP.
 
 Outlook for Mac only opens the sign-in page of Kanidm if the host, such as `idm.example.com`, is in its managed
 preference `ADFSAuthorizedURLs`. This needs the version for Microsoft 365, 16.106 or later, see
@@ -702,6 +700,73 @@ The Mail application of iOS 27.3 and the accounts of macOS 27.3 have signed in t
 iPhone can send no challenge, but then a verifier. Outlook 16.118 for Mac has signed in too, with a proxy that added to
 the answers what these endpoints now send themselves. Outlook on Windows, iOS and Android has not been tested. What it
 needs is from published reports.
+
+## Keeping People Signed In
+
+A client loses access when the login session ends with which the person signed in to it, which is after a day by default.
+People then have to sign in again. On domain level 1.14, you can let some clients keep access for longer, such as mail
+on a phone or a desktop, without longer sessions in the browser. This needs three settings:
+
+```bash
+# How long people stay signed in to this client, here 90 days.
+kanidm system oauth2 set-grant-lifetime <client name> 7776000
+# After how long without use the client loses access, here 30 days. The default is 16 hours.
+kanidm system oauth2 set-refresh-token-expiry <client name> 2592000
+# How long the account policy allows this for.
+kanidm group account-policy oauth2-grant-lifetime idm_all_accounts 7776000
+```
+
+In the web interface, the first two are on the Advanced tab of the client.
+
+- The lifetime counts from when the person signs in to the client. Renewing tokens doesn't extend it. If it is shorter
+  than the session, access ends earlier than the session, whatever the account policy allows.
+- Each new sign-in gives new access with the full lifetime. While the person is logged in to Kanidm, that can happen
+  without a question if Kanidm [remembers their consent](#remembered-consent) or doesn't ask for it. The access from the
+  sign-in before stays until it ends too. So don't set this for a web application that signs people in on every visit.
+- The smallest value of all [account policies](../accounts/account_policy.md#policy-resolution) of a person counts. A
+  policy that sets `auth-expiry` but not `oauth2-grant-lifetime` allows nothing beyond the session. The server logs when
+  a grant has reached its end, and the limits for it.
+- A changed value also applies to grants that already have a lifetime, from the next time that the client renews its
+  tokens. A grant from before the client had this setting ends with its session.
+- Without a value, `set-grant-lifetime` binds the client to the session again.
+- Dynamically registered clients, client credentials and exchanged API tokens don't use this setting.
+
+These still end access before that time:
+
+- The person logs out in the browser with which they signed in to the client, or somebody ends that session. This also
+  works after the session has expired.
+- The password, TOTP or passkey that the person used for that session is changed or removed.
+- The account expires or is deleted.
+- An old refresh token is used again, which can mean that somebody has stolen it.
+- The scope maps give the person none of the scopes any more. If only some are left, the client keeps those. This is
+  checked each time that the client renews its tokens, and only for clients with a grant lifetime.
+- The account has had more than 48 login sessions since then. The server keeps the newest 48, including those that ended
+  in the last 7 days.
+
+A service that validates access tokens itself, and doesn't introspect them, can accept one for up to 15 minutes after
+access has ended.
+
+> [!WARNING]
+>
+> A stolen refresh token is also useful for longer. If neither the client nor a thief uses it, access ends after the
+> time without use, so don't make that longer than people need.
+
+### Lost Devices
+
+People can see which clients have access, and end it, on the Sessions page of the web interface or with these commands:
+
+```bash
+kanidm person oauth2-session status <username>
+kanidm person oauth2-session destroy <username> <session id>
+```
+
+This also withdraws the [remembered consent](#remembered-consent) for that client. The person's other devices keep their
+access to it.
+
+Members of `idm_people_admins` can do this for others, except for high-privilege accounts. If the person also signed in
+to Kanidm on the lost device, then they should end that login session too, on the same page or with
+`kanidm person session`. Administrators can't do that for them by default. The person should also remove passkeys that
+were on the device.
 
 ## Resetting a Basic Client Secret
 
@@ -860,16 +925,20 @@ Kanidm can only skip the question if the redirect address or a secret proves whi
 Kanidm keeps a person's approvals of the last eight different requests for each client, in the attribute
 `oauth2_consent` of the account. They are withdrawn when:
 
-- somebody ends an OAuth2 session of the person with that client by hand, while the session is still valid
+- somebody ends an OAuth2 session of the person with that client by hand, while the session is still valid. People can
+  always do this for their own account, also in a session that isn't unlocked
 - the client is deleted. Restoring it doesn't bring them back
 - the person, a member of `idm_people_admins`, or for a service account somebody who manages it, withdraws them for all
   clients, with a `DELETE` to `/v1/person/{id}/_attr/oauth2_consent` in a session that is unlocked for changes. This
   also works when the application has no session. As for other changes, `idm_people_admins` can't do this for members of
   `idm_high_privilege`. The address for a service account is `/v1/service_account/{id}/_attr/oauth2_consent`.
 
-Consent stays when the person logs out, when a session expires, and when the application revokes its own token. Removing
-a scope, resource or redirect address from the client makes its requests smaller or refuses them. If you add the same
-one again, the earlier approval counts again.
+Consent stays when the person logs out, when somebody ends a login session, when a session expires, and when the
+application revokes its own token. Removing a scope, resource or redirect address from the client makes its requests
+smaller or refuses them. If you add the same one again, the earlier approval counts again.
+
+Withdrawing consent through `oauth2_consent` doesn't end the access that an application already has, which can
+[last longer than the login session](#keeping-people-signed-in). End its OAuth2 sessions for that.
 
 ## Disabling the consent prompt in enterprise environments
 

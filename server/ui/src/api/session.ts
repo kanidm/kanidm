@@ -2,7 +2,7 @@ import * as v from "valibot";
 import { ApiError, request } from "./request";
 
 /** An RFC 3339 time, as milliseconds since the epoch. */
-const Timestamp = v.pipe(
+export const Timestamp = v.pipe(
   v.string(),
   v.isoTimestamp(),
   v.transform((value) => Date.parse(value)),
@@ -18,6 +18,8 @@ const Privilege = v.variant("state", [
 const Session = v.variant("state", [
   v.object({
     state: v.literal("authenticated"),
+    /** Identifies this one among the logins of the account. */
+    session_id: v.string(),
     /** Those of built-in accounts have no valid version, so a check for UUIDs can reject them. */
     uuid: v.string(),
     spn: v.string(),

@@ -23,16 +23,16 @@ use std::str::FromStr;
 use url::{form_urlencoded, Url};
 use uuid::{uuid, Uuid};
 
-const CLIENT: &str = "stalwart_mail";
-const RESOURCE: &str = "https://mail.example.com";
+pub(crate) const CLIENT: &str = "stalwart_mail";
+pub(crate) const RESOURCE: &str = "https://mail.example.com";
 const OUTLOOK: Uuid = uuid!("d3590ed6-52b3-4102-aeff-aad2292ab01c");
 const OUTLOOK_REDIRECT: &str = "msauth.com.microsoft.Outlook://auth";
 const OUTLOOK_SCOPE: &str = "profile offline_access openid https://mail.example.com//openid";
-const APPLE_MAIL: Uuid = uuid!("f8d98a96-0999-43f5-8af3-69971c7bb423");
-const APPLE_REDIRECT: &str = "com.apple.Preferences://oauth-redirect";
+pub(crate) const APPLE_MAIL: Uuid = uuid!("f8d98a96-0999-43f5-8af3-69971c7bb423");
+pub(crate) const APPLE_REDIRECT: &str = "com.apple.Preferences://oauth-redirect";
 
 /// Use the client library, as the command line tools do.
-async fn setup_mail(rsclient: &KanidmClient) {
+pub(crate) async fn setup_mail(rsclient: &KanidmClient) {
     setup(rsclient).await;
     rsclient
         .idm_person_account_set_attr(NOT_ADMIN_TEST_USERNAME, "mail", &[NOT_ADMIN_TEST_EMAIL])
@@ -64,13 +64,13 @@ async fn setup_mail(rsclient: &KanidmClient) {
     }
 }
 
-fn encode(parameters: &[(&str, &str)]) -> String {
+pub(crate) fn encode(parameters: &[(&str, &str)]) -> String {
     form_urlencoded::Serializer::new(String::new())
         .extend_pairs(parameters)
         .finish()
 }
 
-async fn post(browser: &Browser<'_>, path: &str, form: &[(&str, &str)]) -> Response {
+pub(crate) async fn post(browser: &Browser<'_>, path: &str, form: &[(&str, &str)]) -> Response {
     let response = browser
         .bare(Method::POST, path, None)
         .form(form)
@@ -81,7 +81,7 @@ async fn post(browser: &Browser<'_>, path: &str, form: &[(&str, &str)]) -> Respo
     response
 }
 
-async fn tokens(browser: &Browser<'_>, form: &[(&str, &str)]) -> Value {
+pub(crate) async fn tokens(browser: &Browser<'_>, form: &[(&str, &str)]) -> Value {
     let response = post(browser, ADFS_TOKEN_ENDPOINT, form).await;
     assert_eq!(response.status(), StatusCode::OK);
     response.json().await.unwrap()

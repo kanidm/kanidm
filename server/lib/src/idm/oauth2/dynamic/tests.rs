@@ -306,6 +306,7 @@ fn manual_sessions_keep_their_stored_format() {
         rs_uuid: SERVICE,
         dynamic: None,
         rotated_from: None,
+        authorised_at: None,
     };
     let dynamic = OAuth2Session {
         dynamic: Some(Box::new(OAuth2DynamicGrant {

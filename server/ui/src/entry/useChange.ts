@@ -16,22 +16,25 @@ export interface Change<Variables> {
 }
 
 /**
- * Make a change to an entry, which needs editing to be unlocked. `onSuccess` and `onError`
+ * Make a change to an entry, which usually needs editing to be unlocked. `onSuccess` and `onError`
  * are only called while the component is shown. A late answer must not affect another page.
  */
 export function useChange<Variables, Result>({
   change,
   onSuccess,
   onError,
+  whileLocked = false,
 }: {
   change: (variables: Variables) => Promise<Result>;
   onSuccess: (result: Result, variables: Variables) => Promise<void> | void;
   onError?: (error: Error) => void;
+  /** The server also allows this change while editing is locked. */
+  whileLocked?: boolean;
 }): Change<Variables> {
   const client = useQueryClient();
   const { privilege } = useSession();
   const unlock = useUnlockEditing();
-  const isLocked = privilege.state !== "active";
+  const isLocked = !whileLocked && privilege.state !== "active";
   const isShown = useRef(false);
   useEffect(() => {
     isShown.current = true;

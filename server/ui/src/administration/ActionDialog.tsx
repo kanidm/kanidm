@@ -23,6 +23,7 @@ interface Props<Result> {
   /** What the main button does. */
   action: string;
   isDestructive?: boolean;
+  whileLocked?: Parameters<typeof useChange>[0]["whileLocked"];
   /** Called with what the user has entered by then. */
   change: () => Promise<Result>;
   /** Shown for a moment after the change was made. */
@@ -65,6 +66,7 @@ export function ActionDialog<Result>({
   onDone = onClose,
   onBack,
   onNext,
+  whileLocked = false,
   children,
   ...dialog
 }: Props<Result>) {
@@ -76,6 +78,7 @@ export function ActionDialog<Result>({
   const [lost, setLost] = useState<string | null>(null);
   const change = useChange({
     change: make,
+    whileLocked,
     onSuccess: async (result) => {
       if (done) {
         say(done);

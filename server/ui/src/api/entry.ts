@@ -51,6 +51,7 @@ const SETTINGS = {
   oauth2_rs_adfs_compat: "boolean",
   // In seconds.
   oauth2_refresh_token_expiry: "number",
+  oauth2_grant_lifetime: "number",
 } as const;
 export type TextAttribute = (typeof TEXTS)[number] | keyof typeof SETTINGS | CustomField;
 

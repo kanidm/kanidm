@@ -40,6 +40,32 @@ impl GroupAccountPolicyOpt {
                 }
             }
 
+            GroupAccountPolicyOpt::Oauth2GrantLifetimeLimit { name, seconds } => {
+                let client = opt.to_client(OpType::Write).await;
+                if let Err(e) = client
+                    .group_account_policy_oauth2_grant_lifetime_limit_set(name, *seconds)
+                    .await
+                {
+                    handle_group_account_policy_error(e, opt.output_mode);
+                } else {
+                    opt.output_mode
+                        .print_message("Updated OAuth2 grant lifetime.");
+                }
+            }
+
+            GroupAccountPolicyOpt::ResetOauth2GrantLifetimeLimit { name } => {
+                let client = opt.to_client(OpType::Write).await;
+                if let Err(e) = client
+                    .group_account_policy_oauth2_grant_lifetime_limit_reset(name)
+                    .await
+                {
+                    handle_group_account_policy_error(e, opt.output_mode);
+                } else {
+                    opt.output_mode
+                        .print_message("Successfully reset OAuth2 grant lifetime.");
+                }
+            }
+
             GroupAccountPolicyOpt::CredentialTypeMinimum { name, value } => {
                 let client = opt.to_client(OpType::Write).await;
                 if let Err(e) = client

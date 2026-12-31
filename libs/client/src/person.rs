@@ -2,7 +2,7 @@ use crate::{ClientError, KanidmClient};
 use kanidm_proto::{
     constants::*,
     internal::{CredentialStatus, IdentifyUserRequest, IdentifyUserResponse},
-    v1::{AccountUnixExtend, Entry, SingleStringRequest, UatStatus},
+    v1::{AccountUnixExtend, Entry, OAuth2Session, SingleStringRequest, UatStatus},
 };
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -267,6 +267,24 @@ impl KanidmClient {
             format!("/v1/account/{}/_user_auth_token/{}", id, token_id).as_str(),
         )
         .await
+    }
+
+    /// The OAuth2 clients that have access now, with the permission of this person.
+    pub async fn idm_person_oauth2_sessions(
+        &self,
+        id: &str,
+    ) -> Result<Vec<OAuth2Session>, ClientError> {
+        self.perform_get_request(&format!("/v1/person/{id}/_oauth2_sessions"))
+            .await
+    }
+
+    pub async fn idm_person_oauth2_session_destroy(
+        &self,
+        id: &str,
+        session_id: Uuid,
+    ) -> Result<(), ClientError> {
+        self.perform_delete_request(&format!("/v1/person/{id}/_oauth2_sessions/{session_id}"))
+            .await
     }
 
     pub async fn idm_person_certificate_list(&self, id: &str) -> Result<Vec<Entry>, ClientError> {

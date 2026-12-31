@@ -22,21 +22,21 @@ use kanidm_proto::{internal::UserAuthToken, oauth2::IdTokenSignAlg, oauth2_regis
 use serde_json::{json, Value as Json};
 use std::str::FromStr;
 
-const NOW: u64 = 6000;
+pub(in crate::idm::oauth2) const NOW: u64 = 6000;
 const OUTLOOK: &str = "d3590ed6-52b3-4102-aeff-aad2292ab01c";
 const OUTLOOK_REDIRECT: &str = "msauth.com.microsoft.Outlook://auth";
-const APPLE_MAIL: &str = "f8d98a96-0999-43f5-8af3-69971c7bb423";
-const APPLE_REDIRECT: &str = "com.apple.Preferences://oauth-redirect";
+pub(in crate::idm::oauth2) const APPLE_MAIL: &str = "f8d98a96-0999-43f5-8af3-69971c7bb423";
+pub(in crate::idm::oauth2) const APPLE_REDIRECT: &str = "com.apple.Preferences://oauth-redirect";
 const RESOURCE: &str = "https://mail.example.com";
 const EXCHANGE: &str = "00000002-0000-0ff1-ce00-000000000000";
 /// This is different from the SPN, `testperson1@example.com`.
 const MAIL: &str = "mailbox@example.com";
 
-fn at(seconds: u64) -> Duration {
+pub(in crate::idm::oauth2) fn at(seconds: u64) -> Duration {
     Duration::from_secs(seconds)
 }
 
-async fn modify(idms: &IdmServer, target: Uuid, changes: Vec<Modify>) {
+pub(in crate::idm::oauth2) async fn modify(idms: &IdmServer, target: Uuid, changes: Vec<Modify>) {
     let mut tx = idms.proxy_write(at(NOW)).await.unwrap();
     tx.qs_write
         .internal_modify_uuid(target, &ModifyList::new_list(changes))
@@ -52,7 +52,7 @@ fn compat(enabled: bool) -> Vec<Modify> {
 }
 
 /// A public client with everything that the applications need, and a person that can use it.
-async fn setup(idms: &IdmServer) -> (UserAuthToken, Uuid) {
+pub(in crate::idm::oauth2) async fn setup(idms: &IdmServer) -> (UserAuthToken, Uuid) {
     let (uat, _, client) = setup_oauth2_resource_server_public(idms, at(NOW)).await;
     let mut changes = compat(true);
     for id in [OUTLOOK, APPLE_MAIL] {
@@ -104,7 +104,7 @@ fn encode(parameters: &[(&str, &str)]) -> String {
         .finish()
 }
 
-async fn step(
+pub(in crate::idm::oauth2) async fn step(
     idms: &IdmServer,
     uat: &UserAuthToken,
     transaction: &AuthoriseTransaction,
@@ -117,7 +117,7 @@ async fn step(
 }
 
 /// The user consents. Returns the scopes and resources that they saw, and the address with the code.
-async fn consent(
+pub(in crate::idm::oauth2) async fn consent(
     idms: &IdmServer,
     uat: &UserAuthToken,
     transaction: &AuthoriseTransaction,
@@ -159,7 +159,11 @@ fn parameter(url: &Url, name: &str) -> Option<String> {
         .find_map(|(key, value)| (key == name).then(|| value.into_owned()))
 }
 
-async fn code(idms: &IdmServer, uat: &UserAuthToken, parameters: &[(&str, &str)]) -> String {
+pub(in crate::idm::oauth2) async fn code(
+    idms: &IdmServer,
+    uat: &UserAuthToken,
+    parameters: &[(&str, &str)],
+) -> String {
     let transaction = AuthoriseTransaction::from_adfs(&encode(parameters), at(NOW)).unwrap();
     let (_, _, location) = consent(idms, uat, &transaction).await;
     parameter(&location, "code").unwrap()
@@ -175,7 +179,11 @@ fn request(client_id: &str, grant_type: GrantTypeReq) -> AccessTokenRequest {
     }
 }
 
-fn code_grant(code: &str, redirect_uri: &str, verifier: Option<&str>) -> GrantTypeReq {
+pub(in crate::idm::oauth2) fn code_grant(
+    code: &str,
+    redirect_uri: &str,
+    verifier: Option<&str>,
+) -> GrantTypeReq {
     GrantTypeReq::AuthorizationCode {
         code: code.to_string(),
         redirect_uri: Url::parse(redirect_uri).unwrap(),
@@ -184,7 +192,7 @@ fn code_grant(code: &str, redirect_uri: &str, verifier: Option<&str>) -> GrantTy
     }
 }
 
-fn refresh_grant(tokens: &AccessTokenResponse) -> GrantTypeReq {
+pub(in crate::idm::oauth2) fn refresh_grant(tokens: &AccessTokenResponse) -> GrantTypeReq {
     GrantTypeReq::RefreshToken {
         refresh_token: tokens.refresh_token.clone().unwrap(),
         scope: None,
@@ -193,7 +201,7 @@ fn refresh_grant(tokens: &AccessTokenResponse) -> GrantTypeReq {
 }
 
 /// Use the ADFS token endpoint, as the actor does.
-async fn exchange(
+pub(in crate::idm::oauth2) async fn exchange(
     idms: &IdmServer,
     client_id: &str,
     grant_type: GrantTypeReq,
@@ -225,7 +233,7 @@ async fn exchange_with_scope(
 }
 
 /// Use the standard token endpoint, as the actor does.
-async fn standard_exchange(
+pub(in crate::idm::oauth2) async fn standard_exchange(
     idms: &IdmServer,
     client_id: &str,
     grant_type: GrantTypeReq,
@@ -243,7 +251,11 @@ async fn standard_exchange(
     result
 }
 
-async fn is_active(idms: &IdmServer, tokens: &AccessTokenResponse, ct: Duration) -> bool {
+pub(in crate::idm::oauth2) async fn is_active(
+    idms: &IdmServer,
+    tokens: &AccessTokenResponse,
+    ct: Duration,
+) -> bool {
     idms.proxy_read()
         .await
         .unwrap()
@@ -289,7 +301,9 @@ const APPLE_REQUEST: [(&str, &str); 4] = [
     ("resource", RESOURCE),
 ];
 
-fn apple(extra: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
+pub(in crate::idm::oauth2) fn apple(
+    extra: &[(&'static str, &'static str)],
+) -> Vec<(&'static str, &'static str)> {
     [&APPLE_REQUEST, extra].concat()
 }
 

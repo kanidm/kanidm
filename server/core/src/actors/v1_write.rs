@@ -542,6 +542,40 @@ impl QueryServerWriteV1 {
         skip_all,
         fields(uuid = ?eventid)
     )]
+    pub async fn handle_account_oauth2_session_destroy(
+        &self,
+        client_auth_info: ClientAuthInfo,
+        uuid_or_name: String,
+        session_id: Uuid,
+        eventid: Uuid,
+    ) -> Result<(), OperationError> {
+        let ct = duration_from_epoch_now();
+        let mut idms_prox_write = self.idms.proxy_write(ct).await?;
+        let ident = idms_prox_write
+            .validate_client_auth_info_to_ident(client_auth_info, ct)
+            .inspect_err(|err| error!(?err, "Invalid identity"))?;
+
+        let target = idms_prox_write
+            .qs_write
+            .name_to_uuid(uuid_or_name.as_str())
+            .inspect_err(|err| error!(?err, "Error resolving id to target"))?;
+
+        let dte = DestroySessionTokenEvent {
+            ident,
+            target,
+            token_id: session_id,
+        };
+
+        idms_prox_write
+            .account_destroy_oauth2_session(&dte)
+            .and_then(|()| idms_prox_write.commit())
+    }
+
+    #[instrument(
+        level = "info",
+        skip_all,
+        fields(uuid = ?eventid)
+    )]
     pub async fn handle_logout(
         &self,
         mut client_auth_info: ClientAuthInfo,
@@ -562,9 +596,12 @@ impl QueryServerWriteV1 {
 
         let ident = match validate_result {
             Ok(ident) => ident,
-            Err(OperationError::SessionExpired) | Err(OperationError::NotAuthenticated) => {
-                return Ok(())
+            Err(OperationError::SessionExpired) => {
+                return idms_prox_write
+                    .account_logout_expired(&client_auth_info)
+                    .and_then(|()| idms_prox_write.commit())
             }
+            Err(OperationError::NotAuthenticated) => return Ok(()),
             Err(err) => {
                 error!(?err, "Invalid identity");
                 return Err(err);

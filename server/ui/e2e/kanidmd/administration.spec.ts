@@ -329,12 +329,14 @@ test("manage an OAuth2 client", async ({ page, accounts }) => {
   await field(page, "Proof key (PKCE)").selectOption("Not required (less secure)");
   await field(page, "Token signature").selectOption("RS256 (for older applications)");
   await field(page, "Refresh tokens work for (hours)").fill("1.5");
+  await field(page, "Keep people signed in for (days)").fill("90");
   await button(page, "Save").click();
   await saved(page, "Saved");
   await page.reload();
   await expect(advanced).toContainText(`Short: ${user.username}`);
   await expect(advanced).toContainText("Not required (less secure)");
   await expect(advanced).toContainText("1.5 hours");
+  await expect(advanced).toContainText("90 days");
 
   const [api, mail, host] = ["https://api.example/v1", "imaps://mail.example:993", "mail.example"];
   for (const address of [api, mail, host]) {

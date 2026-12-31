@@ -45,6 +45,26 @@ impl KanidmClient {
             .await
     }
 
+    pub async fn group_account_policy_oauth2_grant_lifetime_limit_set(
+        &self,
+        id: &str,
+        seconds: u32,
+    ) -> Result<(), ClientError> {
+        self.perform_put_request(
+            &format!("/v1/group/{id}/_attr/oauth2_grant_lifetime_limit"),
+            vec![seconds.to_string()],
+        )
+        .await
+    }
+
+    pub async fn group_account_policy_oauth2_grant_lifetime_limit_reset(
+        &self,
+        id: &str,
+    ) -> Result<(), ClientError> {
+        self.perform_delete_request(&format!("/v1/group/{id}/_attr/oauth2_grant_lifetime_limit"))
+            .await
+    }
+
     pub async fn group_account_policy_credential_type_minimum_set(
         &self,
         id: &str,

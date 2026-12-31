@@ -600,6 +600,75 @@ async fn test_authorise_remembered_consent(rsclient: &KanidmClient) {
     window.consent_token(tx).await;
 }
 
+/// A person who ends the access of an application is asked again. One who ends another login isn't,
+/// also if that ends the access.
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
+async fn test_authorise_after_ending_access(rsclient: &KanidmClient) {
+    setup(rsclient).await;
+    let client_secret = rsclient
+        .idm_oauth2_rs_get_basic_secret(TEST_INTEGRATION_RS_ID)
+        .await
+        .expect("Failed to read the secret")
+        .expect("Missing secret");
+    let applications = format!("/v1/person/{NOT_ADMIN_TEST_USERNAME}/_oauth2_sessions");
+    let logins = format!("/v1/account/{NOT_ADMIN_TEST_USERNAME}/_user_auth_token");
+    let browser = Browser::new(rsclient);
+    let mut window = Window::with_person(&browser).await;
+    let mut other = Window::with_person(&browser).await;
+    recorded_sessions(&browser, &window.cookies(), 2).await;
+
+    let tx = window.begin(&AuthRequest::new()).await;
+    let consent_token = window.consent_token(tx).await;
+    window.end(tx, "_permit", &consent_token).await;
+    for ends_login in [true, false] {
+        let secret = PkceS256Secret::default();
+        let url = other.complete(&AuthRequest::with_secret(&secret)).await;
+        let response = browser
+            .bare(Method::POST, "/oauth2/token", None)
+            .basic_auth(TEST_INTEGRATION_RS_ID, Some(&client_secret))
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", &query(&url, "code")),
+                ("redirect_uri", TEST_INTEGRATION_RS_REDIRECT_URL),
+                ("code_verifier", &secret.to_verifier()),
+            ])
+            .send()
+            .await
+            .expect("Failed to send request");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let list = async |window: &Window<'_>| -> Vec<Value> {
+            let response = browser
+                .send(Method::GET, &applications, Some(&window.cookies()))
+                .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            response.json().await.expect("Invalid sessions")
+        };
+        let sessions = list(&window).await;
+        assert_eq!(sessions.len(), 1);
+        let ended = if ends_login {
+            format!("{logins}/{}", sessions[0]["parent"].as_str().unwrap())
+        } else {
+            format!("{applications}/{}", sessions[0]["id"].as_str().unwrap())
+        };
+        let response = browser
+            .bare(Method::DELETE, &ended, Some(&window.cookies()))
+            .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
+            .send()
+            .await
+            .expect("Failed to send request");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(list(&window).await.is_empty());
+        if ends_login {
+            assert_permitted(&window.complete(&AuthRequest::new()).await);
+            other = Window::with_person(&browser).await;
+            recorded_sessions(&browser, &other.cookies(), 3).await;
+        } else {
+            window.assert_no_consent().await;
+        }
+    }
+}
+
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_authorise_consent_email(rsclient: &KanidmClient) {
     setup(rsclient).await;

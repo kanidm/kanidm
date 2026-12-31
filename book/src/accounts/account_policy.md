@@ -31,6 +31,12 @@ The minimum security strength of credentials that may be assigned to this accoun
 `attested_passkey` requires
 [configuring an allowlist of trusted authenticators](#setting-webauthn-attestation-ca-lists).
 
+### OAuth2 Grant Lifetime
+
+The time in seconds for which OAuth2 clients may keep access after a person signed in to them, if that is longer than
+the authentication session. This has an effect only for clients with their own
+[grant lifetime](../integrations/oauth2.md#keeping-people-signed-in). By default, all access ends with the session.
+
 ### Password Minimum Length
 
 The minimum length for passwords (if they are allowed).
@@ -55,9 +61,13 @@ that two policies interact and make their combination stricter than their parts.
 | ---------------------------- | ---------------------------- |
 | auth-expiry                  | smallest value               |
 | credential-type-minimum      | largest value                |
+| oauth2-grant-lifetime        | smallest value               |
 | password-minimum-length      | largest value                |
 | privilege-expiry             | smallest value               |
 | webauthn-attestation-ca-list | intersection of equal values |
+
+A policy that sets auth-expiry but not oauth2-grant-lifetime counts as `0` for the latter. A group with shorter sessions
+therefore also keeps OAuth2 access within the session, whatever other policies allow.
 
 ### Example Resolution
 
@@ -116,6 +126,27 @@ To set the maximum authentication session time
 kanidm group account-policy auth-expiry <group name> <seconds>
 kanidm group account-policy auth-expiry my_admin_group 86400
 ```
+
+### Allowing OAuth2 Access to Outlive a Session
+
+OAuth2 clients lose access when the session ends with which the person signed in to them. The oauth2-grant-lifetime value
+allows clients to keep it for longer, such as mail on a phone. It counts from that sign-in, and each client also needs
+[its own setting](../integrations/oauth2.md#keeping-people-signed-in).
+
+```shell
+kanidm group account-policy oauth2-grant-lifetime <group name> <seconds>
+kanidm group account-policy oauth2-grant-lifetime idm_all_accounts 7776000
+```
+
+`idm_all_accounts` always has a value for auth-expiry, so it needs this value too. So does every other group of the
+person that sets auth-expiry.
+
+A lower value also applies to access that people have already given, from the next time that the client renews its
+tokens.
+
+A value of 0 ends access with the session again. `kanidm group account-policy reset-oauth2-grant-lifetime <group name>`
+does the same for a group that sets auth-expiry. For another group it only removes the limit, and then the limits of the
+person's other groups decide.
 
 ### Setting Minimum Password Length
 

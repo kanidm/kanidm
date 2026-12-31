@@ -1144,6 +1144,24 @@ impl QueryServerWriteTransaction<'_> {
             syntax: SyntaxType::UuidN,
             ..Default::default()
         });
+        attrs.push(SchemaAttribute {
+            name: Attribute::OAuth2GrantLifetime,
+            uuid: uuid!("3b730e2a-1c15-4937-b2ea-06ba119c3349"),
+            description:
+                "The time in seconds after which a person has to sign in to the OAuth2 client again. Access can then outlive the session that approved it"
+                    .into(),
+            syntax: SyntaxType::Uint32,
+            ..Default::default()
+        });
+        attrs.push(SchemaAttribute {
+            name: Attribute::OAuth2GrantLifetimeLimit,
+            uuid: uuid!("4e4362d6-fe19-47ed-aa5d-6c3460be8d40"),
+            description:
+                "The time in seconds for which OAuth2 access of the members may outlive the session that approved it"
+                    .into(),
+            syntax: SyntaxType::Uint32,
+            ..Default::default()
+        });
         classes.extend(scim_outbound::classes());
         oauth2_dcr::extend_classes(&mut classes)?;
         let resource_server = classes
@@ -1154,9 +1172,21 @@ impl QueryServerWriteTransaction<'_> {
                     "compiled schema is missing the OAuth2 resource server class".into(),
                 )
             })?;
-        resource_server
+        resource_server.systemmay.extend([
+            Attribute::OAuth2RsResourceIndicators,
+            Attribute::OAuth2GrantLifetime,
+        ]);
+        let account_policy = classes
+            .iter_mut()
+            .find(|class| class.name == EntryClass::AccountPolicy.as_str())
+            .ok_or_else(|| {
+                OperationError::InvalidSchemaState(
+                    "compiled schema is missing the account policy class".into(),
+                )
+            })?;
+        account_policy
             .systemmay
-            .push(Attribute::OAuth2RsResourceIndicators);
+            .push(Attribute::OAuth2GrantLifetimeLimit);
         // Only a public client can be served without a client secret.
         let public_client = classes
             .iter_mut()
@@ -1243,6 +1273,34 @@ impl QueryServerWriteTransaction<'_> {
             )?;
         }
         Ok(())
+    }
+
+    pub(crate) fn migrate_domain_patch_level_7(&mut self) -> Result<(), OperationError> {
+        self.extend_builtin_access(
+            UUID_IDM_ACP_OAUTH2_MANAGE_V1,
+            ATTR_OAUTH2_GRANT_LIFETIME,
+            &[
+                Attribute::AcpSearchAttr,
+                Attribute::AcpCreateAttr,
+                Attribute::AcpModifyPresentAttr,
+                Attribute::AcpModifyRemovedAttr,
+            ],
+        )?;
+        self.extend_builtin_access(
+            UUID_IDM_ACP_GROUP_ACCOUNT_POLICY_MANAGE,
+            ATTR_OAUTH2_GRANT_LIFETIME_LIMIT,
+            &[
+                Attribute::AcpSearchAttr,
+                Attribute::AcpModifyPresentAttr,
+                Attribute::AcpModifyRemovedAttr,
+            ],
+        )?;
+        // People could already end their own login sessions.
+        self.extend_builtin_access(
+            UUID_IDM_ACP_SELF_WRITE_V1,
+            ATTR_OAUTH2_SESSION,
+            &[Attribute::AcpModifyRemovedAttr],
+        )
     }
 
     /// Add an attribute to a built-in access control profile, if the profile still exists.
@@ -1480,6 +1538,54 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        let grant_access: Vec<(Uuid, Attribute, &str)> = [
+            (
+                UUID_IDM_ACP_OAUTH2_MANAGE_V1,
+                ATTR_OAUTH2_GRANT_LIFETIME,
+                &[
+                    Attribute::AcpSearchAttr,
+                    Attribute::AcpCreateAttr,
+                    Attribute::AcpModifyPresentAttr,
+                    Attribute::AcpModifyRemovedAttr,
+                ][..],
+            ),
+            (
+                UUID_IDM_ACP_GROUP_ACCOUNT_POLICY_MANAGE,
+                ATTR_OAUTH2_GRANT_LIFETIME_LIMIT,
+                &[
+                    Attribute::AcpSearchAttr,
+                    Attribute::AcpModifyPresentAttr,
+                    Attribute::AcpModifyRemovedAttr,
+                ],
+            ),
+            (
+                UUID_IDM_ACP_SELF_WRITE_V1,
+                ATTR_OAUTH2_SESSION,
+                &[Attribute::AcpModifyRemovedAttr],
+            ),
+        ]
+        .into_iter()
+        .flat_map(|(profile, name, lists)| {
+            lists.iter().map(move |list| (profile, list.clone(), name))
+        })
+        .collect();
+        let has_grant_access = async |server: &QueryServer| {
+            let mut tx = server.read().await.unwrap();
+            grant_access
+                .iter()
+                .map(|(profile, list, name)| {
+                    tx.internal_search_uuid(*profile)
+                        .unwrap()
+                        .attribute_equality(list, &PartialValue::new_iutf8(name))
+                })
+                .collect::<Vec<_>>()
+        };
+        let remove_grant_access = |tx: &mut QueryServerWriteTransaction| {
+            for (profile, list, name) in &grant_access {
+                let change = ModifyList::new_remove(list.clone(), PartialValue::new_iutf8(name));
+                tx.internal_modify_uuid(*profile, &change).unwrap();
+            }
+        };
         let has_all_indexes = async |server: &QueryServer| {
             let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
             tx.get_be_txn().missing_idxs().unwrap().is_empty()
@@ -1551,6 +1657,7 @@ mod tests {
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_3)),
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_4)),
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_5)),
+            (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_6)),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let database = dir.path().join("kanidm.db");
@@ -1633,8 +1740,11 @@ mod tests {
                             .unwrap();
                         }
                     }
-                    tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_adfs_access)
-                        .unwrap();
+                    if patch_level < PATCH_LEVEL_6 {
+                        tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_adfs_access)
+                            .unwrap();
+                    }
+                    remove_grant_access(&mut tx);
                     tx.internal_modify_uuid(
                         UUID_DOMAIN_INFO,
                         &ModifyList::new_purge_and_set(
@@ -1672,6 +1782,7 @@ mod tests {
             assert_eq!(consent_profiles(&server).await, consent_access.len());
             assert!(has_consent_index(&server).await);
             assert_eq!(has_adfs_access(&server).await, [true; 8]);
+            assert_eq!(has_grant_access(&server).await, [true; 8]);
             assert!(has_all_indexes(&server).await);
 
             // The existing resource server can issue client IDs after administrator opt-in.
@@ -1798,6 +1909,25 @@ mod tests {
                 .unwrap();
             assert!(has_all_indexes(&server).await);
             assert!(has_index_tables());
+
+            // The same for the lifetime of grants.
+            let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+            remove_grant_access(&mut tx);
+            tx.internal_modify_uuid(
+                UUID_DOMAIN_INFO,
+                &ModifyList::new_purge_and_set(Attribute::PatchLevel, Value::Uint32(PATCH_LEVEL_6)),
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            assert_eq!(has_grant_access(&server).await, [false; 8]);
+            drop(server);
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
+                .await
+                .unwrap();
+            assert_eq!(has_grant_access(&server).await, [true; 8]);
+            assert!(!has_resource_access(&server).await);
 
             // An explicit remigration that reapplies the built-in profiles
             // also restores the permissions from the patches.

@@ -64,8 +64,10 @@ use crate::utils::{valid_resource_identifier, ResourceSet};
 use crate::valueset::OAuth2Approval;
 
 mod adfs;
+mod lasting;
 pub use adfs::AdfsKeySet;
 use adfs::{AdfsCode, AdfsCompat, AdfsContext, AdfsRefresh};
+use lasting::LastingGrant;
 mod transaction;
 pub use transaction::{
     AuthoriseAccount, AuthoriseStep, AuthoriseTransaction, FormResponse,
@@ -230,6 +232,8 @@ struct OAuth2SessionContext {
     dynamic: Option<DynamicContext>,
     /// Only present for a grant from the ADFS endpoints.
     adfs: Option<AdfsContext>,
+    /// Only present for a grant that can outlive the session that approved it.
+    lasting: Option<LastingGrant>,
 }
 
 // == internal state formats that we encrypt and send.
@@ -336,6 +340,9 @@ struct TokenExchangeCode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     adfs: Option<AdfsCode>,
 }
+
+/// How long a code can be exchanged after the person approved the client, in seconds.
+const CODE_LIFETIME: u64 = 60;
 
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) enum Oauth2TokenType {
@@ -677,6 +684,8 @@ pub struct Oauth2RS {
     key_object: Arc<KeyObject>,
 
     refresh_token_expiry: u32,
+    /// How long a grant lasts, in seconds. None binds it to the session that approved it.
+    grant_lifetime: Option<u32>,
 
     // For oidc we also need our issuer url.
     iss: Url,
@@ -1370,6 +1379,9 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
                 let refresh_token_expiry = ent
                     .get_ava_single_uint32(Attribute::OAuth2RefreshTokenExpiry)
                     .unwrap_or(OAUTH_REFRESH_TOKEN_EXPIRY);
+                let grant_lifetime = ent
+                    .get_ava_single_uint32(Attribute::OAuth2GrantLifetime)
+                    .filter(|seconds| *seconds > 0);
 
                 let mut authorization_endpoint = self.inner.origin.clone();
                 authorization_endpoint.set_path(uri::OAUTH2_AUTHORISE);
@@ -1437,6 +1449,7 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
                     sign_alg,
                     key_object,
                     refresh_token_expiry,
+                    grant_lifetime,
                     iss,
                     authorization_endpoint,
                     token_endpoint,
@@ -1860,7 +1873,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         }
 
         // The exchange must be performed in the next 60 seconds.
-        let expiry = ct.as_secs() + 60;
+        let expiry = ct.as_secs() + CODE_LIFETIME;
 
         // Get the resource server config based on this client_id.
         let o2rs = self
@@ -2105,6 +2118,16 @@ impl IdmServerProxyWriteTransaction<'_> {
         // ==== We are now GOOD TO GO! ====
         // Grant the access token response.
         let parent_session_id = Some(code_xchg.session_id);
+        // The lifetime counts from the approval, which is when the code was issued.
+        let authorised_at = OffsetDateTime::UNIX_EPOCH
+            + Duration::from_secs(code_xchg.expiry.saturating_sub(CODE_LIFETIME));
+        let lasting = self.new_lasting_grant(
+            o2rs,
+            code_xchg.account_uuid,
+            code_xchg.session_id,
+            authorised_at,
+            ct,
+        )?;
         let session_id = code_xchg
             .adfs
             .as_ref()
@@ -2122,6 +2145,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 client_id: adfs.client_id,
                 refresh: AdfsRefresh::New,
             }),
+            lasting,
         };
 
         self.generate_access_token_response(
@@ -2262,6 +2286,26 @@ impl IdmServerProxyWriteTransaction<'_> {
                     return Err(Oauth2Error::InvalidGrant);
                 };
 
+                let continued = self
+                    .current_lasting_grant(o2rs, &entry, oauth2_session, ct)
+                    .and_then(|lasting| {
+                        let scopes = if lasting.is_some() {
+                            o2rs.lasting_scopes(&entry, scopes, granted_client_id.is_some())?
+                        } else {
+                            scopes
+                        };
+                        Ok((lasting, scopes))
+                    });
+                let (lasting, scopes) = match continued {
+                    // The grant has ended, but its record only knows the end from before the
+                    // settings, the groups or the session of the person changed.
+                    Err(Oauth2Error::InvalidGrant) => {
+                        self.revoke_oauth2_session(uuid, session_id)?;
+                        return Err(Oauth2Error::InvalidGrant);
+                    }
+                    result => result?,
+                };
+
                 // Check the scopes are equal or subset, OR none.
                 let update_scopes = if granted_client_id.is_some() {
                     o2rs.adfs_refresh_scopes(&entry, req_scopes, scopes)?
@@ -2295,6 +2339,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                         client_id,
                         refresh: adfs_refresh,
                     }),
+                    lasting,
                 };
 
                 self.generate_access_token_response(
@@ -2437,6 +2482,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             access_resource: None,
             dynamic: None,
             adfs: None,
+            lasting: None,
         };
 
         self.generate_access_token_response(
@@ -2543,6 +2589,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 rs_uuid: o2rs.uuid,
                 dynamic: None,
                 rotated_from: None,
+                authorised_at: None,
             },
         );
 
@@ -2584,6 +2631,10 @@ impl IdmServerProxyWriteTransaction<'_> {
         let now = ct.as_secs() as i64;
         let odt_now = OffsetDateTime::UNIX_EPOCH + ct;
         let adfs_refresh = session_ctx.adfs.as_ref().map(|adfs| &adfs.refresh);
+        let lasting_replaces = session_ctx
+            .lasting
+            .as_ref()
+            .and_then(|lasting| lasting.replaces);
         // This tells a refresh token from the one that it replaces.
         let refresh_issued_at = match adfs_refresh {
             // A repeated refresh belongs to the one that replaced its token, and gains no time.
@@ -2592,7 +2643,9 @@ impl IdmServerProxyWriteTransaction<'_> {
             Some(AdfsRefresh::Rotate { current, .. }) => {
                 odt_now.max(*current + Duration::from_secs(1))
             }
-            Some(AdfsRefresh::New) | None => odt_now,
+            Some(AdfsRefresh::New) | None => lasting_replaces.map_or(odt_now, |replaced| {
+                odt_now.max(replaced + Duration::from_secs(1))
+            }),
         };
         // Services can refuse a token from the future.
         let odt_ct = refresh_issued_at.min(odt_now);
@@ -2643,6 +2696,22 @@ impl IdmServerProxyWriteTransaction<'_> {
         } else {
             (expiry, expires_in, refresh_expiry, odt_refresh_expiry)
         };
+
+        // No token of a lasting grant is valid after its end.
+        let (expiry, expires_in, refresh_expiry, odt_refresh_expiry) =
+            if let Some(end) = session_ctx.lasting.as_ref().and_then(|lasting| lasting.end) {
+                (
+                    expiry.min(end),
+                    i64::from(expires_in)
+                        .min(end.unix_timestamp() - now)
+                        .try_into()
+                        .map_err(|_| Oauth2Error::InvalidGrant)?,
+                    refresh_expiry.min(end.unix_timestamp()),
+                    odt_refresh_expiry.min(end),
+                )
+            } else {
+                (expiry, expires_in, refresh_expiry, odt_refresh_expiry)
+            };
 
         let scope = scopes.clone();
 
@@ -3008,10 +3077,10 @@ impl IdmServerProxyWriteTransaction<'_> {
             Some(AdfsRefresh::New) | None => (None, None),
         };
 
-        // A stored session is only replaced by one that expires later. For a dynamic grant or a
+        // A stored session is only replaced by one that expires later. For a dynamic grant, or the
         // refresh of an ADFS client, this write also spends the code or the earlier refresh token,
         // so it must always apply, even if the configured expiry became shorter. The refresh token
-        // has its own expiry.
+        // has its own expiry. A lasting grant doesn't need this, as its latest refresh always counts.
         let is_dynamic_grant = session_ctx.dynamic.is_some();
         let (dynamic, odt_session_expiry) = match session_ctx.dynamic {
             Some(DynamicContext { grant, expires, .. }) => {
@@ -3032,6 +3101,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                     after_current.map_or(token_expiry, |after| after.max(token_expiry)),
                 )
             }
+            None if session_ctx.lasting.is_some() => (None, odt_refresh_expiry),
             None => {
                 let after_current = rotated_expires.map(|expires| expires + Duration::from_secs(1));
                 (
@@ -3052,6 +3122,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 rs_uuid: o2rs.uuid,
                 dynamic,
                 rotated_from,
+                authorised_at: session_ctx.lasting.map(|lasting| lasting.authorised_at),
             },
         );
 
@@ -3076,7 +3147,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 Oauth2Error::ServerError(e)
             })?;
 
-        if is_dynamic_grant || rotated_from.is_some() {
+        if is_dynamic_grant || rotated_from.is_some() || lasting_replaces.is_some() {
             let was_applied = self
                 .qs_write
                 .internal_search_uuid(session_ctx.account_uuid)
@@ -3556,7 +3627,7 @@ impl IdmServerProxyReadTransaction<'_> {
             }
 
             // Xchg token expires in
-            let expiry = ct.as_secs() + 60;
+            let expiry = ct.as_secs() + CODE_LIFETIME;
 
             // Setup for the permit success
             let xchg_code = TokenExchangeCode {
@@ -4947,7 +5018,7 @@ mod tests {
     const UAT_EXPIRE: u64 = 5;
     const TOKEN_EXPIRE: u64 = 900;
 
-    const UUID_TESTGROUP: Uuid = uuid!("a3028223-bf20-47d5-8b65-967b5d2bb3eb");
+    pub(super) const UUID_TESTGROUP: Uuid = uuid!("a3028223-bf20-47d5-8b65-967b5d2bb3eb");
 
     macro_rules! good_authorisation_request {
         (
@@ -9779,6 +9850,7 @@ mod tests {
                         resource: None,
                         access_resource: None,
                         adfs: None,
+                        lasting: None,
                     },
                 )
                 .unwrap();

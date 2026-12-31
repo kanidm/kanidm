@@ -616,6 +616,7 @@ impl ValueSetOauth2Session {
                                 rs_uuid,
                                 dynamic: None,
                                 rotated_from: None,
+                                authorised_at: None,
                             },
                         ))
                     }
@@ -672,6 +673,7 @@ impl ValueSetOauth2Session {
                                 rs_uuid,
                                 dynamic: None,
                                 rotated_from: None,
+                                authorised_at: None,
                             },
                         ))
                     } // End V2
@@ -682,8 +684,24 @@ impl ValueSetOauth2Session {
                         issued_at,
                         rs_uuid,
                         rotated_from,
+                        authorised_at,
                     } => {
                         // Convert things.
+                        let authorised_at = authorised_at
+                            .map(|authorised_at| {
+                                OffsetDateTime::parse(&authorised_at, &Rfc3339)
+                                    .map(|odt| odt.to_offset(time::UtcOffset::UTC))
+                            })
+                            .transpose()
+                            .map_err(|e| {
+                                admin_error!(
+                                    ?e,
+                                    "Invalidating session {} due to an invalid approval timestamp",
+                                    refer
+                                )
+                            })
+                            .ok()?;
+
                         let issued_at = OffsetDateTime::parse(&issued_at, &Rfc3339)
                             .map(|odt| odt.to_offset(time::UtcOffset::UTC))
                             .map_err(|e| {
@@ -727,6 +745,7 @@ impl ValueSetOauth2Session {
                                 rs_uuid,
                                 dynamic: None,
                                 rotated_from,
+                                authorised_at,
                             },
                         ))
                     } // End V3
@@ -785,6 +804,7 @@ impl ValueSetOauth2Session {
                                 pending: dynamic.pending,
                             })),
                             rotated_from: None,
+                            authorised_at: None,
                         };
 
                         rs_filter |= rs_uuid.as_u128();
@@ -830,7 +850,7 @@ impl ValueSetT for ValueSetOauth2Session {
                     }
                     BTreeEntry::Occupied(mut e) => {
                         let e_v = e.get_mut();
-                        if m.state > e_v.state {
+                        if m.supersedes(e_v) {
                             // Replace if the state has higher priority.
                             *e_v = m;
                             Ok(true)
@@ -1035,6 +1055,13 @@ impl ValueSetT for ValueSetOauth2Session {
                             issued_at,
                             rs_uuid,
                             rotated_from: m.rotated_from,
+                            authorised_at: m.authorised_at.map(|authorised_at| {
+                                debug_assert_eq!(authorised_at.offset(), time::UtcOffset::UTC);
+                                #[allow(clippy::expect_used)]
+                                authorised_at
+                                    .format(&Rfc3339)
+                                    .expect("Failed to format timestamp as RFC3339")
+                            }),
                         },
                         Some(grant) => {
                             let mut resources: BTreeSet<String> =
@@ -1136,7 +1163,7 @@ impl ValueSetT for ValueSetOauth2Session {
                     // We only update if lower. This is where RevokedAt
                     // always proceeds other states, and lower revoked
                     // cids will always take effect.
-                    if v_other.state > v_self.state {
+                    if v_other.supersedes(v_self) {
                         *v_self = v_other.clone();
                     }
                 } else {
@@ -1174,7 +1201,7 @@ impl ValueSetT for ValueSetOauth2Session {
                     // We only update if greater. This is where RevokedAt
                     // always proceeds other states, and lower revoked
                     // cids will always take effect.
-                    if v_other.state > v_self.state {
+                    if v_other.supersedes(v_self) {
                         *v_self = v_other.clone();
                     }
                 } else {
@@ -1923,10 +1950,17 @@ mod tests {
         assert!(!sessions.contains_key(&zero_uuid));
     }
 
-    /// The grace period of a refresh token must survive a restart and replication.
+    /// The grace period of a refresh token and the time of the approval must survive a restart and
+    /// replication.
     #[test]
     fn test_valueset_oauth2_session_rotation_storage() {
-        for rotated_from in [None, Some(6000)] {
+        let approved = Some(OffsetDateTime::UNIX_EPOCH + Duration::from_secs(6000));
+        for (rotated_from, authorised_at) in [
+            (None, None),
+            (Some(6000), None),
+            (None, approved),
+            (Some(6000), approved),
+        ] {
             let id = Uuid::new_v4();
             let vs: ValueSet = ValueSetOauth2Session::new(
                 id,
@@ -1937,12 +1971,16 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from,
+                    authorised_at,
                 },
             );
             let stored = serde_json::to_string(&vs.to_db_valueset_v2()).unwrap();
             let read = from_db_valueset_v2(serde_json::from_str(&stored).unwrap()).unwrap();
             let sessions = read.as_oauth2session_map().unwrap();
             assert_eq!(sessions[&id].rotated_from, rotated_from);
+            assert_eq!(sessions[&id].authorised_at, authorised_at);
+            // Without a value, older servers can still read the record.
+            assert_eq!(stored.contains("\"a\":"), authorised_at.is_some());
         }
 
         // When replicas disagree, it stays with the refresh that it belongs to.
@@ -1958,6 +1996,7 @@ mod tests {
                     rs_uuid,
                     dynamic: None,
                     rotated_from,
+                    authorised_at: None,
                 },
             )
         };
@@ -1998,6 +2037,7 @@ mod tests {
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
                 rotated_from: None,
+                authorised_at: None,
             },
         );
 
@@ -2032,6 +2072,7 @@ mod tests {
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
                 rotated_from: None,
+                authorised_at: None,
             },
         );
 
@@ -2045,6 +2086,7 @@ mod tests {
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
                 rotated_from: None,
+                authorised_at: None,
             },
         );
 
@@ -2073,6 +2115,7 @@ mod tests {
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
                 rotated_from: None,
+                authorised_at: None,
             },
         );
 
@@ -2086,6 +2129,7 @@ mod tests {
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
                 rotated_from: None,
+                authorised_at: None,
             },
         );
 
@@ -2117,6 +2161,7 @@ mod tests {
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
                 rotated_from: None,
+                authorised_at: None,
             },
         );
 
@@ -2131,6 +2176,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from: None,
+                    authorised_at: None,
                 },
             ),
             (
@@ -2143,6 +2189,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from: None,
+                    authorised_at: None,
                 },
             ),
         ])
@@ -2180,6 +2227,7 @@ mod tests {
                 rs_uuid: Uuid::new_v4(),
                 dynamic: None,
                 rotated_from: None,
+                authorised_at: None,
             },
         );
 
@@ -2194,6 +2242,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from: None,
+                    authorised_at: None,
                 },
             ),
             (
@@ -2206,6 +2255,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from: None,
+                    authorised_at: None,
                 },
             ),
         ])
@@ -2247,6 +2297,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from: None,
+                    authorised_at: None,
                 },
             ),
             (
@@ -2259,6 +2310,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from: None,
+                    authorised_at: None,
                 },
             ),
             (
@@ -2271,6 +2323,7 @@ mod tests {
                     rs_uuid: Uuid::new_v4(),
                     dynamic: None,
                     rotated_from: None,
+                    authorised_at: None,
                 },
             ),
         ])
@@ -2348,6 +2401,7 @@ mod tests {
                 pending,
             })),
             rotated_from: None,
+            authorised_at: None,
         };
         let mut values = ValueSetOauth2Session::new(pending_id, session(true));
         values.push(settled_id, session(false));
@@ -2397,6 +2451,7 @@ mod tests {
                 rs_uuid: s_uuid,
                 dynamic: None,
                 rotated_from: None,
+                authorised_at: None,
             },
         );
 

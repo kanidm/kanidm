@@ -3,6 +3,7 @@ import * as v from "valibot";
 import { expect, test as base } from "../test.ts";
 import { INTENT_CODE, MockCredentials } from "./credentials.ts";
 import { MockDirectory, WIKI } from "./directory.ts";
+import { HERE, MockSessions } from "./sessions.ts";
 
 export { expect, returnToPage } from "../test.ts";
 
@@ -10,6 +11,7 @@ export const OPERATION_ID = "2b7f3d0e-6c1b-4b52-9d0b-0c5a3f1f9a11";
 
 export const ALICE = {
   state: "authenticated",
+  session_id: HERE,
   uuid: "11111111-2222-4333-8444-555555555555",
   spn: "alice@example.com",
   display_name: "Alice",
@@ -453,6 +455,7 @@ export class MockApi {
   readonly profile = new MockProfile();
   readonly directory = new MockDirectory(json);
   readonly credentials = new MockCredentials(json);
+  readonly sessions = new MockSessions(json);
   readonly accountRequests = new MockAccountRequests();
   readonly authorise = new MockAuthorise();
   readonly login = new MockLogin((purpose, username) => {
@@ -490,6 +493,10 @@ export class MockApi {
     // For every tab.
     await page.context().route(/^[^?]*\/(?:scim\/)?v1\//, async (route, request) => {
       const { pathname } = new URL(request.url());
+      const sessions = this.sessions.handle(request, ALICE.uuid, this.isUnlocked);
+      if (sessions) {
+        return sessions(route);
+      }
       if (
         pathname.startsWith(`/v1/person/${ALICE.uuid}/`) ||
         (pathname.startsWith("/v1/credential/") && !pathname.endsWith("/_revoke_intent"))

@@ -1,5 +1,5 @@
 import type { Changes, Entry, Mail, TextAttribute } from "@/api/entry";
-import { fromHours, fromLocalInput, isDate, isDuration, toHours, toLocalInput } from "./dates";
+import { fromLocalInput, fromSeconds, isDate, isDuration, toLocalInput, toSeconds } from "./dates";
 
 /** What the user has entered. */
 export interface Draft {
@@ -20,14 +20,14 @@ function toInput(attribute: string, value: string): string {
   if (isDate(attribute)) {
     return toLocalInput(value);
   }
-  return isDuration(attribute) ? toHours(value) : value;
+  return isDuration(attribute) ? fromSeconds(attribute, value) : value;
 }
 
 function fromInput(attribute: string, value: string): string {
   if (isDate(attribute)) {
     return fromLocalInput(value);
   }
-  return isDuration(attribute) ? fromHours(value) : value;
+  return isDuration(attribute) ? toSeconds(attribute, value) : value;
 }
 
 /** The attributes that differ from the entry, and that the user can change. */

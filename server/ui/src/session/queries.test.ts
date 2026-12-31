@@ -18,6 +18,7 @@ import {
 
 const ALICE = {
   state: "authenticated",
+  session_id: "66666666-7777-4888-9999-aaaaaaaaaaaa",
   uuid: "11111111-2222-4333-8444-555555555555",
   spn: "alice@example.com",
   display_name: "Alice",

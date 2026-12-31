@@ -378,11 +378,13 @@ async fn test_session_states(rsclient: &KanidmClient) {
         .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
         .await;
     let session = browser.session(Some(&bearer)).await;
+    let session_id = session["session_id"].as_str().unwrap().to_string();
     assert!(parse_time(&session["expires_at"]) > now());
     assert_eq!(
         session,
         json!({
             "state": "authenticated",
+            "session_id": session_id,
             "uuid": person_uuid,
             "spn": "krab_test_user@localhost",
             "display_name": "krab_test_user",
@@ -393,11 +395,15 @@ async fn test_session_states(rsclient: &KanidmClient) {
     );
 
     // After elevation. This does not extend the session.
-    recorded_sessions(&browser, &bearer, 1).await;
+    assert_eq!(
+        recorded_sessions(&browser, &bearer, 1).await,
+        [session_id.as_str()]
+    );
     let elevated = browser
         .cookie_reauth(&bearer, NOT_ADMIN_TEST_PASSWORD)
         .await;
     let elevated_session = browser.session(Some(&elevated)).await;
+    assert_eq!(elevated_session["session_id"], session["session_id"]);
     assert_eq!(elevated_session["expires_at"], session["expires_at"]);
     let privilege = &elevated_session["privilege"];
     assert_eq!(privilege["state"], "active");

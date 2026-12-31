@@ -503,6 +503,7 @@ fn new_session(client: Uuid) -> crate::value::OAuth2Session {
         rs_uuid: client,
         dynamic: None,
         rotated_from: None,
+        authorised_at: None,
     }
 }
 
@@ -535,10 +536,19 @@ async fn ending_a_session_by_hand_withdraws_consent(
     change(idms, UUID_TESTPERSON_1, end(id)).await;
     assert!(!asks(idms, &request()).await);
 
-    // Somebody without the right to end it changes nothing.
+    // Somebody who can see it but not end it changes nothing.
+    change(
+        idms,
+        UUID_IDM_SERVICE_DESK,
+        vec![Modify::Present(
+            Attribute::Member,
+            Value::ReferN(UUID_ADMIN),
+        )],
+    )
+    .await;
     let (id, present) = session(client);
     change(idms, UUID_TESTPERSON_1, vec![present]).await;
-    let refused = change_as(idms, UUID_TESTPERSON_1, end(id)).await;
+    let refused = change_as(idms, UUID_ADMIN, end(id)).await;
     assert_eq!(refused, Err(OperationError::AccessDenied));
     assert!(!asks(idms, &request()).await);
 
@@ -625,21 +635,25 @@ async fn ending_a_session_by_hand_withdraws_consent(
     change_as(idms, UUID_IDM_ADMIN, end(id)).await.unwrap();
     assert!(asks(idms, &request()).await);
 
-    // The person can approve it again.
-    approve(idms, &request()).await;
-    assert!(!asks(idms, &request()).await);
-
-    // Ending all sessions does the same.
-    let (_, present) = session(client);
-    change(idms, UUID_TESTPERSON_1, vec![present]).await;
-    change_as(
-        idms,
-        UUID_IDM_ADMIN,
-        vec![Modify::Purged(Attribute::OAuth2Session)],
-    )
-    .await
-    .unwrap();
-    assert!(asks(idms, &request()).await);
+    // Ending all sessions does the same, and people can do both for themselves.
+    for (actor, all) in [
+        (UUID_IDM_ADMIN, true),
+        (UUID_TESTPERSON_1, false),
+        (UUID_TESTPERSON_1, true),
+    ] {
+        // The person can approve it again.
+        approve(idms, &request()).await;
+        let (id, present) = session(client);
+        change(idms, UUID_TESTPERSON_1, vec![present]).await;
+        assert!(!asks(idms, &request()).await);
+        let changes = if all {
+            vec![Modify::Purged(Attribute::OAuth2Session)]
+        } else {
+            end(id)
+        };
+        change_as(idms, actor, changes).await.unwrap();
+        assert!(asks(idms, &request()).await);
+    }
 }
 
 /// The record of an account that withdrew everything in its last change, and nothing else later.

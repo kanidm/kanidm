@@ -325,6 +325,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                             stable_refresh: Some(refresh_token.clone()),
                         }),
                         adfs: None,
+                        lasting: None,
                     },
                 )
                 .map_err(Into::into)

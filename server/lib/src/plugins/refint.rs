@@ -1200,6 +1200,7 @@ mod tests {
                         rs_uuid,
                         dynamic: None,
                         rotated_from: None,
+                        authorised_at: None,
                     },
                 )
             ),

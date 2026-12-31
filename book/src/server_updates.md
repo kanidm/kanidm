@@ -75,6 +75,24 @@ To go back to the earlier UI, run the previous version of the server. If it is e
 the authorisation addresses back. If the upgrade also raised the domain level or patch level, follow the rollback steps
 for that change.
 
+## 1.14 Pilot Patch Level 7
+
+Patch level 7 lets the [access of an OAuth2 client](integrations/oauth2.md#keeping-people-signed-in) last longer than
+the login session, at domain level 1.14 (18). Nothing lasts longer after the upgrade, until an administrator sets a time
+for both the client and the account policy.
+
+Follow the steps for [patch level 4](#114-pilot-patch-level-4) to upgrade and roll back, and the notes about replicas
+for [patch level 6](#114-pilot-patch-level-6). If you upgrade from before patch level 6, one upgrade makes all of these
+changes, so also read the notes for each level that you skip. The first replica logs
+`Domain patch level has been raised to 7`.
+
+The upgrade gives access to these attributes in the built-in profiles:
+
+- OAuth2 administrators can set `oauth2_grant_lifetime` of a client.
+- Account policy administrators can set `oauth2_grant_lifetime_limit` of a group.
+- People can end their own OAuth2 sessions. Before, they could only end the login session. This also withdraws the
+  [remembered consent](integrations/oauth2.md#remembered-consent) for that client.
+
 ## 1.14 Pilot Patch Level 6
 
 Patch level 6 adds [ADFS compatibility](integrations/oauth2.md#adfs-compatibility) for OAuth2 clients at domain level

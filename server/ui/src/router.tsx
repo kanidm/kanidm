@@ -33,6 +33,7 @@ import { ResetPage } from "@/pages/ResetPage";
 import { RevokePage } from "@/pages/RevokePage";
 import { ServiceAccountPage } from "@/pages/ServiceAccountPage";
 import { ServiceAccountsPage } from "@/pages/ServiceAccountsPage";
+import { SessionsPage } from "@/pages/SessionsPage";
 import { SignupPage } from "@/pages/SignupPage";
 import { VerifySignupPage } from "@/pages/VerifySignupPage";
 import { SessionGate } from "@/session/SessionGate";
@@ -71,6 +72,12 @@ const credentialsRoute = createRoute({
   getParentRoute: () => sessionRoute,
   path: "/credentials",
   component: CredentialsPage,
+});
+
+const sessionsRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/sessions",
+  component: SessionsPage,
 });
 
 const peopleRoute = createRoute({
@@ -267,6 +274,7 @@ export function createAppRouter() {
         applicationsRoute,
         profileRoute,
         credentialsRoute,
+        sessionsRoute,
         peopleRoute,
         personRoute,
         groupsRoute,

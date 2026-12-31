@@ -189,6 +189,11 @@ pub enum GroupAccountPolicyOpt {
     /// Set the maximum time for session expiry in seconds.
     #[clap(name = "auth-expiry")]
     AuthSessionExpiry { name: String, expiry: u32 },
+    /// Set for how many seconds OAuth2 clients may keep access after members approve them, if
+    /// that is longer than the login session. Only clients with a grant lifetime use this. A value
+    /// of 0 ends all access with the login session.
+    #[clap(name = "oauth2-grant-lifetime")]
+    Oauth2GrantLifetimeLimit { name: String, seconds: u32 },
     /// Set the minimum credential class that members may authenticate with. Valid values
     /// in order of weakest to strongest are: "any" "mfa" "passkey" "attested_passkey".
     #[clap(name = "credential-type-minimum")]
@@ -236,6 +241,11 @@ pub enum GroupAccountPolicyOpt {
     /// Reset the maximum time for session expiry to its default value
     #[clap(name = "reset-auth-expiry")]
     ResetAuthSessionExpiry { name: String },
+    /// Remove the limit for the access of OAuth2 clients. If this group sets the maximum time for
+    /// session expiry, then access ends with the login session. Otherwise only the limits of the
+    /// other groups count.
+    #[clap(name = "reset-oauth2-grant-lifetime")]
+    ResetOauth2GrantLifetimeLimit { name: String },
     /// Reset the minimum character length of passwords to its default value.
     #[clap(name = "reset-password-minimum-length")]
     ResetPasswordMinimumLength { name: String },
@@ -614,6 +624,23 @@ pub enum AccountUserAuthToken {
 }
 
 #[derive(Debug, Subcommand, Clone)]
+pub enum PersonOauth2Session {
+    /// Show the OAuth2 clients that have access with the permission of this person.
+    #[clap(name = "status")]
+    Status(AccountNamedOpt),
+    /// End the access of an OAuth2 client, for example of the mail application on a lost phone.
+    #[clap(name = "destroy")]
+    Destroy {
+        #[clap(flatten)]
+        aopts: AccountCommonOpt,
+
+        /// The UUID of the OAuth2 session to end.
+        #[clap(name = "session-id")]
+        session_id: Uuid,
+    },
+}
+
+#[derive(Debug, Subcommand, Clone)]
 pub enum PersonOpt {
     /// Manage the credentials this person uses for authentication
     #[clap(name = "credential")]
@@ -638,6 +665,12 @@ pub enum PersonOpt {
     Session {
         #[clap(subcommand)]
         commands: AccountUserAuthToken,
+    },
+    /// Manage the access that this person gave to OAuth2 clients.
+    #[clap(name = "oauth2-session")]
+    Oauth2Session {
+        #[clap(subcommand)]
+        commands: PersonOauth2Session,
     },
     /// Manage ssh public key's associated to this person
     #[clap(name = "ssh")]
@@ -1268,6 +1301,16 @@ pub enum Oauth2Opt {
     SetRefreshTokenExpiry {
         name: String,
         expiry: Option<u32>,
+    },
+
+    /// Set how many seconds people stay signed in to this client, which can be longer than their
+    /// login session. An empty value ends access with the login session, which is the default. The
+    /// account policy of a person can allow less.
+    #[clap(name = "set-grant-lifetime")]
+    SetGrantLifetime {
+        name: String,
+        #[clap(value_parser = clap::value_parser!(u32).range(1..))]
+        seconds: Option<u32>,
     },
 
     /// Add a supplemental URL as a redirection target. For example a phone app

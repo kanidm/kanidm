@@ -703,13 +703,15 @@ async fn test_administration_of_oauth2_clients(rsclient: &KanidmClient) {
             "id": id,
             "oauth2_prefer_short_username": true,
             "oauth2_consent_prompt_enable": false,
-            "oauth2_refresh_token_expiry": 7200
+            "oauth2_refresh_token_expiry": 7200,
+            "oauth2_grant_lifetime": 7776000
         }))
         .await;
     assert_eq!(status, StatusCode::OK, "{client}");
     assert_eq!(client["oauth2_prefer_short_username"], true);
     assert_eq!(client["oauth2_consent_prompt_enable"], false);
     assert_eq!(client["oauth2_refresh_token_expiry"], 7200);
+    assert_eq!(client["oauth2_grant_lifetime"], 7776000);
     for (attribute, value, error) in [
         (
             "oauth2_prefer_short_username",
@@ -719,6 +721,11 @@ async fn test_administration_of_oauth2_clients(rsclient: &KanidmClient) {
         (
             "oauth2_refresh_token_expiry",
             json!(-1),
+            "sc0006uint32syntaxinvalid",
+        ),
+        (
+            "oauth2_grant_lifetime",
+            json!("90 days"),
             "sc0006uint32syntaxinvalid",
         ),
     ] {

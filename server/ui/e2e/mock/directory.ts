@@ -153,6 +153,7 @@ const READABLE = [
   "mail",
   "member",
   "name",
+  "oauth2_session",
   "passkeys",
   "spn",
   "uuid",
