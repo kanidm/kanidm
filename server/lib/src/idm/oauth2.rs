@@ -243,7 +243,7 @@ struct OAuth2SessionContext {
 }
 
 // == internal state formats that we encrypt and send.
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 enum SupportedResponseMode {
     Query,
     Fragment,
@@ -1382,6 +1382,7 @@ impl Oauth2ResourceServersWriteTransaction<'_> {
                         .unwrap_or_default();
                     AdfsCompat::new(
                         client_ids,
+                        ent.get_ava_single_refer(Attribute::OAuth2RsAdfsTokenClient),
                         &allowed_resources,
                         &landing_url,
                         &key_object,
@@ -2807,6 +2808,23 @@ impl IdmServerProxyWriteTransaction<'_> {
             Err(err) => return Err(Oauth2Error::ServerError(err)),
         };
 
+        // The session isn't changed before this, so a client that is refused can try again later.
+        let token_client = if is_adfs {
+            self.oauth2rs
+                .inner
+                .token_client_grant(
+                    o2rs.uuid,
+                    &entry,
+                    session_ctx.access_resource.as_ref(),
+                    &scopes,
+                    ct,
+                )
+                .map_err(|_| Oauth2Error::InvalidGrant)?
+                .map(|grant| (grant.client.clone(), grant.scopes))
+        } else {
+            None
+        };
+
         // Services that expect AD FS find the account with these.
         let (upn, email) = if is_adfs {
             let email = entry
@@ -2916,6 +2934,34 @@ impl IdmServerProxyWriteTransaction<'_> {
                 || (!openid_client && o2rs.rfc9068_access_tokens)
                 || domain_level < DOMAIN_LEVEL_1_12
             {
+                // The service only sees this token, so it's the only one of the token client.
+                let (issuing_client, iss, sign_alg, aud, scope, adfs_client) = match &token_client {
+                    Some((token_client, scopes)) => {
+                        security_info!(
+                            person = %session_ctx.account_uuid,
+                            client = %o2rs.name,
+                            token_client = %token_client.name,
+                            resource = ?session_ctx.access_resource,
+                            %session_id,
+                            "Issuing an access token of the token client"
+                        );
+                        (
+                            token_client,
+                            &token_client.iss,
+                            token_client.sign_alg,
+                            token_client.jwt_audience(session_ctx.access_resource.clone()),
+                            scopes,
+                            Some(o2rs.uuid),
+                        )
+                    }
+                    None => (o2rs, &iss, sign_alg, aud, &scopes, None),
+                };
+                // Its other tokens don't have these.
+                let (upn, email) = if adfs_client.is_some() {
+                    (None, None)
+                } else {
+                    (upn, email)
+                };
                 let access_token_data = OAuth2RFC9068Token {
                     iss: iss.to_string(),
                     sub: session_ctx.account_uuid,
@@ -2929,12 +2975,13 @@ impl IdmServerProxyWriteTransaction<'_> {
                         auth_time: auth_time.map(|at| at.unix_timestamp()),
                         acr: None,
                         amr: None,
-                        scope: scopes.clone(),
+                        scope: scope.clone(),
                         nonce: session_ctx.nonce.clone(),
                         session_id,
                         parent_session_id,
                         upn,
                         email,
+                        adfs_client,
                     },
                 };
 
@@ -2946,8 +2993,12 @@ impl IdmServerProxyWriteTransaction<'_> {
                     })?;
 
                 let access_token = match sign_alg {
-                    SignatureAlgo::Es256 => o2rs.key_object.jws_es256_sign(&access_token_data, ct),
-                    SignatureAlgo::Rs256 => o2rs.key_object.jws_rs256_sign(&access_token_data, ct),
+                    SignatureAlgo::Es256 => issuing_client
+                        .key_object
+                        .jws_es256_sign(&access_token_data, ct),
+                    SignatureAlgo::Rs256 => issuing_client
+                        .key_object
+                        .jws_rs256_sign(&access_token_data, ct),
                 }
                 .map_err(|e| {
                     admin_error!(err = ?e, "Unable to sign access token data");
@@ -3537,16 +3588,17 @@ impl IdmServerProxyReadTransaction<'_> {
             return Err(Oauth2Error::InvalidOrigin);
         }
 
+        let reject = |error| AuthoriseReject {
+            issuer: issuer.clone(),
+            redirect_uri: auth_req.redirect_uri.clone(),
+            error,
+            state: auth_req.state.clone(),
+            response_mode: response_mode.clone(),
+        };
         let resource = match o2rs.select_authorisation_resource(auth_req, auth_req_ctx.adfs) {
             Ok(resource) => resource,
             Err(error) if transaction.is_some() => {
-                return Ok(AuthoriseResponse::Reject(AuthoriseReject {
-                    issuer,
-                    redirect_uri: auth_req.redirect_uri.clone(),
-                    error,
-                    state: auth_req.state.clone(),
-                    response_mode,
-                }));
+                return Ok(AuthoriseResponse::Reject(reject(error)));
             }
             Err(error) => return Err(error),
         };
@@ -3669,6 +3721,22 @@ impl IdmServerProxyReadTransaction<'_> {
         // scopes - you need to have every requested scope or this auth_req is denied.
         let (req_scopes, granted_scopes) = if auth_req_ctx.adfs {
             let scopes = o2rs.adfs_scopes(ident, &auth_req.scope)?;
+            // Don't ask for consent to something that the client can't get.
+            let person = ident.get_user_entry().ok_or(Oauth2Error::AccessDenied)?;
+            match self.oauth2rs.inner.token_client_grant(
+                o2rs.uuid,
+                &person,
+                resource.as_ref(),
+                &scopes,
+                ct,
+            ) {
+                Err(Oauth2Error::InvalidTarget) if transaction.is_some() => {
+                    return Ok(AuthoriseResponse::Reject(reject(
+                        Oauth2Error::InvalidTarget,
+                    )));
+                }
+                result => result?,
+            };
             (scopes.clone(), scopes)
         } else {
             process_requested_scopes_for_identity(o2rs, ident, Some(&auth_req.scope))?
@@ -3981,6 +4049,7 @@ impl IdmServerProxyReadTransaction<'_> {
                     nonce,
                     session_id,
                     parent_session_id,
+                    adfs_client,
                     ..
                 },
         } = access_token;
@@ -4000,6 +4069,10 @@ impl IdmServerProxyReadTransaction<'_> {
             o2rs.current_resource(Oauth2RS::jwt_resource(aud)?.as_ref())
         };
         let Ok(resource) = resource else {
+            security_info!(
+                person = %sub, client = %o2rs.name, ?adfs_client,
+                "The resource of the access token isn't allowed any more, returning inactive"
+            );
             return Ok(AccessTokenIntrospectResponse::inactive(jti));
         };
 
@@ -4028,12 +4101,13 @@ impl IdmServerProxyReadTransaction<'_> {
         }
 
         let prefer_short_username = o2rs.prefer_short_username;
-        let (client_id, iss) = if is_adfs {
+        let issuing_client = o2rs.uuid;
+        let (client_id, iss) = if is_adfs || adfs_client.is_some() {
             (token_client_id, token_iss)
         } else {
             (o2rs.name.clone(), o2rs.iss.to_string())
         };
-        let aud = o2rs.audience(resource);
+        let aud = o2rs.audience(resource.clone());
 
         // Is the user expired, or the OAuth2 session invalid?
         let valid = self
@@ -4047,6 +4121,35 @@ impl IdmServerProxyReadTransaction<'_> {
             );
             return Ok(AccessTokenIntrospectResponse::inactive(jti));
         };
+
+        // The issuer and key are those of the token client, but another client got this token.
+        if let Some(adfs_client) = adfs_client {
+            let grant = self.oauth2rs.inner.token_client_grant(
+                adfs_client,
+                &entry,
+                resource.as_ref(),
+                &scopes,
+                ct,
+            );
+            let refusal = match grant {
+                Ok(Some(grant)) if grant.client.uuid != issuing_client => {
+                    Some("the client has another token client now")
+                }
+                Ok(Some(grant)) if grant.scopes != scopes => {
+                    Some("the person doesn't have every scope from both clients now")
+                }
+                Ok(Some(_)) => None,
+                Ok(None) => Some("the client has no token client now"),
+                Err(_) => Some("a new one would be refused"),
+            };
+            if let Some(reason) = refusal {
+                security_info!(
+                    person = %sub, client = %adfs_client, token_client = %issuing_client, ?resource,
+                    "The access token of a token client isn't active: {reason}"
+                );
+                return Ok(AccessTokenIntrospectResponse::inactive(jti));
+            }
+        }
 
         let account = match Account::try_from_entry_ro(&entry, &mut self.qs_read) {
             Ok(account) => account,
@@ -4390,13 +4493,14 @@ impl IdmServerProxyReadTransaction<'_> {
                     nonce,
                     session_id,
                     parent_session_id,
+                    adfs_client,
                     ..
                 },
         } = access_token;
 
         // The metadata of the ADFS endpoints doesn't have this endpoint. The audience of their
         // tokens also has another format.
-        if token_iss == self.oauth2rs.inner.adfs_issuer().as_str() {
+        if token_iss == self.oauth2rs.inner.adfs_issuer().as_str() || adfs_client.is_some() {
             info!("A token from the ADFS endpoints was used for a userinfo request");
             return Err(Oauth2Error::InvalidToken);
         }

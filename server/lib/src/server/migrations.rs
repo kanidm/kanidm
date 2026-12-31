@@ -1145,6 +1145,15 @@ impl QueryServerWriteTransaction<'_> {
             ..Default::default()
         });
         attrs.push(SchemaAttribute {
+            name: Attribute::OAuth2RsAdfsTokenClient,
+            uuid: uuid!("6ab44363-d15a-4ded-b3a5-34d0f877c611"),
+            description:
+                "The OAuth2 client whose issuer and key the access tokens from the ADFS compatibility endpoints have"
+                    .into(),
+            syntax: SyntaxType::ReferenceUuid,
+            ..Default::default()
+        });
+        attrs.push(SchemaAttribute {
             name: Attribute::OAuth2GrantLifetime,
             uuid: uuid!("3b730e2a-1c15-4937-b2ea-06ba119c3349"),
             description:
@@ -1227,6 +1236,7 @@ impl QueryServerWriteTransaction<'_> {
         public_client.systemmay.extend([
             Attribute::OAuth2RsAdfsCompat,
             Attribute::OAuth2RsAdfsClientId,
+            Attribute::OAuth2RsAdfsTokenClient,
         ]);
         for class in classes.iter_mut().filter(|class| {
             [EntryClass::Person, EntryClass::ServiceAccount]
@@ -1351,6 +1361,19 @@ impl QueryServerWriteTransaction<'_> {
             ATTR_DOMAIN_ALLOW_EMAIL_LOGIN,
             &[
                 Attribute::AcpSearchAttr,
+                Attribute::AcpModifyPresentAttr,
+                Attribute::AcpModifyRemovedAttr,
+            ],
+        )
+    }
+
+    pub(crate) fn migrate_domain_patch_level_10(&mut self) -> Result<(), OperationError> {
+        self.extend_builtin_access(
+            UUID_IDM_ACP_OAUTH2_MANAGE_V1,
+            ATTR_OAUTH2_RS_ADFS_TOKEN_CLIENT,
+            &[
+                Attribute::AcpSearchAttr,
+                Attribute::AcpCreateAttr,
                 Attribute::AcpModifyPresentAttr,
                 Attribute::AcpModifyRemovedAttr,
             ],
@@ -1688,6 +1711,28 @@ mod tests {
                 .map(|list| Modify::Removed(list.clone(), email_name()))
                 .collect(),
         );
+        let token_client_lists = [
+            Attribute::AcpSearchAttr,
+            Attribute::AcpCreateAttr,
+            Attribute::AcpModifyPresentAttr,
+            Attribute::AcpModifyRemovedAttr,
+        ];
+        let token_client_name = || PartialValue::new_iutf8(ATTR_OAUTH2_RS_ADFS_TOKEN_CLIENT);
+        let has_token_client_access = async |server: &QueryServer| {
+            let mut tx = server.read().await.unwrap();
+            let profile = tx
+                .internal_search_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1)
+                .unwrap();
+            token_client_lists
+                .clone()
+                .map(|list| profile.attribute_equality(list, &token_client_name()))
+        };
+        let remove_token_client_access = ModifyList::new_list(
+            token_client_lists
+                .iter()
+                .map(|list| Modify::Removed(list.clone(), token_client_name()))
+                .collect(),
+        );
         let has_all_indexes = async |server: &QueryServer| {
             let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
             tx.get_be_txn().missing_idxs().unwrap().is_empty()
@@ -1783,6 +1828,7 @@ mod tests {
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_6)),
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_7)),
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_8)),
+            (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_9)),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let database = dir.path().join("kanidm.db");
@@ -1898,8 +1944,15 @@ mod tests {
                         )
                         .unwrap();
                     }
-                    tx.internal_modify_uuid(UUID_IDM_ACP_DOMAIN_ADMIN_V1, &remove_email_access)
-                        .unwrap();
+                    if patch_level < PATCH_LEVEL_9 {
+                        tx.internal_modify_uuid(UUID_IDM_ACP_DOMAIN_ADMIN_V1, &remove_email_access)
+                            .unwrap();
+                    }
+                    tx.internal_modify_uuid(
+                        UUID_IDM_ACP_OAUTH2_MANAGE_V1,
+                        &remove_token_client_access,
+                    )
+                    .unwrap();
                     tx.internal_modify_uuid(
                         UUID_DOMAIN_INFO,
                         &ModifyList::new_purge_and_set(
@@ -1942,6 +1995,7 @@ mod tests {
             assert_eq!(has_grant_access(&server).await, [true; 8]);
             assert_eq!(has_reuse_access(&server).await, [true; 4]);
             assert_eq!(has_email_access(&server).await, [true; 3]);
+            assert_eq!(has_token_client_access(&server).await, [true; 4]);
             assert_eq!(stored_sessions(&server).await, sessions_before);
             assert!(has_all_indexes(&server).await);
 
@@ -2129,6 +2183,26 @@ mod tests {
             assert_eq!(has_email_access(&server).await, [true; 3]);
             assert!(!has_resource_access(&server).await);
 
+            // And for access tokens of another client.
+            let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+            tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_token_client_access)
+                .unwrap();
+            tx.internal_modify_uuid(
+                UUID_DOMAIN_INFO,
+                &ModifyList::new_purge_and_set(Attribute::PatchLevel, Value::Uint32(PATCH_LEVEL_9)),
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            assert_eq!(has_token_client_access(&server).await, [false; 4]);
+            drop(server);
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
+                .await
+                .unwrap();
+            assert_eq!(has_token_client_access(&server).await, [true; 4]);
+            assert!(!has_resource_access(&server).await);
+
             // An explicit remigration that reapplies the built-in profiles
             // also restores the permissions from the patches.
             let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
@@ -2139,6 +2213,7 @@ mod tests {
             assert_eq!(has_grant_access(&server).await, [true; 8]);
             assert_eq!(has_reuse_access(&server).await, [true; 4]);
             assert_eq!(has_email_access(&server).await, [true; 3]);
+            assert_eq!(has_token_client_access(&server).await, [true; 4]);
         }
     }
 

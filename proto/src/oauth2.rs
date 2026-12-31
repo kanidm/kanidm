@@ -344,6 +344,9 @@ pub struct OAuth2RFC9068TokenExtensions {
     pub upn: Option<String>,
     /// The primary mail address, only in tokens from the ADFS compatibility endpoints.
     pub email: Option<String>,
+    /// The client with ADFS compatibility that this was issued to, only if the token has the issuer
+    /// and key of another client.
+    pub adfs_client: Option<Uuid>,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]

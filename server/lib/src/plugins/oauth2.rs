@@ -37,6 +37,7 @@ impl Plugin for OAuth2 {
             .filter_map(|entry| entry.get_uuid())
             .collect();
         Self::check_fixed_ids(qs, ids, uuids)?;
+        Self::check_token_clients(qs, None, cand)?;
         Self::modify_inner(qs, cand)
     }
 
@@ -50,6 +51,7 @@ impl Plugin for OAuth2 {
         Self::check_own_name(pre_cand, cand)?;
         check_reuse(cand)?;
         Self::check_changed_fixed_ids(qs, pre_cand, cand)?;
+        Self::check_token_clients(qs, Some(pre_cand), cand)?;
         Self::modify_inner(qs, cand)
     }
 
@@ -63,6 +65,7 @@ impl Plugin for OAuth2 {
         Self::check_own_name(pre_cand, cand)?;
         check_reuse(cand)?;
         Self::check_changed_fixed_ids(qs, pre_cand, cand)?;
+        Self::check_token_clients(qs, Some(pre_cand), cand)?;
         Self::modify_inner(qs, cand)
     }
 }
@@ -181,6 +184,45 @@ impl OAuth2 {
             return Err(OperationError::AttributeUniqueness(vec![
                 Attribute::OAuth2RsAdfsClientId,
             ]));
+        }
+        Ok(())
+    }
+
+    /// The token client must be another OAuth2 client. Like above, this only checks a change. The
+    /// reference also stays when that client is deleted, see `SchemaWriteTransaction`.
+    fn check_token_clients<STATE>(
+        qs: &mut QueryServerWriteTransaction,
+        pre_cand: Option<&[Arc<EntrySealedCommitted>]>,
+        cand: &[Entry<EntryInvalid, STATE>],
+    ) -> Result<(), OperationError> {
+        let token_client = Attribute::OAuth2RsAdfsTokenClient;
+        for (index, entry) in cand.iter().enumerate() {
+            let Some(target) = entry.get_ava_single_refer(&token_client) else {
+                continue;
+            };
+            let previous = pre_cand
+                .and_then(|pre_cand| pre_cand.get(index))
+                .and_then(|pre| pre.get_ava_single_refer(&token_client));
+            if previous == Some(target) {
+                continue;
+            }
+            let is_new_client = |entry: &Entry<EntryInvalid, STATE>| {
+                pre_cand.is_none() && is_client(entry) && entry.get_uuid() == Some(target)
+            };
+            let is_valid = entry.get_uuid() != Some(target)
+                && (cand.iter().any(is_new_client)
+                    || qs.internal_exists(&filter!(f_and!([
+                        f_eq(
+                            Attribute::Class,
+                            EntryClass::OAuth2ResourceServer.to_partialvalue()
+                        ),
+                        f_eq(Attribute::Uuid, PartialValue::Uuid(target))
+                    ])))?);
+            if !is_valid {
+                let message = format!("{token_client} must be another OAuth2 client");
+                admin_error!("{message}");
+                return Err(OperationError::InvalidAttribute(message));
+            }
         }
         Ok(())
     }

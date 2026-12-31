@@ -22,6 +22,8 @@ use kanidm_proto::{internal::UserAuthToken, oauth2::IdTokenSignAlg, oauth2_regis
 use serde_json::{json, Value as Json};
 use std::str::FromStr;
 
+mod token_client;
+
 pub(in crate::idm::oauth2) const NOW: u64 = 6000;
 const OUTLOOK: &str = "d3590ed6-52b3-4102-aeff-aad2292ab01c";
 const OUTLOOK_REDIRECT: &str = "msauth.com.microsoft.Outlook://auth";
@@ -2326,6 +2328,7 @@ fn token_format() {
     let json = serde_json::to_value(&token).unwrap();
     assert!(json.get("upn").is_none());
     assert!(json.get("email").is_none());
+    assert!(json.get("adfs_client").is_none());
 }
 
 /// An empty list is the same as no value. Otherwise, a search would still find the client.

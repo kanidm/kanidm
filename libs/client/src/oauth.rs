@@ -6,8 +6,9 @@ use kanidm_proto::{
         ATTR_OAUTH2_ALLOW_INSECURE_CLIENT_DISABLE_PKCE, ATTR_OAUTH2_ALLOW_LOCALHOST_REDIRECT,
         ATTR_OAUTH2_CONSENT_PROMPT_ENABLE, ATTR_OAUTH2_JWT_LEGACY_CRYPTO_ENABLE,
         ATTR_OAUTH2_PREFER_SHORT_USERNAME, ATTR_OAUTH2_RFC9068_TOKENS,
-        ATTR_OAUTH2_RS_ADFS_CLIENT_ID, ATTR_OAUTH2_RS_ADFS_COMPAT, ATTR_OAUTH2_RS_BASIC_SECRET,
-        ATTR_OAUTH2_RS_ORIGIN, ATTR_OAUTH2_RS_ORIGIN_LANDING, ATTR_OAUTH2_RS_RESOURCE_INDICATORS,
+        ATTR_OAUTH2_RS_ADFS_CLIENT_ID, ATTR_OAUTH2_RS_ADFS_COMPAT,
+        ATTR_OAUTH2_RS_ADFS_TOKEN_CLIENT, ATTR_OAUTH2_RS_BASIC_SECRET, ATTR_OAUTH2_RS_ORIGIN,
+        ATTR_OAUTH2_RS_ORIGIN_LANDING, ATTR_OAUTH2_RS_RESOURCE_INDICATORS,
         ATTR_OAUTH2_STRICT_REDIRECT_URI, ATTR_TAG,
     },
     internal::{ImageValue, Oauth2ClaimMapJoin},
@@ -554,6 +555,33 @@ impl KanidmClient {
             [client_id],
         )
         .await
+    }
+
+    /// Choose the OAuth2 client whose issuer and key the access tokens from the ADFS compatibility
+    /// endpoints have. With `None`, they have those of these endpoints.
+    pub async fn idm_oauth2_client_set_adfs_token_client(
+        &self,
+        id: &str,
+        token_client: Option<&str>,
+    ) -> Result<(), ClientError> {
+        match token_client {
+            Some(token_client) => {
+                let update = Entry {
+                    attrs: BTreeMap::from([(
+                        ATTR_OAUTH2_RS_ADFS_TOKEN_CLIENT.to_string(),
+                        vec![token_client.to_string()],
+                    )]),
+                };
+                self.perform_patch_request(&format!("/v1/oauth2/{id}"), update)
+                    .await
+            }
+            None => {
+                self.perform_delete_request(&format!(
+                    "/v1/oauth2/{id}/_attr/{ATTR_OAUTH2_RS_ADFS_TOKEN_CLIENT}"
+                ))
+                .await
+            }
+        }
     }
 
     pub async fn idm_oauth2_client_device_flow_update(

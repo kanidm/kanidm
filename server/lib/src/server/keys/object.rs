@@ -37,6 +37,9 @@ pub trait KeyObjectT {
         current_time: Duration,
     ) -> Result<JwsCompact, OperationError>;
 
+    /// Whether there is a key that [`Self::jws_es256_sign`] can use now.
+    fn jws_es256_can_sign(&self, current_time: Duration) -> bool;
+
     fn jws_es256_jwks(&self) -> Option<JwkKeySet>;
 
     fn jws_es256_kid(&self) -> Vec<&KeyId>;
@@ -55,6 +58,9 @@ pub trait KeyObjectT {
         jws: &Jws,
         current_time: Duration,
     ) -> Result<JwsCompact, OperationError>;
+
+    /// Whether there is a key that [`Self::jws_rs256_sign`] can use now.
+    fn jws_rs256_can_sign(&self, current_time: Duration) -> bool;
 
     fn jws_rs256_jwks(&self) -> Option<JwkKeySet>;
 

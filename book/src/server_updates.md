@@ -75,6 +75,27 @@ To go back to the earlier UI, run the previous version of the server. If it is e
 the authorisation addresses back. If the upgrade also raised the domain level or patch level, follow the rollback steps
 for that change.
 
+## 1.14 Pilot Patch Level 10
+
+Patch level 10 lets a client with ADFS compatibility issue
+[access tokens of another client](integrations/oauth2.md#access-tokens-of-another-client), at domain level 1.14 (18). No
+client does this after the upgrade, until an administrator sets it.
+
+Follow the steps for [patch level 4](#114-pilot-patch-level-4) to upgrade and roll back, and the notes about replicas
+for [patch level 6](#114-pilot-patch-level-6). If you upgrade from before patch level 9, one upgrade makes all of these
+changes, so also read the notes for each level that you skip. The first replica logs
+`Domain patch level has been raised to 10`.
+
+Upgrade every replica before you use the setting. An earlier build doesn't know that another client got such an access
+token, so it doesn't check that client when a service asks about the token. Before you return to an earlier build,
+remove the setting from every client and wait 15 minutes, until these access tokens have expired.
+
+Existing sessions and tokens continue to work.
+
+The upgrade gives the built-in OAuth2 administrators access to the attribute `oauth2_rs_adfs_token_client`. They can
+then let applications with the relaxed checks of the ADFS endpoints use the services of another client, so check who is
+a member of `idm_oauth2_admins`.
+
 ## 1.14 Pilot Patch Level 9
 
 Patch level 9 lets people

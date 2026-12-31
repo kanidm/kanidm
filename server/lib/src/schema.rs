@@ -794,7 +794,12 @@ impl SchemaWriteTransaction<'_> {
             // May not need to be a ref type since it doesn't have external links/impact?
             // || a.syntax == SyntaxType::Session
             {
-                self.ref_cache.insert(a.name.clone(), a.clone());
+                // This reference stays when its target is deleted or in conflict. Without it, the
+                // client would get tokens of another issuer, instead of none until an administrator
+                // corrects this. The OAuth2 plugin checks a new value.
+                if a.name != Attribute::OAuth2RsAdfsTokenClient {
+                    self.ref_cache.insert(a.name.clone(), a.clone());
+                }
             }
             if a.unique {
                 self.unique_cache.push(a.name.clone());

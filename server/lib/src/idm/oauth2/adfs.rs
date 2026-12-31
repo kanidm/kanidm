@@ -10,7 +10,7 @@ use super::{
     AccessTokenRequest, AccessTokenResponse, AuthorisationRequest, ClaimType, CodeChallengeMethod,
     EndpointAuthMethod, GrantType, GrantTypeReq, IdTokenSignAlg, IdmServerProxyReadTransaction,
     IdmServerProxyWriteTransaction, Oauth2Error, Oauth2RS, Oauth2RSInner, OidcDiscoveryResponse,
-    PkceAlg, PkceRequest, ResourceSet, ResponseMode, ResponseType, SubjectType,
+    PkceAlg, PkceRequest, ResourceSet, ResponseMode, ResponseType, SignatureAlgo, SubjectType,
 };
 use crate::{prelude::*, server::keys::KeyObject};
 use base64::{engine::general_purpose, Engine as _};
@@ -76,13 +76,24 @@ pub(super) struct AdfsCompat {
     pub client_ids: BTreeSet<Uuid>,
     /// Everything that a request can name, which includes the resources for standard requests.
     resources: BTreeSet<String>,
+    /// The client that issues the access tokens. This can also be a client that no longer exists.
+    token_client: Option<Uuid>,
     /// These are created here because it takes a signature for each.
     keys: Vec<AdfsKey>,
+}
+
+/// What a grant gets from the token client of its client.
+#[derive(Debug)]
+pub(super) struct TokenClientGrant<'a> {
+    pub client: &'a Oauth2RS,
+    /// The scopes that the person has from both clients.
+    pub scopes: BTreeSet<String>,
 }
 
 impl AdfsCompat {
     pub(super) fn new(
         client_ids: BTreeSet<Uuid>,
+        token_client: Option<Uuid>,
         allowed_resources: &BTreeSet<String>,
         landing_url: &Url,
         key_object: &KeyObject,
@@ -91,6 +102,7 @@ impl AdfsCompat {
         let mut compat = AdfsCompat {
             client_ids,
             resources: allowed_resources.clone(),
+            token_client,
             keys: key_object
                 .jws_rs256_jwks_x509(server.host_str().unwrap_or_default())
                 .into_iter()
@@ -464,7 +476,10 @@ impl Oauth2RS {
             ),
             _ => None,
         }
-        .ok_or(Oauth2Error::InvalidTarget)
+        .ok_or_else(|| {
+            security_info!(client = %self.name, ?granted, "The client can't use this resource any more");
+            Oauth2Error::InvalidTarget
+        })
         .map(Some)
     }
 
@@ -478,6 +493,26 @@ impl Oauth2RS {
             .collect();
         (!named.is_empty() && named.iter().all(|scope| self.has_mapped_scope(scope)))
             .then_some(named)
+    }
+
+    /// Whether the person can use this client now. As in an authorisation, supplementary scopes don't
+    /// count.
+    fn gives_access(&self, person: &EntrySealedCommitted) -> bool {
+        self.scope_maps.iter().any(|(group, scopes)| {
+            !scopes.is_empty()
+                && person.attribute_equality(Attribute::MemberOf, &PartialValue::Refer(*group))
+        })
+    }
+
+    /// Whether the scope maps give the person this scope now.
+    fn gives_scope(&self, person: &EntrySealedCommitted, scope: &str) -> bool {
+        self.scope_maps
+            .iter()
+            .chain(&self.sup_scope_maps)
+            .any(|(group, scopes)| {
+                scopes.contains(scope)
+                    && person.attribute_equality(Attribute::MemberOf, &PartialValue::Refer(*group))
+            })
     }
 
     fn has_mapped_scope(&self, scope: &str) -> bool {
@@ -589,6 +624,90 @@ impl Oauth2RSInner {
                     .and_then(|name| self.private_rs_set.get(name))
             })
         })
+    }
+
+    /// Decide if a grant can have an access token of the token client, and with which scopes. None
+    /// means that the client has no token client. It has one if this is an error, so never continue
+    /// with a token of the ADFS endpoints then.
+    ///
+    /// Everything that issues or accepts such a token uses this.
+    pub(super) fn token_client_grant(
+        &self,
+        client: Uuid,
+        person: &EntrySealedCommitted,
+        resource: Option<&ResourceSet>,
+        scopes: &BTreeSet<String>,
+        ct: Duration,
+    ) -> Result<Option<TokenClientGrant<'_>>, Oauth2Error> {
+        let refuse = |error, reason| {
+            security_info!(
+                person = %person.get_uuid(), %client, ?resource,
+                "Refusing access with the token client of an ADFS client: {reason}"
+            );
+            Err(error)
+        };
+
+        let Some((adfs_client, adfs)) = self
+            .rs_from_uuid(&client)
+            .and_then(|client| client.adfs_compat.as_ref().map(|adfs| (client, adfs)))
+        else {
+            return refuse(
+                Oauth2Error::AccessDenied,
+                "the client doesn't exist, or has no ADFS compatibility",
+            );
+        };
+        let Some(token_client) = adfs.token_client else {
+            return Ok(None);
+        };
+
+        let Some(token_client) =
+            self.rs_from_uuid(&token_client)
+                .filter(|token_client| match token_client.sign_alg {
+                    SignatureAlgo::Es256 => token_client.key_object.jws_es256_can_sign(ct),
+                    SignatureAlgo::Rs256 => token_client.key_object.jws_rs256_can_sign(ct),
+                })
+        else {
+            return refuse(
+                Oauth2Error::AccessDenied,
+                "the token client doesn't exist, or has no key",
+            );
+        };
+
+        if !adfs_client.permits_adfs_resource(resource) || !token_client.permits_resource(resource)
+        {
+            return refuse(
+                Oauth2Error::InvalidTarget,
+                "the resource isn't allowed for both clients",
+            );
+        }
+
+        if !adfs_client.gives_access(person) || !token_client.gives_access(person) {
+            return refuse(
+                Oauth2Error::AccessDenied,
+                "the person can't use both clients, not counting supplementary scopes",
+            );
+        }
+
+        let scopes: BTreeSet<_> = scopes
+            .iter()
+            .filter(|scope| {
+                adfs_client.gives_scope(person, scope) && token_client.gives_scope(person, scope)
+            })
+            .cloned()
+            .collect();
+        if scopes
+            .iter()
+            .all(|scope| REQUIRED_SCOPES.contains(&scope.as_str()))
+        {
+            return refuse(
+                Oauth2Error::AccessDenied,
+                "the person has no scope from both clients",
+            );
+        }
+        Ok(Some(TokenClientGrant {
+            client: token_client,
+            scopes,
+        }))
     }
 
     fn adfs_url(&self, path: &str) -> Url {

@@ -1158,6 +1158,11 @@ pub enum AdfsOpt {
     AddClientId { name: String, client_id: Uuid },
     /// Remove a client ID that an application has built in.
     RemoveClientId { name: String, client_id: Uuid },
+    /// Issue access tokens with the issuer and key of another OAuth2 client, for a service that only
+    /// accepts that one. They are limited to the resources and scopes that both clients allow.
+    SetTokenClient { name: String, token_client: String },
+    /// Issue access tokens with the issuer of the ADFS compatibility endpoints again.
+    ClearTokenClient(Named),
 }
 
 #[derive(Debug, Subcommand, Clone)]

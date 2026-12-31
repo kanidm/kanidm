@@ -1122,7 +1122,7 @@ async fn lost_groups(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
 }
 
 /// Make a new replica of a server.
-async fn copy_to(from: &IdmServer, to: &IdmServer, ct: u64) {
+pub(in crate::idm::oauth2) async fn copy_to(from: &IdmServer, to: &IdmServer, ct: u64) {
     let refresh = from
         .proxy_read()
         .await
@@ -1135,7 +1135,7 @@ async fn copy_to(from: &IdmServer, to: &IdmServer, ct: u64) {
     tx.commit().unwrap();
 }
 
-async fn replicate(from: &IdmServer, to: &IdmServer, ct: u64) {
+pub(in crate::idm::oauth2) async fn replicate(from: &IdmServer, to: &IdmServer, ct: u64) {
     let mut tx = to.proxy_write(at(ct)).await.unwrap();
     let state = tx.qs_write.consumer_get_state().unwrap();
     let changes = from

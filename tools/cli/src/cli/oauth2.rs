@@ -26,6 +26,16 @@ impl AdfsOpt {
                     .idm_oauth2_client_remove_adfs_client_id(name, *client_id)
                     .await
             }
+            AdfsOpt::SetTokenClient { name, token_client } => {
+                client
+                    .idm_oauth2_client_set_adfs_token_client(name, Some(token_client))
+                    .await
+            }
+            AdfsOpt::ClearTokenClient(Named { name }) => {
+                client
+                    .idm_oauth2_client_set_adfs_token_client(name, None)
+                    .await
+            }
         };
         match result {
             Ok(()) => opt.output_mode.print_message("Success"),

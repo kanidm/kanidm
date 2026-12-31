@@ -598,7 +598,8 @@ They differ from the standard endpoints as follows:
   longer by that difference.
 - **Tokens**: The issuer is `https://idm.example.com/adfs`, and the signature is always `RS256`, whatever algorithm the
   client has otherwise. The audience of the access token is the resource, which is always a string here. The audience of
-  the ID token is the client ID from the request.
+  the ID token is the client ID from the request. The access tokens can instead be
+  [those of another client](#access-tokens-of-another-client).
 - **Claims**: The claim `upn` is the primary mail address of the person, or the SPN if there is none. A person whose
   primary mail address is the SPN of another account gets no tokens. The ID token also has `unique_name`, which is the
   same as `upn`, `oid` and `uid`, which are the UUID of the person, `sid`, which is a Windows security identifier that
@@ -618,6 +619,58 @@ kanidm system oauth2 adfs disable exchange
 
 Kanidm then refuses its codes and refresh tokens, and reports its access tokens as inactive. If you enable it again,
 those that have not expired become valid again.
+
+#### Access tokens of another client
+
+Some services only accept one issuer. If yours already trusts the issuer of another OAuth2 client, it can't also trust
+`https://idm.example.com/adfs`. For example, a mail server serves webmail with the client `mail`, and should serve
+Outlook with the client `exchange`. You can then let `exchange` issue access tokens of `mail`, which is its _token
+client_. This needs patch level 10 of domain level 1.14.
+
+> [!WARNING]
+>
+> The service then also accepts access that was approved on the ADFS endpoints, with the weaker checks that are listed
+> above. Upgrade every replica before you use this, see [the notes](../server_updates.md#114-pilot-patch-level-10).
+
+Both clients need the resource that the applications ask for, and both have to give people at least one scope in common,
+other than `openid`, `profile` and `email`. That one can be a supplementary scope, but the person also needs any scope
+from the scope map of each client. Here, both scope maps already have `mail_users`, and that of `mail` has `mail:read`:
+
+```bash
+kanidm system oauth2 add-resource mail https://mail.example.com
+kanidm system oauth2 add-resource exchange https://mail.example.com
+kanidm system oauth2 update-sup-scope-map exchange mail_users mail:read
+kanidm system oauth2 adfs set-token-client exchange mail
+```
+
+The access tokens of `exchange` then have the issuer, key and algorithm of `mail`. They differ from the other tokens of
+`mail` as follows:
+
+- They are always signed JWTs, also if `mail` has encrypted access tokens.
+- `client_id` is the client ID that the application sent, and `adfs_client` is the UUID of `exchange`.
+- They only have the scopes that the person has from both clients, including supplementary ones. This also applies to
+  `openid`, `profile` and `email`. If no other scope is left, the person can't connect the application. The answer to
+  the application still has the scopes of `exchange`.
+- They have no `upn` or `email`. The service finds the person as it does for `mail`, such as by `sub`.
+- The audience is the resource, and has to be in the list of `mail` in the same spelling. The origin of the landing URL
+  of `mail` doesn't count. As in other tokens of `mail`, a host name or GUID is an array with one value.
+
+The ID token and refresh token stay as they are. Applications still use the metadata of `/adfs`, and services that of
+`mail`. A service that introspects these tokens uses the credential of `mail`. The userinfo endpoint refuses them.
+
+A person loses the access as soon as one of the clients doesn't give it any more, for example when they leave the group
+in the scope map of `mail`. Supplementary scopes alone don't keep it. Kanidm then reports the access tokens as inactive,
+and refuses the refresh token. The application can continue once the person is added again, except where
+[the grant has ended](#keeping-people-signed-in). A service that doesn't introspect accepts an access token until it
+expires, after at most 15 minutes.
+
+If you delete `mail`, the applications of `exchange` get no tokens until you choose another client, remove the setting,
+or restore `mail`. They never get tokens of `/adfs` instead. To return to those, remove the setting. The access tokens
+from before are then inactive:
+
+```bash
+kanidm system oauth2 adfs clear-token-client exchange
+```
 
 #### Exchange protocols
 
@@ -682,10 +735,11 @@ WWW-Authenticate: Bearer client_id="00000002-0000-0ff1-ce00-000000000000",
   `Bearer` first.
 - Use the same `authorization_uri` for every host and protocol, including Autodiscover.
 
-For each access token, the server has to check the signature, the issuer `https://idm.example.com/adfs`, the expiry,
-that the audience is its own resource, and that the scope has the permission for the protocol. It should also
-[introspect](https://datatracker.ietf.org/doc/html/rfc7662) the token at `/oauth2/token/introspect`, so that access ends
-when you revoke it. `upn` is the name of the mailbox.
+For each access token, the server has to check the signature, the issuer `https://idm.example.com/adfs` (or that of the
+[token client](#access-tokens-of-another-client)), the expiry, that the audience is its own resource, and that the scope
+has the permission for the protocol. It should also [introspect](https://datatracker.ietf.org/doc/html/rfc7662) the
+token at `/oauth2/token/introspect`, so that access ends when you revoke it. `upn` is the name of the mailbox. A token
+of a token client doesn't have it.
 
 People have to sign in again when their login session ends, which is after a day by default, or if the application
 hasn't connected for 16 hours. You can [keep them signed in](#keeping-people-signed-in) for longer. The sign-in window

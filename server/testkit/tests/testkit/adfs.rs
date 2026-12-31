@@ -6,14 +6,19 @@ use crate::testkit::{
     session::{find_cookie, has_attribute, set_cookies, Browser, CROSS_SITE},
 };
 use base64::{engine::general_purpose::URL_SAFE, Engine as _};
-use compact_jwt::{crypto::JwsRs256Verifier, JwkKeySet, JwsCompact, JwsVerifier};
+use compact_jwt::{
+    crypto::{JwsEs256Verifier, JwsRs256Verifier},
+    JwkKeySet, JwsCompact, JwsVerifier,
+};
 use kanidm_client::{KanidmClient, StatusCode};
 use kanidm_proto::constants::uri::{
     ADFS_AUTHORISE, ADFS_COMMON_OPENID_CONFIGURATION, ADFS_FORM_RESPONSE, ADFS_KEYS,
     ADFS_OAUTH2_OPENID_CONFIGURATION, ADFS_OPENID_CONFIGURATION, ADFS_TOKEN_ENDPOINT,
     ADFS_V2_AUTHORISE, ADFS_V2_OPENID_CONFIGURATION, ADFS_V2_TOKEN_ENDPOINT, OAUTH2_TOKEN_ENDPOINT,
+    OAUTH2_TOKEN_INTROSPECT_ENDPOINT, OAUTH2_TOKEN_REVOKE_ENDPOINT,
 };
 use kanidm_proto::internal::COOKIE_AUTHORISE_RESPONSE;
+use kanidm_proto::oauth2_registration::{Command, Reply};
 use kanidmd_core::config::ServerRole;
 use kanidmd_lib::idm::oauth2::PkceS256Secret;
 use kanidmd_testkit::{assert_no_cache, NOT_ADMIN_TEST_EMAIL, NOT_ADMIN_TEST_USERNAME};
@@ -283,7 +288,7 @@ async fn test_adfs_mail_clients(rsclient: &KanidmClient) {
         // Neither of the requests revoked the grant.
         let response = post(
             &browser,
-            kanidm_proto::constants::uri::OAUTH2_TOKEN_INTROSPECT_ENDPOINT,
+            OAUTH2_TOKEN_INTROSPECT_ENDPOINT,
             &[("token", answer["access_token"].as_str().unwrap())],
         )
         .await;
@@ -575,4 +580,212 @@ async fn test_adfs_long_requests(rsclient: &KanidmClient) {
             );
         }
     }
+}
+
+/// A service that only trusts another client accepts the access tokens of these applications.
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
+async fn test_adfs_token_client(rsclient: &KanidmClient) {
+    const SERVICE: &str = "webmail";
+    const GROUP: &str = "webmail_users";
+    setup_mail(rsclient).await;
+    rsclient
+        .idm_oauth2_rs_basic_create(SERVICE, "Webmail", "https://webmail.example.com")
+        .await
+        .unwrap();
+    rsclient
+        .idm_oauth2_client_add_resource(SERVICE, RESOURCE)
+        .await
+        .unwrap();
+    rsclient.idm_group_create(GROUP, None).await.unwrap();
+    rsclient
+        .idm_group_add_members(GROUP, &[NOT_ADMIN_TEST_USERNAME])
+        .await
+        .unwrap();
+    rsclient
+        .idm_oauth2_rs_update_scope_map(SERVICE, GROUP, vec!["openid", "mail", "admin"])
+        .await
+        .unwrap();
+    rsclient
+        .idm_oauth2_client_set_adfs_compat(CLIENT, true)
+        .await
+        .unwrap();
+    rsclient
+        .idm_oauth2_client_set_adfs_token_client(CLIENT, Some(SERVICE))
+        .await
+        .unwrap();
+    let client = rsclient.idm_oauth2_rs_get(CLIENT).await.unwrap().unwrap();
+    let service = rsclient.idm_oauth2_rs_get(SERVICE).await.unwrap().unwrap();
+    assert_eq!(
+        client.attrs["oauth2_rs_adfs_token_client"],
+        service.attrs["uuid"]
+    );
+
+    let mut credentials = Vec::new();
+    for client in [SERVICE, CLIENT] {
+        let response = reqwest::Client::new()
+            .post(rsclient.make_url(&format!("/v1/oauth2/{client}/_registration")))
+            .bearer_auth(rsclient.get_token().await.unwrap())
+            .json(&Command::IssueIntrospectionCredential)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let Reply::IntrospectionCredential { client_id, secret } = response.json().await.unwrap()
+        else {
+            panic!("Expected a credential");
+        };
+        credentials.push((client_id, secret));
+    }
+
+    let browser = Browser::new(rsclient);
+    let mut window = Window::with_person(&browser).await;
+    let apple_mail = APPLE_MAIL.to_string();
+    let request = [
+        ("response_type", "code"),
+        ("client_id", apple_mail.as_str()),
+        ("redirect_uri", APPLE_REDIRECT),
+        ("resource", RESOURCE),
+        ("state", "apple"),
+    ];
+    let path = format!("{ADFS_AUTHORISE}?{}", encode(&request));
+    let response = window.open_path(&path).await;
+    let (_, url) = window.consent_to(Window::begun(&response)).await;
+    let first = tokens(
+        &browser,
+        &[
+            ("grant_type", "authorization_code"),
+            ("client_id", &apple_mail),
+            ("redirect_uri", APPLE_REDIRECT),
+            ("code", &query(&url, "code")),
+        ],
+    )
+    .await;
+
+    let issuer = format!("/oauth2/openid/{SERVICE}");
+    let service_claims = async |token: &Value| -> Value {
+        let keys: JwkKeySet = browser
+            .send(Method::GET, &format!("{issuer}/public_key.jwk"), None)
+            .await
+            .json()
+            .await
+            .unwrap();
+        let token = JwsCompact::from_str(token.as_str().unwrap()).unwrap();
+        keys.keys
+            .iter()
+            .find_map(|key| JwsEs256Verifier::try_from(key).ok()?.verify(&token).ok())
+            .unwrap()
+            .from_json()
+            .unwrap()
+    };
+    let access = service_claims(&first["access_token"]).await;
+    assert_eq!(access["iss"], rsclient.make_url(&issuer).as_str());
+    assert_eq!(access["aud"], RESOURCE);
+    assert_eq!(access["client_id"], apple_mail);
+    assert_eq!(access["scope"], "mail openid");
+    assert_eq!(access["adfs_client"], client.attrs["uuid"][0]);
+    assert!(access.get("upn").is_none() && access.get("email").is_none());
+    let id = claims(&browser, &first["id_token"]).await;
+    assert_eq!(id["iss"], rsclient.make_url("/adfs").as_str());
+    assert_eq!(id["upn"], NOT_ADMIN_TEST_EMAIL);
+
+    let introspect = async |answer: &Value, credential: Option<&(String, String)>| {
+        let mut request = browser
+            .bare(Method::POST, OAUTH2_TOKEN_INTROSPECT_ENDPOINT, None)
+            .form(&[("token", answer["access_token"].as_str().unwrap())]);
+        if let Some((id, secret)) = credential {
+            request = request.basic_auth(id, Some(secret));
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        (status, response.json::<Value>().await.unwrap_or_default())
+    };
+    let (status, body) = introspect(&first, Some(&credentials[0])).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["active"], true);
+    assert_eq!(body["client_id"], apple_mail);
+    assert_eq!(body["iss"], access["iss"]);
+    assert_eq!(body["scope"], access["scope"]);
+    let (status, body) = introspect(&first, Some(&credentials[1])).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "active": false })));
+    let (status, _) = introspect(&first, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let response = browser
+        .bare(Method::GET, &format!("{issuer}/userinfo"), None)
+        .bearer_auth(first["access_token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_client_error());
+
+    // The person loses the access to the service, and gets it back.
+    let refresh = async |answer: &Value| {
+        let form = [
+            ("grant_type", "refresh_token"),
+            ("client_id", apple_mail.as_str()),
+            ("refresh_token", answer["refresh_token"].as_str().unwrap()),
+        ];
+        post(&browser, ADFS_TOKEN_ENDPOINT, &form).await
+    };
+    rsclient
+        .idm_group_remove_members(GROUP, &[NOT_ADMIN_TEST_USERNAME])
+        .await
+        .unwrap();
+    let (_, body) = introspect(&first, Some(&credentials[0])).await;
+    assert_eq!(body, json!({ "active": false }));
+    for _ in 0..2 {
+        let response = refresh(&first).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"], "invalid_grant");
+    }
+    let response = window.open_path(&path).await;
+    let step = window.next(Window::begun(&response)).await;
+    assert_eq!(step["step"], "denied");
+    rsclient
+        .idm_group_add_members(GROUP, &[NOT_ADMIN_TEST_USERNAME])
+        .await
+        .unwrap();
+    let response = refresh(&first).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let second: Value = response.json().await.unwrap();
+    assert_eq!(
+        service_claims(&second["access_token"]).await["iss"],
+        access["iss"]
+    );
+
+    // The application learns that the service isn't available with this.
+    rsclient
+        .idm_oauth2_client_remove_resource(SERVICE, RESOURCE)
+        .await
+        .unwrap();
+    let response = window.open_path(&path).await;
+    let url = Url::parse(&location(&response)).unwrap();
+    let redirect = Url::parse(APPLE_REDIRECT).unwrap();
+    assert!(url.as_str().starts_with(redirect.as_str()));
+    assert_eq!(query(&url, "error"), "invalid_target");
+    assert_eq!(query(&url, "state"), "apple");
+    rsclient
+        .idm_oauth2_client_add_resource(SERVICE, RESOURCE)
+        .await
+        .unwrap();
+
+    // An access token also ends the grant.
+    let response = post(
+        &browser,
+        OAUTH2_TOKEN_REVOKE_ENDPOINT,
+        &[("token", second["access_token"].as_str().unwrap())],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let (_, body) = introspect(&second, Some(&credentials[0])).await;
+    assert_eq!(body, json!({ "active": false }));
+    assert_eq!(refresh(&second).await.status(), StatusCode::BAD_REQUEST);
+
+    rsclient
+        .idm_oauth2_client_set_adfs_token_client(CLIENT, None)
+        .await
+        .unwrap();
+    let client = rsclient.idm_oauth2_rs_get(CLIENT).await.unwrap().unwrap();
+    assert!(!client.attrs.contains_key("oauth2_rs_adfs_token_client"));
 }

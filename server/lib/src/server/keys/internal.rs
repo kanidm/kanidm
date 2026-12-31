@@ -1203,6 +1203,12 @@ impl KeyObjectT for KeyObjectInternal {
             .unwrap_or_default()
     }
 
+    fn jws_es256_can_sign(&self, current_time: Duration) -> bool {
+        self.jws_es256
+            .as_ref()
+            .is_some_and(|keys| keys.get_valid_signer(current_time).is_some())
+    }
+
     fn jws_es256_jwks(&self) -> Option<JwkKeySet> {
         self.jws_es256
             .as_ref()
@@ -1471,6 +1477,12 @@ impl KeyObjectT for KeyObjectInternal {
             error!(provider_uuid = ?self.uuid, "jwt rs256 not available on this provider");
             Err(OperationError::KP0062KeyProviderNoSuchKey)
         }
+    }
+
+    fn jws_rs256_can_sign(&self, current_time: Duration) -> bool {
+        self.jws_rs256
+            .as_ref()
+            .is_some_and(|keys| keys.get_valid_signer(current_time).is_some())
     }
 
     fn jws_rs256_jwks(&self) -> Option<JwkKeySet> {

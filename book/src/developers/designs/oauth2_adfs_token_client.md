@@ -1,6 +1,7 @@
 # Access tokens of another client on the ADFS endpoints
 
-Status: proposed. Nothing here is implemented.
+Status: implemented in patch level 10 of domain level 1.14, except for the web client. It hasn't been tested with real
+applications.
 
 ## Problem
 
@@ -56,11 +57,14 @@ that a token has expired without asking Kanidm.
 | `iss`          | The issuer of `mail`                            |
 | Signature      | The key and algorithm of `mail`                 |
 | `sub`          | The UUID of the person, as for every client     |
-| `aud`          | The one resource of the request                 |
+| `aud`          | The one resource of the request, see below      |
 | `client_id`    | The client ID that the application sent, as now |
 | `scope`        | See [scopes](#scopes)                           |
 | `adfs_client`  | New: the UUID of `exchange`                     |
 | `upn`, `email` | Absent, as in the other tokens of `mail`        |
+
+`aud` has the same format as in the other tokens of `mail`: a string for an address, and an array with one value for a
+host name or GUID.
 
 `adfs_client` is necessary for the checks below. The signature is that of `mail`, so nothing else in the token tells
 Kanidm that `exchange` issued it. The stored session has the same information, but may not have reached the replica that
@@ -83,21 +87,32 @@ The rules are:
 2. `mail` exists and has a key that can sign.
 3. The resource is allowed for **both** clients. For `mail`, it must be in the list of resources exactly as it is in the
    token. The origin of a landing URL doesn't count there.
-4. The scope maps of **both** clients still give the person every scope of the token.
+4. The person can still use **both** clients: the scope map of each gives them at least one scope, not counting
+   supplementary ones.
+5. The scope maps of **both** clients still give the person every scope of the token.
 
-The existing checks also apply: the account is valid, and neither the login session nor the grant was revoked.
+The existing checks also apply: the account is valid, and neither the login session nor the grant was revoked. Those of
+the ADFS endpoints are first, and keep their own errors: `invalid_target` for a code or refresh token if `exchange` lost
+the resource, and the status `401` if it has no ADFS compatibility any more. They don't end the grant either.
 
 A refused refresh doesn't end the grant or use up the refresh token, because a replica can be behind. One exception
 exists today and stays: a client with a [grant lifetime](../../integrations/oauth2.md#keeping-people-signed-in) ends the
-grant if its own scope maps give the person nothing any more.
+grant if its own scope maps give the person nothing any more, not counting supplementary ones.
 
 If a rule fails, Kanidm never falls back to an access token with the issuer `/adfs`. If the reference can't be resolved,
 the client gets no tokens until an administrator corrects it.
 
+Kanidm normally removes a reference when its target is deleted or in conflict. That would remove the setting, and the
+next refresh would give a token with the issuer `/adfs`. This attribute is therefore excluded from referential
+integrity. The reference stays, and works again if `mail` is restored.
+
 ### Scopes
 
 The access token has only the scopes that the person has from both `exchange` and `mail`. Supplementary scope maps count
-for both. The request is refused if none is left, not counting `openid`, `profile` and `email`.
+for both, but only decide what is in the token. As for every client, they don't decide who can use it, so the person
+also needs a scope from the scope map of each client. The request is refused if the token would have no scope, not
+counting `openid`, `profile` and `email`. The ADFS endpoints add those three to every grant, but the access token only
+has them if both scope maps give them to the person.
 
 For example, `exchange` has `EAS.AccessAsUser.All` in its scope map and `mail:read` in its supplementary one. `mail`
 only knows `mail:read`. The access token has `mail:read`. The answer to the application still repeats
@@ -108,16 +123,18 @@ don't add it to `exchange`.
 
 ### Ending access
 
-| Action                                            | Effect                                                         |
-| ------------------------------------------------- | -------------------------------------------------------------- |
-| Remove the person from the group of either client | No new tokens, and existing ones are inactive                  |
-| Revoke the grant, or the login session            | The same, as now                                               |
-| Disable ADFS compatibility for `exchange`         | The same, for everybody who uses it                            |
-| Remove the setting                                | Existing tokens are inactive. New ones have the issuer `/adfs` |
-| Delete `mail`                                     | Its key is gone, so no service or replica accepts the tokens   |
+| Action                                                             | Effect                                                         |
+| ------------------------------------------------------------------ | -------------------------------------------------------------- |
+| Remove the person from the group in the scope map of either client | No new tokens, and existing ones are inactive                  |
+| Revoke the grant, or the login session                             | The same, as now                                               |
+| Disable ADFS compatibility for `exchange`                          | The same, for everybody who uses it                            |
+| Remove the setting                                                 | Existing tokens are inactive. New ones have the issuer `/adfs` |
+| Delete `mail`                                                      | No new tokens. Kanidm doesn't accept existing ones any more    |
 
 "Inactive" is the answer to introspection. A service that only checks the signature accepts a token until it expires,
-after at most 15 minutes. A service can also remember an earlier answer.
+after at most 15 minutes. A service can also remember an earlier answer. Once `mail` is deleted, its credential is gone
+too. Introspection without a valid credential then answers with the status `401`, as for every token whose key Kanidm
+doesn't know.
 
 ## Other endpoints
 
@@ -137,7 +154,8 @@ needs patch level 10 of domain level 1.14, and is absent by default.
   nobody a client that they couldn't change before.
 - The server refuses a reference to something that isn't an OAuth2 client, or to the client itself. It only checks a
   change, so that a conflict between replicas doesn't stop a client from storing its sessions.
-- There is no new endpoint. The existing calls for an OAuth2 client read and change it.
+- There is no new endpoint. The existing calls for an OAuth2 client read and change it. SCIM shows the name and UUID of
+  `mail`. The earlier API below `/v1`, and so the command line, only shows the UUID, as for every single reference.
 
 On the command line:
 
@@ -164,7 +182,7 @@ service.
 
 | Concern                                                  | Limit                                                                        |
 | -------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `exchange` is used to get more than `mail` allows        | Rules 3 and 4                                                                |
+| `exchange` is used to get more than `mail` allows        | Rules 3 to 5                                                                 |
 | A token of `exchange` is treated as one of `mail` itself | `adfs_client`, checked in every place that reads access tokens               |
 | Access continues after `exchange` was disabled           | Rule 1 on introspection and refresh                                          |
 | The relaxed checks reach the standard endpoints          | Neither kind of endpoint accepts the other's codes or refresh tokens, as now |
@@ -178,14 +196,15 @@ one is refused. It never has a token or a code.
 Upgrade every replica before you use the setting. An older one doesn't know `adfs_client`, and would answer for these
 tokens as if they belonged to `mail`.
 
-To go back, remove the setting. Grants continue, but the service refuses their access tokens.
+To go back, remove the setting. Grants continue, but the service refuses their access tokens. Before a return to an
+earlier build, also wait until the access tokens of `mail` have expired, which takes 15 minutes.
 
 ## Tests
 
 - **Tokens.** The issuer, key, algorithm and claims of all three tokens, with and without the setting. The tokens of
   `mail` don't change.
-- **Each rule, at each moment.** Including a person in only one of the groups, a resource in only one of the lists, and
-  a scope that only one client has.
+- **Each rule, at each moment.** Including a person in only one of the groups, one who only has supplementary scopes of
+  a client, a resource in only one of the lists, and a scope that only one client has.
 - **After a change.** Each row of [ending access](#ending-access), then introspection and refresh. A person who is added
   again can continue with the same grant, except where the grant was ended.
 - **Readers of tokens.** Introspection with the credential of `mail`, with that of another client and without one.

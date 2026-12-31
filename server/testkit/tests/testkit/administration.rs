@@ -598,6 +598,57 @@ async fn test_administration_of_adfs_compatibility(rsclient: &KanidmClient) {
         json!([APPLE_MAIL])
     );
 
+    // The access tokens can be those of another client, but not of the client itself or a group.
+    let token_client = |name: &str| json!({ "attrs": { "oauth2_rs_adfs_token_client": [name] } });
+    for name in ["mail", "idm_oauth2_admins", "missing"] {
+        let (status, body) = user
+            .send(Method::PATCH, api, Some(token_client(name)))
+            .await;
+        assert!(status.is_client_error(), "{name}: {body}");
+    }
+    let has_token_client = async |user: &Administrator<'_>| {
+        let (status, body) = user.get(api).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["attrs"].get("oauth2_rs_adfs_token_client").cloned()
+    };
+    assert!(has_token_client(&user).await.is_none());
+    let (status, body) = user
+        .send(Method::PATCH, api, Some(token_client("wiki")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let value = has_token_client(&user).await.expect("No token client");
+    let (_, wiki) = user.get("/v1/oauth2/wiki").await;
+    assert_eq!(value, wiki["attrs"]["uuid"]);
+    let (_, client) = user.get("/scim/v1/OAuth2Service/mail").await;
+    assert_eq!(
+        client["oauth2_rs_adfs_token_client"]["value"],
+        "wiki@localhost"
+    );
+
+    // Neither a locked session nor another person can change it.
+    let locked = user
+        .browser
+        .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
+        .await;
+    let unlocked = std::mem::replace(&mut user.bearer, locked);
+    let attribute = format!("{api}/_attr/oauth2_rs_adfs_token_client");
+    assert_eq!(user.delete(&attribute).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(has_token_client(&user).await, Some(value.clone()));
+    user.bearer = unlocked;
+    rsclient
+        .idm_group_remove_members("idm_oauth2_admins", &[NOT_ADMIN_TEST_USERNAME])
+        .await
+        .expect("Failed to remove the member");
+    assert!(user.delete(&attribute).await.0.is_client_error());
+    rsclient
+        .idm_group_add_members("idm_oauth2_admins", &[NOT_ADMIN_TEST_USERNAME])
+        .await
+        .expect("Failed to add the member");
+    assert_eq!(has_token_client(&user).await, Some(value));
+    let (status, body) = user.delete(&attribute).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(has_token_client(&user).await.is_none());
+
     let (status, body) = user.send(Method::PATCH, api, Some(compat("false"))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(user.get(discovery).await.0, StatusCode::NOT_FOUND);
