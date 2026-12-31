@@ -270,7 +270,9 @@ impl SchemaAttribute {
             // Allow refer types.
             SyntaxType::Session => matches!(v, PartialValue::Refer(_)),
             SyntaxType::ApiToken => matches!(v, PartialValue::Refer(_)),
-            SyntaxType::Oauth2Session => matches!(v, PartialValue::Refer(_)),
+            SyntaxType::Oauth2Session | SyntaxType::Oauth2Consent => {
+                matches!(v, PartialValue::Refer(_))
+            }
             // These are just insensitive string lookups on the hex-ified kid.
             SyntaxType::JwsKeyEs256 => matches!(v, PartialValue::Iutf8(_)),
             SyntaxType::JwsKeyRs256 => matches!(v, PartialValue::Iutf8(_)),
@@ -371,6 +373,7 @@ impl SchemaAttribute {
                 SyntaxType::Session => matches!(v, Value::Session(_, _)),
                 SyntaxType::ApiToken => matches!(v, Value::ApiToken(_, _)),
                 SyntaxType::Oauth2Session => matches!(v, Value::OAuth2Session(_, _)),
+                SyntaxType::Oauth2Consent => matches!(v, Value::OAuth2Consent(_)),
                 SyntaxType::Oauth2DcrState => {
                     matches!(v, Value::OAuth2DcrState(state) if state.validate())
                 }
@@ -783,6 +786,8 @@ impl SchemaWriteTransaction<'_> {
                 a.syntax == SyntaxType::OauthClaimMap ||
                 // So that when an rs is removed we trigger removal of the sessions.
                 a.syntax == SyntaxType::Oauth2Session ||
+                // And of the approvals.
+                a.syntax == SyntaxType::Oauth2Consent ||
                 // When an application is removed we trigger removal of passwords
                 a.syntax == SyntaxType::ApplicationPassword
             // May not need to be a ref type since it doesn't have external links/impact?

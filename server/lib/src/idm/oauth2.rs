@@ -61,6 +61,7 @@ use url::{Host, Origin, Url};
 use utoipa::ToSchema;
 
 use crate::utils::{valid_resource_identifier, ResourceSet};
+use crate::valueset::OAuth2Approval;
 
 mod transaction;
 pub use transaction::{
@@ -691,6 +692,17 @@ impl Oauth2RS {
     /// This allows loopback uri's that are *not* part of the origin/redirect_uri configurations.
     fn is_loopback_uri_allowed(&self, redirect_uri: &Url) -> bool {
         check_is_loopback(redirect_uri) && self.type_.allow_localhost_redirect()
+    }
+
+    /// Whether consent at this address can answer a later request without asking again. That needs
+    /// assurance that it is the same client (RFC 8252 section 8.6). A confidential client proves that
+    /// with its secret. For a public client it can only be a registered HTTPS address, because any
+    /// application on a device can listen at a loopback address or claim a URI scheme.
+    fn remembers_consent(&self, redirect_uri: &Url) -> bool {
+        self.is_basic()
+            || (redirect_uri.scheme() == "https"
+                && !is_on_this_device(redirect_uri)
+                && self.redirect_uris.contains(redirect_uri))
     }
 
     /// Check the parts of a request that depend on the configuration of this client. That can change
@@ -1768,6 +1780,12 @@ impl IdmServerProxyWriteTransaction<'_> {
                 OperationError::InvalidRequestState
             })?;
 
+        // Another client can have the name by now. The person didn't approve that one.
+        if o2rs.uuid != consent_req.client_uuid {
+            admin_error!("The consent request is for another OAuth2 client with this client_id");
+            return Err(OperationError::InvalidRequestState);
+        }
+
         let issuer = consent_req.response_issuer(&mut self.qs_write, o2rs)?;
         if !o2rs.permits_resource(consent_req.resource.as_ref()) {
             return Err(OperationError::InvalidRequestState);
@@ -1813,23 +1831,24 @@ impl IdmServerProxyWriteTransaction<'_> {
                 })?
         };
 
-        // The remembered scope map has no resource field. Only a default
-        // audience consent can authorise future requests for the default audience.
-        if consent_req.resource.is_none() {
-            let modlist = ModifyList::new_list(vec![
-                Modify::Removed(
-                    Attribute::OAuth2ConsentScopeMap,
-                    PartialValue::Refer(o2rs.uuid),
-                ),
-                Modify::Present(
-                    Attribute::OAuth2ConsentScopeMap,
-                    Value::OauthScopeMap(o2rs.uuid, consent_req.scopes.iter().cloned().collect()),
-                ),
-            ]);
-
-            self.qs_write.internal_modify(
-                &filter_all!(f_eq(Attribute::Uuid, PartialValue::Uuid(account_uuid))),
-                &modlist,
+        if o2rs.remembers_consent(&consent_req.redirect_uri) {
+            let approval = OAuth2Approval {
+                at: *self.qs_write.get_cid(),
+                redirect_uri: consent_req.redirect_uri.clone(),
+                scopes: consent_req.scopes,
+                resource: consent_req.resource,
+            };
+            let mut consent = self
+                .qs_write
+                .internal_search_uuid(account_uuid)?
+                .get_ava_set(Attribute::OAuth2Consent)
+                .and_then(|vs| vs.as_oauth2_consent())
+                .cloned()
+                .unwrap_or_default();
+            consent.approve(o2rs.uuid, approval);
+            self.qs_write.internal_modify_uuid(
+                account_uuid,
+                &ModifyList::new_append(Attribute::OAuth2Consent, Value::OAuth2Consent(consent)),
             )?;
         }
 
@@ -3190,31 +3209,19 @@ impl IdmServerProxyReadTransaction<'_> {
         // cloning.
         let openid_requested = req_scopes.contains(OAUTH2_SCOPE_OPENID);
 
-        let consent_previously_granted =
-            if let Some(consent_scopes) = ident.get_oauth2_consent_scopes(o2rs.uuid) {
-                trace!(?granted_scopes);
-                trace!(?consent_scopes);
-                granted_scopes.eq(consent_scopes)
-            } else {
-                false
-            };
+        let consent_previously_granted = o2rs.remembers_consent(&auth_req.redirect_uri)
+            && ident.get_oauth2_consent(o2rs.uuid).is_some_and(|consent| {
+                consent.covers(&auth_req.redirect_uri, &granted_scopes, resource.as_ref())
+            });
 
         let session_id = ident.get_session_id();
 
-        let consent_required = (
-                // consent was NOT previously granted, we SHOULD request it.
-                (resource.is_some() || !consent_previously_granted)
-                // OR
-                ||
-                // client is NOT basic AND is localhost
-                // - This prevents a malicious localhost client hijacking an existing localhost
-                // - consent that was granted.
-                (!o2rs.is_basic() && o2rs.is_loopback_uri_allowed(&auth_req.redirect_uri))
-            )
-            // AND
-            &&
-            // consent prompt is enabled. This can only be false on confidential clients.
-            o2rs.enable_consent_prompt();
+        // OIDC Core 1.0 §3.1.2.1
+        // prompt=consent - The Authorization Server SHOULD prompt the End-User for consent.
+        let consent_required = (!consent_previously_granted
+            || auth_req.prompt.contains(&Prompt::Consent))
+            // The consent prompt can only be disabled on confidential clients.
+            && o2rs.enable_consent_prompt();
 
         if !consent_required {
             if event_enabled!(tracing::Level::DEBUG) {
@@ -4557,6 +4564,20 @@ fn check_is_loopback(redirect_uri: &Url) -> bool {
     })
 }
 
+/// Whether any application on the device of the user may be able to listen at this address. This knows
+/// more names than [check_is_loopback], which grants something and so has to be strict.
+fn is_on_this_device(redirect_uri: &Url) -> bool {
+    redirect_uri.host().is_some_and(|host| match host {
+        Host::Ipv4(ip) => ip.is_loopback(),
+        // Such as ::ffff:127.0.0.1.
+        Host::Ipv6(ip) => ip.to_canonical().is_loopback(),
+        Host::Domain(name) => {
+            let name = name.strip_suffix('.').unwrap_or(name);
+            name == "localhost" || name.ends_with(".localhost")
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -5886,11 +5907,18 @@ mod tests {
 
         trace!(?consent_request);
 
-        let AuthoriseResponse::Permitted(permit_success) = consent_request else {
+        // The consent for the other address doesn't count here.
+        let AuthoriseResponse::ConsentRequested { consent_token, .. } = consent_request else {
             unreachable!();
         };
 
         // == Manually submit the consent token to the permit for the permit_success
+        drop(idms_prox_read);
+        let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+        let permit_success = idms_prox_write
+            .check_oauth2_authorise_permit(&ident, &consent_token, ct)
+            .expect("Failed to perform OAuth2 permit");
+
         // Check we are reflecting the CSRF properly.
         assert_eq!(permit_success.state.as_deref(), Some("123"));
 
@@ -5909,9 +5937,6 @@ mod tests {
                 client_secret: Some(secret),
             },
         };
-
-        drop(idms_prox_read);
-        let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
 
         let token_response = idms_prox_write
             .check_oauth2_token_exchange(&ClientAuthInfo::none(), &token_req, ct)
@@ -7645,7 +7670,7 @@ mod tests {
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
 
         // Assert there are no consent maps yet.
-        assert!(ident.get_oauth2_consent_scopes(o2rs_uuid).is_none());
+        assert!(ident.get_oauth2_consent(o2rs_uuid).is_none());
 
         let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
@@ -7676,13 +7701,7 @@ mod tests {
             .expect("Unable to process uat");
 
         // Assert that the ident now has the consents.
-        assert!(
-            ident.get_oauth2_consent_scopes(o2rs_uuid)
-                == Some(&btreeset![
-                    OAUTH2_SCOPE_OPENID.to_string(),
-                    "supplement".to_string()
-                ])
-        );
+        assert!(ident.get_oauth2_consent(o2rs_uuid).is_some());
 
         // Now trigger the delete of the RS
         let de = DeleteEvent::new_internal_invalid(filter!(f_eq(
@@ -7695,11 +7714,7 @@ mod tests {
         let ident = idms_prox_write
             .process_uat_to_identity(&uat, ct, Source::Internal)
             .expect("Unable to process uat");
-        dbg!(&o2rs_uuid);
-        dbg!(&ident);
-        let consent_scopes = ident.get_oauth2_consent_scopes(o2rs_uuid);
-        dbg!(consent_scopes);
-        assert!(consent_scopes.is_none());
+        assert!(ident.get_oauth2_consent(o2rs_uuid).is_none());
 
         assert!(idms_prox_write.commit().is_ok());
     }
@@ -10010,7 +10025,7 @@ mod tests {
         assert!(idms_prox_write.commit().is_ok());
 
         // Assert there are no consent maps yet so consent should be required if not disabled
-        assert!(ident.get_oauth2_consent_scopes(o2rs_uuid).is_none());
+        assert!(ident.get_oauth2_consent(o2rs_uuid).is_none());
 
         let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
@@ -10028,8 +10043,17 @@ mod tests {
             unreachable!();
         };
 
-        // Assert that it still doesn't have any consent maps
-        assert!(ident.get_oauth2_consent_scopes(o2rs_uuid).is_none());
+        // The client can't bring the prompt back.
+        let auth_req = auth_req_with_prompt(pkce_secret.to_request(), vec![Prompt::Consent]);
+        assert!(matches!(
+            idms_prox_read.check_oauth2_authorisation(
+                Some(&ident),
+                &auth_req,
+                &AuthorisationRequestContext::default(),
+                ct
+            ),
+            Ok(AuthoriseResponse::Permitted(_))
+        ));
     }
 
     pub(super) fn auth_req_with_prompt(
@@ -10346,40 +10370,51 @@ mod tests {
         );
     }
 
-    //TODO: Implement prompt=consent. Requires supporting prompt=login%20consent which will require extra thinking
+    /// OIDC Core 1.0 §3.1.2.1 prompt=consent:
+    ///
+    /// > The Authorization Server SHOULD prompt the End-User for consent before
+    /// > returning information to the Client.
+    ///
+    /// If the user is logged in and has already given consent, we prompt for consent again
+    #[idm_test]
+    async fn test_idm_oauth2_prompt_consent_forces_reconsent(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let (_secret, uat, ident, _) =
+            setup_oauth2_resource_server_basic(idms, ct, true, false).await;
 
-    // /// OIDC Core 1.0 §3.1.2.1 prompt=consent:
-    // ///
-    // /// > The Authorization Server SHOULD prompt the End-User for consent before
-    // /// > returning information to the Client.
-    // ///
-    // /// If the user is logged in and has already given consent, we prompt for consent again
-    // #[idm_test]
-    // async fn test_idm_oauth2_prompt_consent_forces_reconsent(
-    //     idms: &IdmServer,
-    //     _idms_delayed: &mut IdmServerDelayed,
-    // ) {
-    //     let ct = Duration::from_secs(TEST_CURRENT_TIME);
-    //     let (_secret, uat, ident, _) =
-    //         setup_oauth2_resource_server_basic(idms, ct, true, false).await;
+        // First, grant consent via the normal flow.
+        let ident = grant_consent_for_identity(idms, &ident, &uat, ct).await;
 
-    //     // First, grant consent via the normal flow.
-    //     let ident = grant_consent_for_identity(idms, &ident, &uat, ct).await;
+        // Now issue prompt=consent - should force re-consent even though
+        // the user has previously consented.
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
+        let pkce_secret = PkceS256Secret::default();
 
-    //     // Now issue prompt=consent - should force re-consent even though
-    //     // the user has previously consented.
-    //     let idms_prox_read = idms.proxy_read().await.unwrap();
-    //     let pkce_secret = PkceS256Secret::default();
+        for (prompt, auth_req_ctx) in [
+            (
+                vec![Prompt::Consent],
+                AuthorisationRequestContext::default(),
+            ),
+            (
+                vec![Prompt::Login, Prompt::Consent],
+                AuthorisationRequestContext::resumed_session(),
+            ),
+        ] {
+            let auth_req = auth_req_with_prompt(pkce_secret.to_request(), prompt);
 
-    //     let auth_req = auth_req_with_prompt(pkce_secret.to_request(), Vec::from([Prompt::Consent]));
+            let result = idms_prox_read
+                .check_oauth2_authorisation(Some(&ident), &auth_req, &auth_req_ctx, ct)
+                .expect("prompt=consent should not error");
 
-    //     let result = idms_prox_read
-    //         .check_oauth2_authorisation(Some(&ident), &auth_req, &auth_req_ctx, ct)
-    //         .expect("prompt=consent should not error");
+            assert!(
+                matches!(result, AuthoriseResponse::ConsentRequested { .. }),
+                "prompt=consent must force the consent screen even when consent was previously granted"
+            );
+        }
+    }
 
-    //     assert!(
-    //         matches!(result, AuthoriseResponse::ConsentRequested { .. }),
-    //         "prompt=consent must force the consent screen even when consent was previously granted"
-    //     );
-    // }
+    mod remembered_consent;
 }

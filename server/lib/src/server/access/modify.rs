@@ -349,6 +349,7 @@ fn modify_sync_constrain<'a>(
                     Attribute::UserAuthTokenSession,
                     Attribute::OAuth2Session,
                     Attribute::OAuth2ConsentScopeMap,
+                    Attribute::OAuth2Consent,
                     Attribute::CredentialUpdateIntentToken
                 ];
 

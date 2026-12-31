@@ -1031,7 +1031,7 @@ async fn manual_shared_reserved_issuer(idms: &IdmServer, _delayed: &mut IdmServe
     ));
     assert!(ident(idms, &logins.sam, ct)
         .await
-        .get_oauth2_consent_scopes(SERVICE)
+        .get_oauth2_consent(SERVICE)
         .is_none());
 }
 
@@ -1473,7 +1473,8 @@ async fn clients_are_isolated_and_identified(idms: &IdmServer, _delayed: &mut Id
     let manual = connect_manually(idms, &logins.sam, ct).await;
     let consent_of = |entry: &EntrySealedCommitted| {
         entry
-            .get_ava_as_oauthscopemaps(Attribute::OAuth2ConsentScopeMap)
+            .get_ava_set(Attribute::OAuth2Consent)
+            .and_then(|vs| vs.as_oauth2_consent())
             .cloned()
     };
     let manual_consent = consent_of(&ident(idms, &logins.sam, ct).await.get_user_entry().unwrap());

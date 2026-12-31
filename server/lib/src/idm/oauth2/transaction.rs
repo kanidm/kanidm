@@ -906,7 +906,7 @@ mod tests {
     async fn has_consented(idms: &IdmServer, uat: &UserAuthToken, rs_uuid: Uuid) -> bool {
         let mut idms_prox_read = idms.proxy_read().await.unwrap();
         ident_at(&mut idms_prox_read, uat, NOW)
-            .get_oauth2_consent_scopes(rs_uuid)
+            .get_oauth2_consent(rs_uuid)
             .is_some()
     }
 

@@ -84,7 +84,7 @@ pub(crate) fn valid_resource_indicator(resource: &str) -> bool {
 ///
 /// This is never empty. A client that doesn't name a resource has no set at all, and its tokens are
 /// for the OAuth2 client itself, so running out of resources must not look like that.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 // A single resource has the form that it had when there could only be one.
 #[serde(try_from = "Audience", into = "Audience")]
 pub(crate) struct ResourceSet(BTreeSet<String>);

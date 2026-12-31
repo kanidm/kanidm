@@ -101,7 +101,9 @@ test("consent, with the keyboard only", async ({ page, api, visits }) => {
     "Your name and username",
     "Your email address alice@mail.example",
   ]);
-  await expect(main).toContainText("If it asks for anything else later, you'll be asked again.");
+  await expect(main).toContainText(
+    "If it asks for anything you haven't approved, you'll be asked again.",
+  );
   await expect(main).not.toContainText("It also asked for");
   expect(await exposed(page)).not.toContain("synthetic-token");
 
@@ -138,7 +140,7 @@ test("the unverified app name is only text and approval is explicit", async ({ p
   await expect(seen(page)).toHaveText(["Your name and username", "Your email address"]);
   await expect(main).toContainText("It also asked for: projects.read");
   await expect(main).toContainText(RENEWED);
-  await expect(main).not.toContainText("If it asks for anything else later");
+  await expect(main).not.toContainText("If it asks for anything you haven't approved");
   expect(await exposed(page)).not.toContain("synthetic-token");
   expect(actions(api.authorise)).toEqual(["_next"]);
 

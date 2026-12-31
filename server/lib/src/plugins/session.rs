@@ -8,7 +8,13 @@
 //! This plugin is also responsible for invaliding old sessions that are past
 //! their expiry.
 
-use crate::{event::ModifyEvent, plugins::Plugin, prelude::*, value::SessionState};
+use crate::{
+    event::ModifyEvent,
+    modify::{ModifyList, ModifyValid},
+    plugins::Plugin,
+    prelude::*,
+    value::{OAuth2Session, SessionState},
+};
 use std::{collections::BTreeSet, sync::Arc};
 use time::OffsetDateTime;
 
@@ -24,8 +30,9 @@ impl Plugin for SessionConsistency {
         qs: &mut QueryServerWriteTransaction,
         pre_cand: &[Arc<EntrySealedCommitted>],
         cand: &mut Vec<Entry<EntryInvalid, EntryCommitted>>,
-        _me: &ModifyEvent,
+        me: &ModifyEvent,
     ) -> Result<(), OperationError> {
+        Self::withdraw_consent(qs, &me.ident, pre_cand, cand, |_| Some(&me.modlist))?;
         Self::modify_inner(qs, pre_cand, cand)
     }
 
@@ -34,13 +41,107 @@ impl Plugin for SessionConsistency {
         qs: &mut QueryServerWriteTransaction,
         pre_cand: &[Arc<EntrySealedCommitted>],
         cand: &mut Vec<Entry<EntryInvalid, EntryCommitted>>,
-        _me: &BatchModifyEvent,
+        me: &BatchModifyEvent,
     ) -> Result<(), OperationError> {
+        Self::withdraw_consent(qs, &me.ident, pre_cand, cand, |uuid| me.modset.get(&uuid))?;
         Self::modify_inner(qs, pre_cand, cand)
     }
 }
 
 impl SessionConsistency {
+    /// Somebody who ends the OAuth2 session of a client doesn't expect the client to come back
+    /// without a question. Sessions that end for other reasons, such as a logout, an expiry or a
+    /// client that revokes its token, are ended by the server itself and keep the consent. So do
+    /// the sessions of apps that registered themselves: they are always asked about, and have the
+    /// service that they use as their client.
+    ///
+    /// Removing the consent also has to be recorded if this server knows of no approval, because
+    /// another one may.
+    ///
+    /// This must see the entries before the other rules here remove more sessions.
+    fn withdraw_consent<'a, T: Clone>(
+        qs: &mut QueryServerWriteTransaction,
+        ident: &Identity,
+        pre_cand: &[Arc<EntrySealedCommitted>],
+        cand: &mut [Entry<EntryInvalid, T>],
+        changes: impl Fn(Uuid) -> Option<&'a ModifyList<ModifyValid>>,
+    ) -> Result<(), OperationError> {
+        if !matches!(ident.origin, IdentType::User(_)) {
+            return Ok(());
+        }
+        let now = OffsetDateTime::UNIX_EPOCH + qs.get_curtime();
+        for (pre_entry, entry) in pre_cand.iter().zip(cand.iter_mut()) {
+            // A client is also the account of its own client credentials sessions.
+            if entry.attribute_equality(Attribute::Class, &EntryClass::OAuth2ResourceServer.into())
+            {
+                continue;
+            }
+            let is_live = |session: &OAuth2Session| match session.state {
+                SessionState::NeverExpires => true,
+                SessionState::ExpiresAt(expiry) => expiry > now,
+                SessionState::RevokedAt(_) => false,
+            };
+            let after = entry.get_ava_as_oauth2session_map(Attribute::OAuth2Session);
+            let mut withdrawn: BTreeSet<Uuid> = pre_entry
+                .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+                .into_iter()
+                .flatten()
+                .filter(|(id, session)| {
+                    session.dynamic.is_none()
+                        && is_live(session)
+                        && !after.and_then(|after| after.get(id)).is_some_and(is_live)
+                })
+                .map(|(_, session)| session.rs_uuid)
+                .collect();
+            // The attribute itself records what was removed, if there was something.
+            let mut is_purged = false;
+            for change in changes(pre_entry.get_uuid()).into_iter().flatten() {
+                match change {
+                    Modify::Purged(Attribute::OAuth2Consent) => {
+                        is_purged = entry.get_ava_set(Attribute::OAuth2Consent).is_none();
+                    }
+                    Modify::Removed(Attribute::OAuth2Consent, target)
+                        if !pre_entry.attribute_equality(Attribute::OAuth2Consent, target) =>
+                    {
+                        // Withdrawals are kept for good, so don't collect them for anything else. If
+                        // this server doesn't know the client yet, it can't tell.
+                        let PartialValue::Refer(client) = target else {
+                            return Err(OperationError::InvalidValueState);
+                        };
+                        if !qs.internal_exists(&filter!(f_and!([
+                            f_eq(Attribute::Class, EntryClass::OAuth2ResourceServer.into()),
+                            f_eq(Attribute::Uuid, PartialValue::Uuid(*client)),
+                        ])))? {
+                            error!(%client, "Can't withdraw OAuth2 consent for an unknown client");
+                            return Err(OperationError::NoMatchingEntries);
+                        }
+                        withdrawn.insert(*client);
+                    }
+                    _ => {}
+                }
+            }
+            if withdrawn.is_empty() && !is_purged {
+                continue;
+            }
+
+            let mut consent = entry
+                .get_ava_set(Attribute::OAuth2Consent)
+                .and_then(|vs| vs.as_oauth2_consent())
+                .cloned()
+                .unwrap_or_default();
+            if is_purged {
+                info!("Withdrawing all OAuth2 consent");
+                consent.withdraw_all(*qs.get_cid());
+            }
+            for client in withdrawn {
+                info!(%client, "Withdrawing OAuth2 consent");
+                consent.withdraw(client, *qs.get_cid());
+            }
+            entry.add_ava(Attribute::OAuth2Consent, Value::OAuth2Consent(consent));
+        }
+        Ok(())
+    }
+
     fn modify_inner<T: Clone + std::fmt::Debug>(
         qs: &mut QueryServerWriteTransaction,
         pre_cand: &[Arc<EntrySealedCommitted>],

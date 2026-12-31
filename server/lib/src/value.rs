@@ -10,7 +10,7 @@ use crate::{
     repl::cid::Cid,
     server::{identity::IdentityId, keys::KeyId},
     utils::ResourceSet,
-    valueset::{image::ImageValueThings, uuid_to_proto_string},
+    valueset::{image::ImageValueThings, uuid_to_proto_string, OAuth2AccountConsent},
 };
 use compact_jwt::{crypto::JwsRs256Signer, JwsEs256Signer};
 use crypto_glue::{
@@ -302,6 +302,7 @@ pub enum SyntaxType {
     AsymmetricAlg = 52,
     Oauth2DcrState = 53,
     ResourceIndicator = 54,
+    Oauth2Consent = 55,
 }
 
 impl TryFrom<&str> for SyntaxType {
@@ -367,6 +368,7 @@ impl TryFrom<&str> for SyntaxType {
             "ASYMMETRIC_ALG" => Ok(SyntaxType::AsymmetricAlg),
             "OAUTH2_DCR_STATE" => Ok(SyntaxType::Oauth2DcrState),
             "RESOURCE_INDICATOR" => Ok(SyntaxType::ResourceIndicator),
+            "OAUTH2_CONSENT" => Ok(SyntaxType::Oauth2Consent),
 
             _ => Err(()),
         }
@@ -433,6 +435,7 @@ impl fmt::Display for SyntaxType {
             SyntaxType::AsymmetricAlg => "ASYMMETRIC_ALG",
             SyntaxType::Oauth2DcrState => "OAUTH2_DCR_STATE",
             SyntaxType::ResourceIndicator => "RESOURCE_INDICATOR",
+            SyntaxType::Oauth2Consent => "OAUTH2_CONSENT",
         })
     }
 }
@@ -487,7 +490,7 @@ impl SyntaxType {
             SyntaxType::Passkey => &[IndexType::Equality],
             SyntaxType::AttestedPasskey => &[IndexType::Equality],
             SyntaxType::Session => &[IndexType::Equality],
-            SyntaxType::Oauth2Session => &[IndexType::Equality],
+            SyntaxType::Oauth2Session | SyntaxType::Oauth2Consent => &[IndexType::Equality],
             SyntaxType::ApiToken => &[IndexType::Equality],
             SyntaxType::OauthClaimMap => &[IndexType::Equality],
             SyntaxType::ApplicationPassword => &[IndexType::Equality],
@@ -1622,6 +1625,7 @@ pub enum Value {
     ApiToken(Uuid, ApiToken),
     OAuth2Session(Uuid, OAuth2Session),
     OAuth2DcrState(OAuth2DcrState),
+    OAuth2Consent(OAuth2AccountConsent),
 
     JwsKeyEs256(JwsEs256Signer),
     JwsKeyRs256(JwsRs256Signer),
@@ -1703,6 +1707,7 @@ impl PartialEq for Value {
             (Value::Url(a), Value::Url(b)) => a.eq(b),
             // OauthScopeMap
             (Value::OauthScopeMap(a, c), Value::OauthScopeMap(b, d)) => a.eq(b) && c.eq(d),
+            (Value::OAuth2Consent(a), Value::OAuth2Consent(b)) => a.eq(b),
 
             (Value::Image(image1), Value::Image(image2)) => {
                 image1.hash_imagevalue().eq(&image2.hash_imagevalue())
@@ -2531,6 +2536,7 @@ impl Value {
             | Value::Session(_, _)
             | Value::OAuth2Session(_, _)
             | Value::OAuth2DcrState(_)
+            | Value::OAuth2Consent(_)
             | Value::JwsKeyRs256(_)
             | Value::UiHint(_)
             | Value::CredentialType(_)

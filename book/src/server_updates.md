@@ -75,6 +75,25 @@ To go back to the earlier UI, run the previous version of the server. If it is e
 the authorisation addresses back. If the upgrade also raised the domain level or patch level, follow the rollback steps
 for that change.
 
+## 1.14 Pilot Patch Level 5
+
+Patch level 5 changes how Kanidm [remembers OAuth2 consent](integrations/oauth2.md#remembered-consent). It adds the
+attribute `oauth2_consent` to people and service accounts. People can read and remove their own, and
+[some administrators](integrations/oauth2.md#remembered-consent) can do so for them.
+
+- **Everybody is asked once more** for each application, unless you disabled its consent prompt. The earlier records in
+  `oauth2_consent_scope_map` don't have the redirect address, so they no longer count.
+- **Public clients with their own URI scheme or an `http` address now ask every time.** Clients that ask for a resource
+  at a registered `https` address now ask only once for the same access. This excludes `localhost` and loopback IP
+  addresses.
+- **Upgrade all replicas together, with replication paused.** Pilot builds with a `-dev` version don't compare patch
+  levels, so they don't refuse to replicate with an earlier build, which can't read the new attribute. Follow steps 2
+  and 3 of [patch level 4](#114-pilot-patch-level-4), but look for `Domain patch level has been raised to 5` in the
+  logs. If you upgrade from before patch level 4, also follow its step 4. Until then, applications that ask for a
+  resource can't sign people in.
+
+To roll back, [restore each pre-upgrade backup](backup_and_restore.md) with the build that created it.
+
 ## 1.14 Pilot Patch Level 4
 
 Patch level 4 adds OAuth2 resource indicators at domain level 1.14 (18). Earlier builds ignored `resource` from manually

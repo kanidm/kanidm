@@ -12,10 +12,13 @@ use crate::testkit::{
     },
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use kanidm_client::{KanidmClient, StatusCode};
+use kanidm_client::{ClientError, KanidmClient, StatusCode};
 use kanidm_proto::{
     constants::uri::OAUTH2_AUTHORISE,
-    internal::{Filter, Modify, ModifyList, COOKIE_AUTHORISE, COOKIE_BEARER_TOKEN, COOKIE_LOGIN},
+    internal::{
+        Filter, Modify, ModifyList, OperationError, COOKIE_AUTHORISE, COOKIE_BEARER_TOKEN,
+        COOKIE_LOGIN,
+    },
     v1::{AuthCredential, AuthIssueSession, AuthMech, AuthStep},
 };
 use kanidmd_core::config::ServerRole;
@@ -488,6 +491,99 @@ async fn test_authorise_manual_rejection_has_no_issuer(rsclient: &KanidmClient) 
         assert_rejected(&url, error);
         assert!(!url.query_pairs().any(|(name, _)| name == "iss"));
     }
+}
+
+/// The question only comes back when somebody withdraws the consent.
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
+async fn test_authorise_remembered_consent(rsclient: &KanidmClient) {
+    const RESOURCE: &str = "https://mail.example.com/jmap";
+    const CONSENT: &str = "oauth2_consent";
+
+    setup(rsclient).await;
+    rsclient
+        .idm_oauth2_client_add_resource(TEST_INTEGRATION_RS_ID, RESOURCE)
+        .await
+        .expect("Failed to allow the resource");
+    let browser = Browser::new(rsclient);
+    let mut window = Window::with_person(&browser).await;
+    let request = AuthRequest::new().set("resource", RESOURCE);
+
+    let tx = window.begin(&request).await;
+    let consent_token = window.consent_token(tx).await;
+    window.end(tx, "_permit", &consent_token).await;
+    for request in [&request, &request.clone().set("prompt", "none")] {
+        let url = window.complete(request).await;
+        assert!(url.query_pairs().any(|(name, _)| name == "code"));
+    }
+
+    // It is also remembered after the person logs out and in again.
+    let response = browser
+        .send(Method::POST, "/v1/logout", Some(&window.cookies()))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut window = Window::with_person(&browser).await;
+    // The list also has the session that ended.
+    recorded_sessions(&browser, &window.cookies(), 2).await;
+    assert_permitted(&window.complete(&request).await);
+
+    let approvals = rsclient
+        .idm_person_account_get_attr(NOT_ADMIN_TEST_USERNAME, CONSENT)
+        .await
+        .expect("Failed to read consent")
+        .expect("Missing consent");
+    assert_eq!(approvals.len(), 1);
+    assert!(approvals[0].contains(RESOURCE));
+
+    // Nobody can give consent in the name of a person.
+    let refused = rsclient
+        .idm_person_account_add_attr(NOT_ADMIN_TEST_USERNAME, CONSENT, &[TEST_INTEGRATION_RS_ID])
+        .await
+        .expect_err("Consent was given for a person");
+    assert!(
+        matches!(
+            refused,
+            ClientError::Http(
+                StatusCode::BAD_REQUEST,
+                Some(OperationError::InvalidAttribute(_)),
+                _
+            )
+        ),
+        "{refused:?}"
+    );
+
+    // The person can withdraw it, but as for other changes, only after they unlocked their account.
+    for status in [StatusCode::FORBIDDEN, StatusCode::OK] {
+        let response = browser
+            .bare(
+                Method::DELETE,
+                &format!("/v1/person/{NOT_ADMIN_TEST_USERNAME}/_attr/{CONSENT}"),
+                Some(&window.cookies()),
+            )
+            .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
+            .send()
+            .await
+            .expect("Failed to send request");
+        assert_eq!(response.status(), status);
+        if status == StatusCode::FORBIDDEN {
+            assert_permitted(&window.complete(&request).await);
+            let unlocked = browser
+                .cookie_reauth(&window.cookie("bearer"), NOT_ADMIN_TEST_PASSWORD)
+                .await;
+            window.keep(&unlocked);
+        }
+    }
+    let tx = window.begin(&request).await;
+    let consent_token = window.consent_token(tx).await;
+
+    // An administrator can withdraw everything.
+    window.end(tx, "_permit", &consent_token).await;
+    assert_permitted(&window.complete(&request).await);
+    rsclient
+        .idm_person_account_purge_attr(NOT_ADMIN_TEST_USERNAME, CONSENT)
+        .await
+        .expect("Failed to withdraw consent");
+    let tx = window.begin(&request).await;
+    window.consent_token(tx).await;
 }
 
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
@@ -1359,6 +1455,9 @@ async fn test_authorise_invalid_requests(rsclient: &KanidmClient) {
 
     // The scheme of an application continues to work.
     let request = request().set("redirect_uri", APP_REDIRECT_URL);
+    window
+        .give_consent(&request.0.iter().collect::<Vec<_>>())
+        .await;
     let response = window.open(&request).await;
     assert!(location(&response).starts_with("com.example.app:/callback?"));
     let tx = window.begin(&request.set("prompt", "login")).await;

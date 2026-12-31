@@ -83,13 +83,15 @@ async fn code_for(
         return code_grant(&code, &pkce);
     }
 
+    // An earlier approval of the same resources would answer this.
+    let mut request = request;
+    request.prompt = vec![Prompt::Consent];
     let response = idms.proxy_read().await.unwrap().check_oauth2_authorisation(
         Some(&ident),
         &request,
         &AuthorisationRequestContext::default(),
         ct,
     );
-    // An earlier consent doesn't cover the resources, so the person always sees them.
     let Ok(AuthoriseResponse::ConsentRequested {
         consent_token,
         resources: shown,

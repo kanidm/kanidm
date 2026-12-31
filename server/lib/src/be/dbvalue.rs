@@ -970,6 +970,8 @@ pub enum DbValueSetV2 {
     Oauth2Session(Vec<DbValueOauth2Session>),
     #[serde(rename = "OD")]
     Oauth2DcrState(crate::value::OAuth2DcrState),
+    #[serde(rename = "OA")]
+    Oauth2Consent(crate::valueset::OAuth2AccountConsent),
     #[serde(rename = "UH")]
     UiHint(Vec<u16>),
     #[serde(rename = "TO")]
@@ -1045,6 +1047,7 @@ impl DbValueSetV2 {
             DbValueSetV2::Session(set) => set.len(),
             DbValueSetV2::ApiTokenSet(set) => set.len(),
             DbValueSetV2::Oauth2Session(set) => set.len(),
+            DbValueSetV2::Oauth2Consent(consent) => usize::from(!consent.is_empty()),
             DbValueSetV2::JwsKeyEs256(set) => set.len(),
             DbValueSetV2::JwsKeyRs256(set) => set.len(),
             DbValueSetV2::UiHint(set) => set.len(),

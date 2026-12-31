@@ -15,6 +15,7 @@ use crate::{
     },
     schema::{Schema, SchemaTransaction},
     value::{ApiToken, ApiTokenScope, AuthType, IndexType, Session, SessionState},
+    valueset::{OAuth2AccountConsent, OAuth2Approval},
 };
 use compact_jwt::JwsCompact;
 use crypto_glue::{traits::DecodePem, x509::Certificate};
@@ -5474,6 +5475,217 @@ async fn check_api_token_revoke_and_issue(
     }
     // Revoked, retained, issued.
     assert_eq!(state, vec![(false, true, true); 2]);
+}
+
+/// One server withdraws consent, while the other approves requests without knowing that. None of these
+/// approvals counts, whatever their time. One that follows the withdrawal does.
+#[qs_pair_test]
+async fn test_repl_oauth2_consent(server_a: &QueryServer, server_b: &QueryServer) {
+    const SERVICE: Uuid = uuid!("5d9b7cf0-5c38-4a52-8f5e-9b8f0d1c2e63");
+    const OTHER: Uuid = uuid!("0a2f6c1e-7d55-4d0c-9a8b-1c3e5f7a9b20");
+
+    fn consent_of(entry: &EntrySealedCommitted) -> OAuth2AccountConsent {
+        entry
+            .get_ava_set(Attribute::OAuth2Consent)
+            .and_then(|vs| vs.as_oauth2_consent())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    async fn approve(server: &QueryServer, person: Uuid, client: Uuid, scope: &str, ct: Duration) {
+        let mut txn = server.write(ct).await.unwrap();
+        let approval = OAuth2Approval {
+            at: *txn.get_cid(),
+            redirect_uri: Url::parse("https://service.example.com/cb").unwrap(),
+            scopes: btreeset![scope.to_string()],
+            resource: None,
+        };
+        let mut consent = consent_of(&txn.internal_search_uuid(person).unwrap());
+        consent.approve(client, approval);
+        txn.internal_modify_uuid(
+            person,
+            &ModifyList::new_append(Attribute::OAuth2Consent, Value::OAuth2Consent(consent)),
+        )
+        .unwrap();
+        txn.commit().unwrap();
+    }
+
+    /// An administrator does this, whether this server knows an approval or not.
+    async fn withdraw(
+        server: &QueryServer,
+        person: Uuid,
+        changes: ModifyList<ModifyInvalid>,
+        ct: Duration,
+    ) {
+        let mut txn = server.write(ct).await.unwrap();
+        let admin = txn.internal_search_uuid(UUID_IDM_ADMIN).unwrap();
+        let target = filter_all!(f_eq(Attribute::Uuid, PartialValue::Uuid(person)));
+        txn.impersonate_modify(
+            &target,
+            &target,
+            &changes,
+            &Identity::from_impersonate_entry_readwrite(admin),
+        )
+        .unwrap();
+        txn.commit().unwrap();
+    }
+
+    async fn approved(server: &QueryServer, person: Uuid, client: Uuid) -> Vec<&'static str> {
+        let entry = server
+            .read()
+            .await
+            .unwrap()
+            .internal_search_uuid(person)
+            .unwrap();
+        let uri = Url::parse("https://service.example.com/cb").unwrap();
+        let stored = consent_of(&entry);
+        let consent = stored.client(&client);
+        ["first", "second"]
+            .into_iter()
+            .filter(|scope| {
+                consent.is_some_and(|c| c.covers(&uri, &btreeset![scope.to_string()], None))
+            })
+            .collect()
+    }
+
+    let person = |name: &str, uuid: Uuid| {
+        entry_init!(
+            (Attribute::Class, EntryClass::Object.to_value()),
+            (Attribute::Class, EntryClass::Account.to_value()),
+            (Attribute::Class, EntryClass::Person.to_value()),
+            (Attribute::Name, Value::new_iname(name)),
+            (Attribute::Uuid, Value::Uuid(uuid)),
+            (Attribute::DisplayName, Value::new_utf8s(name))
+        )
+    };
+    let one = ModifyList::new_remove(Attribute::OAuth2Consent, PartialValue::Refer(SERVICE));
+    let all = ModifyList::new_purge(Attribute::OAuth2Consent);
+    // Whether the second server knows an approval when it withdraws one client or all.
+    let people = [
+        ("known_one", Uuid::new_v4(), true, one.clone()),
+        ("known_all", Uuid::new_v4(), true, all.clone()),
+        ("unknown_one", Uuid::new_v4(), false, one),
+        ("unknown_all", Uuid::new_v4(), false, all),
+    ];
+
+    let ct = duration_from_epoch_now();
+    let mut server_a_txn = server_a.write(ct).await.unwrap();
+    server_a_txn
+        .internal_create(
+            people
+                .iter()
+                .map(|(name, id, ..)| person(name, *id))
+                .collect(),
+        )
+        .unwrap();
+    let service = |name: &str, uuid: Uuid| {
+        entry_init!(
+            (Attribute::Class, EntryClass::Object.to_value()),
+            (Attribute::Class, EntryClass::Account.to_value()),
+            (
+                Attribute::Class,
+                EntryClass::OAuth2ResourceServer.to_value()
+            ),
+            (
+                Attribute::Class,
+                EntryClass::OAuth2ResourceServerPublic.to_value()
+            ),
+            (Attribute::Uuid, Value::Uuid(uuid)),
+            (Attribute::Name, Value::new_iname(name)),
+            (Attribute::DisplayName, Value::new_utf8s(name)),
+            (
+                Attribute::OAuth2RsOriginLanding,
+                Value::new_url_s("https://service.example.com/cb").unwrap()
+            )
+        )
+    };
+    let (never_approved, group) = (Uuid::new_v4(), Uuid::new_v4());
+    server_a_txn
+        .internal_create(vec![
+            service("service", SERVICE),
+            service("other", OTHER),
+            person("never_approved", never_approved),
+            entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::Group.to_value()),
+                (Attribute::Name, Value::new_iname("unrelated")),
+                (Attribute::Uuid, Value::Uuid(group)),
+                (Attribute::Member, Value::ReferN(never_approved))
+            ),
+        ])
+        .unwrap();
+    server_a_txn.commit().unwrap();
+    for (name, id, is_known, _) in &people {
+        if *name != "unknown_all" {
+            approve(server_a, *id, OTHER, "first", ct).await;
+        }
+        if *is_known {
+            approve(server_a, *id, SERVICE, "first", ct).await;
+        }
+    }
+
+    let mut server_a_txn = server_a.read().await.unwrap();
+    let mut server_b_txn = server_b.write(ct).await.unwrap();
+    repl_initialise(&mut server_a_txn, &mut server_b_txn).unwrap();
+    server_b_txn.commit().unwrap();
+    drop(server_a_txn);
+    for (name, id, is_known, _) in &people {
+        assert_eq!(
+            approved(server_b, *id, SERVICE).await.len(),
+            usize::from(*is_known)
+        );
+        let others = usize::from(*name != "unknown_all");
+        assert_eq!(approved(server_b, *id, OTHER).await.len(), others);
+    }
+
+    // The clock of the first server is ahead, so its approvals have a later time than the withdrawals
+    // that it doesn't know yet.
+    let (ct_a, ct_b) = (ct + Duration::from_secs(60), ct + Duration::from_secs(10));
+    for (_, id, _, changes) in &people {
+        approve(server_a, *id, SERVICE, "first", ct_a).await;
+        withdraw(server_b, *id, changes.clone(), ct_b).await;
+        approve(server_a, *id, SERVICE, "second", ct_a).await;
+    }
+    // Removing a reference that has nothing to do with it doesn't undo a withdrawal either.
+    let purge = ModifyList::new_purge(Attribute::OAuth2Consent);
+    withdraw(server_b, never_approved, purge, ct_b).await;
+    let mut txn = server_a.write(ct_a).await.unwrap();
+    txn.internal_delete_uuid(group).unwrap();
+    txn.commit().unwrap();
+
+    replicate_both_ways(server_a, server_b, true, ct + Duration::from_secs(70)).await;
+    for server in [server_a, server_b] {
+        for (name, id, ..) in &people {
+            assert!(approved(server, *id, SERVICE).await.is_empty(), "{name}");
+            let others = usize::from(name.ends_with("_one"));
+            assert_eq!(approved(server, *id, OTHER).await.len(), others, "{name}");
+        }
+        let entry = server
+            .read()
+            .await
+            .unwrap()
+            .internal_search_uuid(never_approved)
+            .unwrap();
+        assert!(!consent_of(&entry).is_empty());
+    }
+
+    // Both know the withdrawal now, so another approval counts.
+    for (_, id, ..) in &people {
+        approve(
+            server_b,
+            *id,
+            SERVICE,
+            "second",
+            ct + Duration::from_secs(80),
+        )
+        .await;
+    }
+    replicate_both_ways(server_a, server_b, true, ct + Duration::from_secs(90)).await;
+    for server in [server_a, server_b] {
+        for (name, id, ..) in &people {
+            assert_eq!(approved(server, *id, SERVICE).await, ["second"], "{name}");
+        }
+    }
 }
 
 #[qs_pair_test]

@@ -460,7 +460,7 @@
     "continuing": "Continuing…",
     "email": "Your email address",
     "groups": "The groups you're in",
-    "later": "If it asks for anything else later, you'll be asked again.",
+    "later": "If it asks for anything you haven't approved, you'll be asked again.",
     "name": "Your name and username",
     "other": "It also asked for:",
     "resource": "It will use this access at:",

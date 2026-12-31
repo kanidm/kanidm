@@ -401,8 +401,8 @@ approved resources. A token request can name some of these, and the access token
 change the grant, so a later refresh can name others that were approved. A token request without `resource` gives an
 access token for all of them. A resource that was not approved is refused with `invalid_target`, even if it is
 configured. Adding a resource to an existing grant, or switching one from its default audience to a specific resource,
-requires fresh authorization. Kanidm does not remember consent for explicit resources across authorizations. When the
-service requires consent, `prompt=none` returns `interaction_required`.
+requires fresh authorization. Kanidm [remembers consent](#remembered-consent) for the resources that a person approved.
+When the person has to be asked, `prompt=none` returns `interaction_required`.
 
 For client credentials, an authenticated client can send one or more configured resource indicators in the token
 request. The existing service-account token exchange continues to use its legacy audience rules.
@@ -653,10 +653,49 @@ WebFinger document for that client instead.
 [webfinger-oidc]: https://datatracker.ietf.org/doc/html/rfc7033#section-3.1
 [webfinger-rel]: https://datatracker.ietf.org/doc/html/rfc7033#section-4.3
 
+## Remembered consent
+
+Kanidm asks for consent when a person first authorises an application. It doesn't ask again if one earlier approval of
+that person for the same client covers the whole request:
+
+- The redirect address is the same.
+- Every scope that the application would get was approved.
+- Every [resource](#resource-indicators) in the request was approved. An approval without a resource is only for
+  requests without one, because their tokens are for another audience.
+
+A request can be for less than was approved. Several approvals are never added together. With `prompt=consent`, Kanidm
+asks even if everything was approved, unless you
+[disabled the prompt](#disabling-the-consent-prompt-in-enterprise-environments) of the client. With `prompt=none`, it
+returns `interaction_required` instead of asking.
+
+Kanidm can only skip the question if the redirect address or a secret proves which application it is:
+
+| Client                                                       | Consent is remembered                                   |
+| ------------------------------------------------------------ | ------------------------------------------------------- |
+| Confidential                                                 | At every redirect address                               |
+| Public, registered `https` address of a server               | Yes                                                     |
+| Public, own URI scheme, `http`, `localhost` or loopback IP   | No, any application on a device can use such an address |
+| Registered by the application itself                         | No                                                      |
+
+Kanidm keeps a person's approvals of the last eight different requests for each client, in the attribute
+`oauth2_consent` of the account. They are withdrawn when:
+
+- somebody ends an OAuth2 session of the person with that client by hand, while the session is still valid
+- the client is deleted. Restoring it doesn't bring them back
+- the person, a member of `idm_people_admins`, or for a service account somebody who manages it, withdraws them for all
+  clients, with a `DELETE` to `/v1/person/{id}/_attr/oauth2_consent` in a session that is unlocked for changes. This
+  also works when the application has no session. As for other changes, `idm_people_admins` can't do this for members of
+  `idm_high_privilege`. The address for a service account is `/v1/service_account/{id}/_attr/oauth2_consent`.
+
+Consent stays when the person logs out, when a session expires, and when the application revokes its own token. Removing
+a scope, resource or redirect address from the client makes its requests smaller or refuses them. If you add the same
+one again, the earlier approval counts again.
+
 ## Disabling the consent prompt in enterprise environments
 
-By default Kanidm will present the user with a consent prompt when they first authorize an app or when the requested
-scopes change - this is a required part of the OIDC spec ([Section 3.1.2.4][oidc-consent]).
+By default Kanidm will present the user with a consent prompt when they first authorize an app or when a request
+[asks for something that they haven't approved](#remembered-consent) - this is a required part of the OIDC spec
+([Section 3.1.2.4][oidc-consent]).
 
 In some cases, such as an enterprise deployment, this consent can be gathered by other means (e.g. employee contract) and
 the interactive prompt is not necessary. To disable it:

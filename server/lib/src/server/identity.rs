@@ -3,7 +3,7 @@
 //! and this provides the set of `Limits` to confine how many resources that the
 //! identity may consume during operations to prevent denial-of-service.
 
-use crate::{be::Limits, prelude::*, value::Session};
+use crate::{be::Limits, prelude::*, value::Session, valueset::OAuth2ClientConsent};
 use kanidm_proto::internal::{ApiTokenPurpose, UatPurpose};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, hash::Hash, net::IpAddr, sync::Arc};
@@ -370,13 +370,15 @@ impl Identity {
         }
     }
 
-    pub fn get_oauth2_consent_scopes(&self, oauth2_rs: Uuid) -> Option<&BTreeSet<String>> {
+    /// What this identity has approved for an OAuth2 client, and not withdrawn since.
+    pub(crate) fn get_oauth2_consent(&self, oauth2_rs: Uuid) -> Option<&OAuth2ClientConsent> {
         match &self.origin {
             IdentType::Internal(_) | IdentType::Synch(_) => None,
             IdentType::User(u) => u
                 .entry
-                .get_ava_as_oauthscopemaps(Attribute::OAuth2ConsentScopeMap)
-                .and_then(|scope_map| scope_map.get(&oauth2_rs)),
+                .get_ava_set(Attribute::OAuth2Consent)
+                .and_then(|vs| vs.as_oauth2_consent())
+                .and_then(|consent| consent.client(&oauth2_rs)),
         }
     }
 }

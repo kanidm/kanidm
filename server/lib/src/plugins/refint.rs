@@ -118,6 +118,13 @@ impl ReferentialIntegrity {
 
         for (_, post) in work_set.iter_mut() {
             for schema_attribute in ref_types.values() {
+                // This would also record a removal if the entry has no consent. That would replace a
+                // withdrawal that another replica recorded, and an approval could come back.
+                if schema_attribute.name == Attribute::OAuth2Consent
+                    && !post.attribute_pres(Attribute::OAuth2Consent)
+                {
+                    continue;
+                }
                 post.remove_avas(&schema_attribute.name, &removed_ids);
             }
         }

@@ -13,7 +13,8 @@ const service = "Project directory";
 const scopes = ["read"];
 // Playwright intercepts both callbacks. The development harness also reserves this port.
 const native = `http://127.0.0.1:${LOCK_PORT}/callback`;
-const ordinary = `https://127.0.0.1:${LOCK_PORT}/callback`;
+// Consent is only remembered for a public client at a web address of its own.
+const ordinary = "https://manual.example.test/callback";
 
 test("separate decisions for two registrations with the same name and a manual client", async ({
   accounts,
