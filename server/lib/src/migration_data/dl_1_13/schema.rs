@@ -1082,6 +1082,27 @@ pub static SCHEMA_ATTR_OAUTH2_CONSENT_PROMPT_ENABLE: LazyLock<SchemaAttribute> =
         ..Default::default()
     });
 
+pub static SCHEMA_ATTR_OAUTH2_ID_TOKEN_ALGORITHM: LazyLock<SchemaAttribute> = LazyLock::new(|| {
+    SchemaAttribute {
+        uuid: UUID_SCHEMA_ATTR_OAUTH2_ID_TOKEN_ALGORITHM,
+        name: Attribute::OAuth2IdTokenAlgorithm,
+        description:
+            "Configure the openid id_token signing algorithm. If undefined, a strong default is chosen."
+                .to_string(),
+        syntax: SyntaxType::AsymmetricAlg,
+        ..Default::default()
+    }
+});
+
+pub static SCHEMA_ATTR_TAG: LazyLock<SchemaAttribute> = LazyLock::new(|| SchemaAttribute {
+    uuid: UUID_SCHEMA_ATTR_TAG,
+    name: Attribute::Tag,
+    description: "A metadata tag that allows searching for this entry".to_string(),
+    multivalue: true,
+    syntax: SyntaxType::Utf8StringInsensitiveN,
+    ..Default::default()
+});
+
 pub static SCHEMA_ATTR_S256: LazyLock<SchemaAttribute> = LazyLock::new(|| SchemaAttribute {
     uuid: UUID_SCHEMA_ATTR_S256,
     name: Attribute::S256,
@@ -1327,12 +1348,13 @@ pub static SCHEMA_CLASS_OAUTH2_RS_DL9: LazyLock<SchemaClass> = LazyLock::new(|| 
 
     systemmay: vec![
         Attribute::Description,
+        Attribute::Image,
+        Attribute::Tag,
         Attribute::OAuth2RsScopeMap,
         Attribute::OAuth2RsSupScopeMap,
         Attribute::OAuth2JwtLegacyCryptoEnable,
         Attribute::OAuth2PreferShortUsername,
         Attribute::OAuth2RefreshTokenExpiry,
-        Attribute::Image,
         Attribute::OAuth2RsClaimMap,
         Attribute::OAuth2Session,
         Attribute::OAuth2RsOrigin,
@@ -1340,6 +1362,7 @@ pub static SCHEMA_CLASS_OAUTH2_RS_DL9: LazyLock<SchemaClass> = LazyLock::new(|| 
         Attribute::OAuth2RFC9068Tokens,
         Attribute::OAuth2DeviceFlowEnable,
         Attribute::OAuth2ConsentPromptEnable,
+        Attribute::OAuth2IdTokenAlgorithm,
         // Deprecated
         Attribute::Rs256PrivateKeyDer,
         Attribute::OAuth2RsTokenKey,

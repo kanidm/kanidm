@@ -28,9 +28,8 @@ not enforced then old refresh tokens can be used to gain access to sessions even
 expired by many hours and its refresh token was already used.
 
 This is supported by
-[draft oauth security topics section 2.2.2](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-security-topics#section-2.2.2)
-and
-[draft oauth security topics refresh token protection](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-security-topics#refresh_token_protection)
+[RFC9700 section 2.2.2 (Token Replay Prevention - Refresh Tokens)](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.2.2)
+and [RFC9700 section 4.14 (Refresh Token Protection)](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14)
 
 Refresh tokens must only be used by the client application associated. Kanidm strictly enforces this already with our
 client authorisation checks. This is discussed in
@@ -125,14 +124,14 @@ very little gain.
 
 ## Attack Detection
 
-[draft oauth security topics section 4.14.2](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-security-topics#section-4.14.2)
+[RFC9700 section 4.14.2](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14.2)
 specifically calls out that when refresh token reuse is detected then all tokens of the session should be canceled to
 cause a new authorisation code flow to be initiated.
 
 ## Inactive Refresh Tokens
 
 Similar
-[draft oauth security topics section 4.14.2](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-security-topics#section-4.14.2)
+[RFC9700 section 4.14.2](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14.2)
 also discusses that inactive tokens should be invalidated after a period of time. From the view of the refresh token
 this is performed by an internal exp field in the encrypted refresh token.
 
