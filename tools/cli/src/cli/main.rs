@@ -12,7 +12,7 @@
 #![allow(clippy::expect_used)]
 
 use clap::Parser;
-use kanidm_cli::KanidmClientParser;
+use kanidm_cli::{KanidmClientParser, STACK_SIZE};
 use std::{process::ExitCode, thread};
 use tokio::runtime;
 use tracing_subscriber::{filter::LevelFilter, fmt, prelude::*, EnvFilter};
@@ -52,6 +52,19 @@ async fn signal_handler(opt: KanidmClientParser) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    let result = thread::Builder::new()
+        .stack_size(STACK_SIZE)
+        .spawn(run)
+        .expect("Failed to start the command thread")
+        .join();
+    match result {
+        Ok(code) => code,
+        // The thread has already printed the message.
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+fn run() -> ExitCode {
     let opt = KanidmClientParser::parse();
 
     let fmt_layer = fmt::layer().with_writer(std::io::stderr);

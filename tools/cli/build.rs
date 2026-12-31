@@ -1,6 +1,10 @@
 #![allow(dead_code)]
 
-use std::{env, io::Error, path::PathBuf};
+use std::{
+    env,
+    io::Error,
+    path::{Path, PathBuf},
+};
 
 use clap::{CommandFactory, Parser};
 use clap_complete::{generate_to, Shell};
@@ -32,19 +36,27 @@ fn main() -> Result<(), Error> {
         std::fs::create_dir(&comp_dir).expect("Unable to create completions dir");
     }
 
+    std::thread::Builder::new()
+        .stack_size(STACK_SIZE)
+        .spawn(move || generate_completions(&comp_dir))?
+        .join()
+        .expect("Unable to generate completions")
+}
+
+fn generate_completions(comp_dir: &Path) -> Result<(), Error> {
     for shell in [Shell::Bash, Shell::Elvish, Shell::Fish, Shell::Zsh] {
         generate_to(
             shell,
             &mut SshAuthorizedOpt::command(),
             "kanidm_ssh_authorizedkeys_direct",
-            comp_dir.clone(),
+            comp_dir,
         )?;
 
         generate_to(
             shell,
             &mut KanidmClientParser::command(),
             "kanidm",
-            comp_dir.clone(),
+            comp_dir,
         )?;
     }
     Ok(())

@@ -29,6 +29,11 @@ fn parse_asymmetric_alg(input: &str) -> Result<ScimAsymmetricAlg, &'static str> 
     }
 }
 
+/// Building the command tree and running a command need more stack than the main thread has on
+/// Windows, which is 1 MB. In a debug build, each new command makes both larger. So they run on a thread
+/// with this size, which is what the main thread usually has on other systems.
+pub const STACK_SIZE: usize = 8 * 1024 * 1024;
+
 #[derive(Debug, Args, Clone)]
 pub struct Named {
     pub name: String,

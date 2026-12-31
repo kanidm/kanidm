@@ -1,6 +1,8 @@
 use clap::{CommandFactory, Parser};
 use compact_jwt::{Jws, JwsEs256Signer, JwsSigner};
-use kanidm_cli::{DcrOpt, KanidmClientOpt, KanidmClientParser, Oauth2Commands, SystemOpt};
+use kanidm_cli::{
+    DcrOpt, KanidmClientOpt, KanidmClientParser, Oauth2Commands, SystemOpt, STACK_SIZE,
+};
 use kanidm_proto::{
     constants::{KOPID, KVERSION},
     internal::{OperationError, UatPurpose, UserAuthToken},
@@ -33,12 +35,12 @@ const OPERATION_ID: &str = "80184070-2546-47b2-b484-b18372511700";
 const OBSERVED_AT: u64 = 1_800_000_000;
 
 #[test]
-fn command_tree_builds_and_parses_on_a_small_stack() {
+fn command_tree_leaves_room_on_the_stack() {
     thread::Builder::new()
-        .stack_size(1024 * 1024)
+        .stack_size(STACK_SIZE / 2)
         .spawn(|| {
             // Completion generation builds every subcommand, while parsing follows the
-            // selected command. Both paths must fit a small main-thread stack.
+            // selected command. Neither may come close to the stack that both have.
             KanidmClientParser::command().build();
             let parsed = KanidmClientParser::try_parse_from([
                 "kanidm",
@@ -62,7 +64,7 @@ fn command_tree_builds_and_parses_on_a_small_stack() {
                 }
             ));
         })
-        .expect("start parser with a small stack")
+        .expect("start parser with half of the stack")
         .join()
         .expect("parser returned");
 }
@@ -122,16 +124,20 @@ impl Cli {
     }
 
     fn run(&self, args: &[&str], response: Option<Response>) -> Invocation {
+        self.run_oauth2(&[&["dcr"], args].concat(), response)
+    }
+
+    fn run_oauth2(&self, args: &[&str], response: Option<Response>) -> Invocation {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind local fixture");
         let address = listener.local_addr().expect("get local fixture address");
         listener.set_nonblocking(true).expect("poll local fixture");
 
         let mut command = if cfg!(unix) {
-            // Exercise the executable's runtime within a 1 MiB main stack, too.
+            // The main thread has only 1 MiB on Windows, so no command may depend on its stack.
             let mut shell = Command::new("/bin/sh");
             shell.args([
                 "-c",
-                "ulimit -s 1024 && exec \"$@\"",
+                "ulimit -s 256 && exec \"$@\"",
                 "sh",
                 env!("CARGO_BIN_EXE_kanidm"),
             ]);
@@ -153,7 +159,7 @@ impl Cli {
             .args(["--instance", "dcr-cli-test", "--token-cache-path"])
             .arg(self.home.join("tokens"))
             .args(["--url", &format!("http://{address}"), "--output", "json"])
-            .args(["system", "oauth2", "dcr"])
+            .args(["system", "oauth2"])
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -320,6 +326,27 @@ impl Invocation {
         let stderr = String::from_utf8_lossy(&self.output.stderr);
         assert!(stderr.contains(message), "{stderr}");
     }
+}
+
+/// These commands need the most stack of all.
+#[test]
+fn client_settings_work_with_a_small_main_stack() {
+    let cli = Cli::write_session();
+    let response = Response::json("200 OK", Value::Null);
+    let result = cli.run_oauth2(
+        &["set-refresh-token-reuse", SERVICE, "86400"],
+        Some(response),
+    );
+    assert!(result.output.status.success(), "{:?}", result.output);
+    let [request] = &result.requests[..] else {
+        panic!("expected one request: {:?}", result.requests);
+    };
+    assert_eq!(request.line, "PATCH /v1/oauth2/test-service HTTP/1.1");
+    assert_eq!(
+        request.body,
+        json!({"attrs": {"oauth2_refresh_token_reuse": ["86400"]}})
+    );
+    assert!(request.authenticated);
 }
 
 #[test]
