@@ -53,6 +53,7 @@ pub(crate) mod cache_buster;
 pub(crate) mod errors;
 mod extractors;
 mod generic;
+mod image;
 mod javascript;
 mod manifest;
 pub(crate) mod middleware;

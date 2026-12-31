@@ -6,7 +6,6 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use kanidm_proto::internal::{ImageType, ImageValue};
 use kanidmd_lib::prelude::*;
 
 pub(crate) async fn image_get(DomainInfo(domain_info): DomainInfo) -> Response {
@@ -61,51 +60,13 @@ pub(crate) async fn image_delete(
 /// API endpoint for creating/replacing the image associated with an OAuth2 Resource Server.
 ///
 /// It requires a multipart form with the image file, and the content type must be one of the
-/// [VALID_IMAGE_UPLOAD_CONTENT_TYPES].
+/// [VALID_IMAGE_UPLOAD_CONTENT_TYPES](kanidm_proto::constants::VALID_IMAGE_UPLOAD_CONTENT_TYPES).
 pub(crate) async fn image_post(
     State(state): State<ServerState>,
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
-    mut multipart: axum::extract::Multipart,
+    multipart: axum::extract::Multipart,
 ) -> Result<Json<()>, WebError> {
-    // because we might not get an image
-    let mut image: Option<ImageValue> = None;
-
-    while let Some(field) = multipart.next_field().await.unwrap_or(None) {
-        let filename = field.file_name().map(|f| f.to_string()).clone();
-        if let Some(filename) = filename {
-            let content_type = field.content_type().map(|f| f.to_string()).clone();
-
-            let content_type = match content_type {
-                Some(val) => {
-                    if VALID_IMAGE_UPLOAD_CONTENT_TYPES.contains(&val.as_str()) {
-                        val
-                    } else {
-                        debug!("Invalid content type: {}", val);
-                        return Err(OperationError::InvalidRequestState.into());
-                    }
-                }
-                None => {
-                    debug!("No content type header provided");
-                    return Err(OperationError::InvalidRequestState.into());
-                }
-            };
-            let data = match field.bytes().await {
-                Ok(val) => val,
-                Err(_e) => return Err(OperationError::InvalidRequestState.into()),
-            };
-
-            let filetype = match ImageType::try_from_content_type(&content_type) {
-                Ok(val) => val,
-                Err(_err) => return Err(OperationError::InvalidRequestState.into()),
-            };
-
-            image = Some(ImageValue {
-                filetype,
-                filename: filename.to_string(),
-                contents: data.to_vec(),
-            });
-        };
-    }
+    let image = super::image::image_from_multipart(multipart).await?;
 
     match image {
         Some(image) => {

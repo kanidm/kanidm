@@ -8,7 +8,8 @@ use kanidm_client::{ClientError, KanidmClient};
 use kanidm_proto::{
     constants::{ATTR_GIDNUMBER, KSESSIONID},
     internal::{
-        ApiToken, CURegState, Filter, ImageValue, Modify, ModifyList, UatPurpose, UserAuthToken,
+        ApiToken, CURegState, Filter, ImageValue, Modify, ModifyList, OperationError, UatPurpose,
+        UserAuthToken,
     },
     v1::{
         AuthCredential, AuthIssueSession, AuthMech, AuthRequest, AuthResponse, AuthState, AuthStep,
@@ -949,13 +950,59 @@ async fn test_server_rest_oauth2_basic_lifecycle(rsclient: &KanidmClient) {
     let image = ImageValue::new(
         "test".to_string(),
         kanidm_proto::internal::ImageType::Webp,
-        jpg_file_contents,
+        jpg_file_contents.clone(),
     );
     let res = rsclient
         .idm_oauth2_rs_update_image("test_integration", image)
         .await;
     trace!("idm_oauth2_rs_update_image result: {:?}", &res);
-    assert!(res.is_err());
+    // The reason the image was rejected is returned to the client as a 400.
+    match res {
+        Err(ClientError::Http(
+            reqwest::StatusCode::BAD_REQUEST,
+            Some(OperationError::InvalidAttribute(msg)),
+            _,
+        )) => assert!(msg.contains("Invalid Image"), "unexpected message: {msg}"),
+        other => panic!("expected a 400 with a reason, got {other:?}"),
+    }
+
+    // An oversized image is rejected with the reason.
+    let oversize_path =
+        Path::new("../../server/lib/src/valueset/image/test_images/oversize_dimensions.png");
+    let image = ImageValue::new(
+        "test".to_string(),
+        kanidm_proto::internal::ImageType::Png,
+        std::fs::read(oversize_path).unwrap(),
+    );
+    let res = rsclient
+        .idm_oauth2_rs_update_image("test_integration", image)
+        .await;
+    match res {
+        Err(ClientError::Http(
+            reqwest::StatusCode::BAD_REQUEST,
+            Some(OperationError::InvalidAttribute(msg)),
+            _,
+        )) => assert!(msg.contains("dimensions"), "unexpected message: {msg}"),
+        other => panic!("expected a 400 with a reason, got {other:?}"),
+    }
+
+    // An unsupported content type is a 400, not a 500.
+    let form = reqwest::multipart::Form::new().part(
+        "image",
+        reqwest::multipart::Part::bytes(jpg_file_contents)
+            .file_name("test.bmp")
+            .mime_str("image/bmp")
+            .unwrap(),
+    );
+    let response = rsclient
+        .client()
+        .post(rsclient.make_url("/v1/oauth2/test_integration/_image"))
+        .bearer_auth(rsclient.get_token().await.unwrap())
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
 
     // check we can remove an image
 

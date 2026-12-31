@@ -2,7 +2,7 @@ use crate::{
     be::dbvalue::DbValueImage,
     prelude::*,
     schema::SchemaAttribute,
-    valueset::{DbValueSetV2, ScimResolveStatus, ValueSet},
+    valueset::{DbValueSetV2, ScimResolveStatus, ValueSet, ValueSetResolveStatus, ValueSetScimPut},
 };
 use crypto_glue::{s256::Sha256, traits::Digest};
 use hashbrown::HashSet;
@@ -11,6 +11,7 @@ use image::{
     ImageDecoder,
 };
 use kanidm_proto::internal::{ImageType, ImageValue};
+use kanidm_proto::scim_v1::{client::ScimImage, JsonValue};
 use std::{fmt::Display, io::Cursor};
 
 #[derive(Debug, Clone)]
@@ -92,6 +93,15 @@ impl Display for ImageValidationError {
                 f.write_str("Image has an invalid PNG prelude and is likely corrupt.")
             }
         }
+    }
+}
+
+impl ImageValidationError {
+    /// Convert to an [OperationError] that carries the reason the image was
+    /// rejected, so it can be shown to the user. (A `From` impl would break
+    /// `?` type inference elsewhere in the crate.)
+    pub fn into_operation_error(self) -> OperationError {
+        OperationError::InvalidAttribute(self.to_string())
     }
 }
 
@@ -216,35 +226,24 @@ impl ImageValueThings for ImageValue {
 }
 
 impl ValueSetImage {
-    pub fn new(image: ImageValue) -> Box<Self> {
+    pub fn new(image: ImageValue) -> Result<Box<Self>, OperationError> {
+        image.validate_image().map_err(|err| {
+            error!(filename = %image.filename, %err, "Image failed validation");
+            err.into_operation_error()
+        })?;
         let mut set = HashSet::new();
-        match image.validate_image() {
-            Ok(_) => {
-                set.insert(image);
-            }
-            Err(err) => {
-                admin_error!(
-                    "Image {} didn't pass validation, not adding to value! Error: {:?}",
-                    image.filename,
-                    err
-                );
-            }
-        };
-        Box::new(ValueSetImage { set })
+        set.insert(image);
+        Ok(Box::new(ValueSetImage { set }))
     }
 
-    // add the image, return a bool if there was a change
-    pub fn push(&mut self, image: ImageValue) -> bool {
-        match image.validate_image() {
-            Ok(_) => self.set.insert(image),
-            Err(err) => {
-                admin_error!(
-                    "Image didn't pass validation, not adding to value! Error: {}",
-                    err
-                );
-                false
-            }
-        }
+    /// Add the image, returning whether this changed the set. Images that fail
+    /// validation are rejected with an error rather than silently dropped.
+    pub fn push(&mut self, image: ImageValue) -> Result<bool, OperationError> {
+        image.validate_image().map_err(|err| {
+            error!(filename = %image.filename, %err, "Image failed validation");
+            err.into_operation_error()
+        })?;
+        Ok(self.set.insert(image))
     }
 
     pub fn from_dbvs2(data: &[DbValueImage]) -> Result<ValueSet, OperationError> {
@@ -287,12 +286,28 @@ impl ValueSetImage {
     }
 }
 
+impl ValueSetScimPut for ValueSetImage {
+    fn from_scim_json_put(value: JsonValue) -> Result<ValueSetResolveStatus, OperationError> {
+        let ScimImage {
+            filename,
+            filetype,
+            contents,
+        } = serde_json::from_value(value).map_err(|err| {
+            error!(?err, "SCIM Image syntax invalid");
+            OperationError::InvalidAttribute(format!("Invalid image: {err}"))
+        })?;
+
+        let vs = ValueSetImage::new(ImageValue::new(filename, filetype, contents))?;
+        Ok(ValueSetResolveStatus::Resolved(vs))
+    }
+}
+
 impl ValueSetT for ValueSetImage {
     fn insert_checked(&mut self, value: Value) -> Result<bool, OperationError> {
         match value {
             Value::Image(image) => match self.set.contains(&image) {
                 true => Ok(false),             // image exists, no change, return false
-                false => Ok(self.push(image)), // this masks the operationerror
+                false => self.push(image),
             },
             _ => {
                 debug_assert!(false);
@@ -444,8 +459,74 @@ impl ValueSetT for ValueSetImage {
 
 #[cfg(test)]
 mod tests {
-    // use super::ValueSetImage;
-    use super::{ImageType, ImageValue, ImageValueThings};
+    use super::{ImageType, ImageValue, ImageValueThings, ValueSetImage};
+    use crate::prelude::*;
+    use crate::valueset::{ValueSetResolveStatus, ValueSetScimPut};
+
+    fn test_image(name: &str, filetype: ImageType) -> ImageValue {
+        let path = format!(
+            "{}/src/valueset/image/test_images/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        ImageValue::new(name.to_string(), filetype, std::fs::read(path).unwrap())
+    }
+
+    #[test]
+    /// Invalid images are rejected with the reason, not silently dropped.
+    fn test_valueset_image_rejects_invalid() {
+        assert!(ValueSetImage::new(test_image("ok.png", ImageType::Png)).is_ok());
+
+        let bad = test_image("oversize_dimensions.png", ImageType::Png);
+        match ValueSetImage::new(bad.clone()) {
+            Err(OperationError::InvalidAttribute(msg)) => {
+                assert!(msg.contains("dimensions"), "unexpected message: {msg}")
+            }
+            other => panic!("expected InvalidAttribute, got {other:?}"),
+        }
+
+        let mut vs = ValueSetImage::new(test_image("ok.png", ImageType::Png)).unwrap();
+        assert!(matches!(
+            vs.insert_checked(Value::Image(bad)),
+            Err(OperationError::InvalidAttribute(_))
+        ));
+    }
+
+    #[test]
+    fn test_scim_image_put() {
+        use base64::Engine;
+        let b64 = |img: &ImageValue| base64::engine::general_purpose::STANDARD.encode(&img.contents);
+
+        let ok = test_image("ok.png", ImageType::Png);
+        let value = serde_json::json!({
+            "filename": ok.filename,
+            "filetype": "png",
+            "contents": b64(&ok),
+        });
+        let Ok(ValueSetResolveStatus::Resolved(vs)) = ValueSetImage::from_scim_json_put(value)
+        else {
+            panic!("valid image was not accepted");
+        };
+        assert_eq!(vs.len(), 1);
+
+        // Validation failures carry the reason.
+        let bad = test_image("oversize_dimensions.png", ImageType::Png);
+        let value = serde_json::json!({
+            "filename": bad.filename,
+            "filetype": "png",
+            "contents": b64(&bad),
+        });
+        assert!(matches!(
+            ValueSetImage::from_scim_json_put(value),
+            Err(OperationError::InvalidAttribute(msg)) if msg.contains("dimensions")
+        ));
+
+        // Malformed requests are rejected too.
+        let value = serde_json::json!({ "filename": "x.png", "filetype": "png", "contents": "!!" });
+        assert!(matches!(
+            ValueSetImage::from_scim_json_put(value),
+            Err(OperationError::InvalidAttribute(_))
+        ));
+    }
 
     #[test]
     /// tests that we can load a bunch of test images and it'll throw errors in a way we expect

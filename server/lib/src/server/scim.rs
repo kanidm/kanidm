@@ -461,11 +461,7 @@ impl QueryServerWriteTransaction<'_> {
                 "Hex strings are not able to be set.".to_string(),
             )),
 
-            // Can't be set until we have better error handling in the set paths
-            // SyntaxType::Image => ValueSetImage::from_scim_json_put(value),
-            SyntaxType::Image => Err(OperationError::InvalidAttribute(
-                "Images are not able to be set.".to_string(),
-            )),
+            SyntaxType::Image => image::ValueSetImage::from_scim_json_put(value),
 
             // Can't be set yet, mostly as I'm lazy
             // SyntaxType::WebauthnAttestationCaList => {
