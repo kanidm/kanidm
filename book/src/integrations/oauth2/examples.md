@@ -950,17 +950,61 @@ recognise a resource with a path, and refuses a token that is only for `https://
 `acceptedAudiences` has exactly this text. It accepts a token if any audience matches, and doesn't check which protocol
 the token is used for. Separate resources therefore don't keep a token for calendars away from mail. The scopes do.
 
-Mail clients that use OAuth2 with EWS or EAS need a separate OAuth2 client with
-[ADFS compatibility](../oauth2.md#exchange-protocols). Stalwart 1.2.0 and later can offer these protocols itself, but
-this combination has not been tested:
+### Outlook and Apple Mail
 
-- A directory of Stalwart accepts one issuer, and these tokens have the issuer `https://idm.example.com/adfs`. The
-  directory above therefore refuses them. To try them, use a separate Stalwart server that has this issuer, and `upn` as
-  `claimUsername`.
-- Stalwart doesn't know the scopes of Exchange. Give people those that it knows as well, with
-  `kanidm system oauth2 update-sup-scope-map`. The token can then also be used for the other protocols of Stalwart.
-- Stalwart doesn't send applications to Kanidm. The reverse proxy in front of it has to add the `WWW-Authenticate`
-  header to its `401` responses.
+Stalwart 1.2.0 and later can offer EWS and EAS itself. Mail clients that use OAuth2 with these protocols need a separate
+OAuth2 client with [ADFS compatibility](../oauth2.md#exchange-protocols), here `exchange`. The directory above only
+accepts the issuer of `mail`, so let `exchange` issue
+[access tokens of `mail`](../oauth2.md#access-tokens-of-another-client), which needs patch level 10. You don't need a
+second Stalwart server.
+
+1. Create `exchange` as in [Exchange protocols](../oauth2.md#exchange-protocols), with an application for each mail
+   client that you want to allow.
+2. Stalwart doesn't know the scopes of Exchange. Also give people those that it knows, and that `mail` gives them:
+
+   ```bash
+   kanidm system oauth2 update-sup-scope-map exchange mail_users \
+     urn:ietf:params:oauth:scope:mail \
+     urn:ietf:params:oauth:scope:contacts \
+     urn:ietf:params:oauth:scope:calendars
+   ```
+
+   Leave out other scopes, such as `urn:stalwart:oauth:scope:full`. Stalwart also accepts these tokens for its other
+   protocols, within these scopes.
+
+3. Add each resource of `exchange` to `mail` in the same spelling, and choose `mail` as the token client:
+
+   ```bash
+   kanidm system oauth2 add-resource mail https://mail.example.com
+   kanidm system oauth2 add-resource mail https://autodiscover.example.com
+   kanidm system oauth2 adfs set-token-client exchange mail
+   ```
+
+4. These access tokens are JWTs without `username` or `email`, so Stalwart has to find people by their UUID. Give each
+   account the alias `<UUID>@<domain>`, with the UUID of the person in Kanidm and one domain of this Stalwart server for
+   everybody. Then change the directory:
+
+   | Property            | Value                                                                               |
+   | ------------------- | ----------------------------------------------------------------------------------- |
+   | `claimUsername`     | `sub`. Introspection has it too, so this also works for the other mail clients.     |
+   | `usernameDomain`    | The domain of these aliases.                                                        |
+   | `acceptedAudiences` | Also add `https://autodiscover.example.com`, if it isn't the host name of Stalwart. |
+
+   Add all aliases before you change `claimUsername`. People without one can't use OAuth2 with Stalwart after that.
+
+5. Stalwart doesn't send applications to Kanidm. Let the reverse proxy in front of it add the
+   [`WWW-Authenticate` header](../oauth2.md#exchange-protocols) to its `401` responses for EWS, EAS, MAPI and
+   Autodiscover. The proxy should read a whole request before it forwards it. Otherwise an application that is still
+   sending can lose the connection before it sees the `401`. It should also wait longer for a response than the
+   `maxHeartbeat` of Stalwart, as push on a phone keeps a request open for that long.
+
+Stalwart checks these tokens itself, and doesn't introspect them. After you revoke access, they work until they expire,
+which is after at most 15 minutes.
+
+This was tested with Stalwart 1.4.0. Mail on iOS 27.3 and macOS 27.3, and Outlook 16.118 for Mac, signed in and
+synchronised mail. A scripted client that used `mail`, with opaque tokens, opened the same mailbox.
+
+### After You Revoke Access
 
 Stalwart can remember a valid token for HTTP requests, and doesn't close IMAP connections that are open. After you
 revoke access, these can continue for a while.

@@ -1,7 +1,7 @@
 # Access tokens of another client on the ADFS endpoints
 
-Status: implemented in patch level 10 of domain level 1.14, except for the web client. It hasn't been tested with real
-applications.
+Status: implemented in patch level 10 of domain level 1.14, except for the web client. Apple Mail on iOS and macOS, and
+Outlook for Mac, have used it with [Stalwart](../../integrations/oauth2/examples.md#stalwart).
 
 ## Problem
 
@@ -213,8 +213,8 @@ earlier build, also wait until the access tokens of `mail` have expired, which t
 - **Refresh.** Rotation, the 30 seconds of grace, reuse of old refresh tokens, and lasting grants.
 - **Migration.** Patch level 9 to 10, and the permissions of the built-in profile.
 - **Real applications.** One service that trusts only `mail`: a standard client and an ADFS client open the same
-  account. Outlook and Apple Mail must accept an access token whose issuer differs from that of the ID token, which
-  isn't proven yet.
+  account. Apple Mail and Outlook for Mac accept an access token whose issuer differs from that of the ID token. Outlook
+  on other systems hasn't been tested.
 
 ## Alternatives
 

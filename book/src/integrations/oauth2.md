@@ -755,10 +755,10 @@ preference `ADFSAuthorizedURLs`. This needs the version for Microsoft 365, 16.10
 It may still show its own form with a password first. Enter the mail address there, but not the real password, as Kanidm
 only asks for it after that.
 
-The Mail application of iOS 27.3 and the accounts of macOS 27.3 have signed in through these endpoints and read mail. An
-iPhone can send no challenge, but then a verifier. Outlook 16.118 for Mac has signed in and read mail too, with a custom
-claim that had the same `sid` as these endpoints now send. Outlook on Windows, iOS and Android has not been tested. What
-it needs is from published reports.
+The Mail application of iOS 27.3, the accounts of macOS 27.3 and Outlook 16.118 for Mac have signed in through these
+endpoints and read mail, with access tokens of `/adfs` and with those of a token client. The Apple applications can send
+no challenge, but then a verifier. Outlook on Windows, iOS and Android has not been tested. What it needs is from
+published reports. For a mail server, see [the example for Stalwart](oauth2/examples.md#stalwart).
 
 ## Keeping People Signed In
 
