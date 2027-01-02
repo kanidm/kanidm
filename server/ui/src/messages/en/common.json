@@ -416,7 +416,7 @@
     },
     "save": {
       "refused": "You don't have permission to change the branding. This request changed nothing.",
-      "notReady": "This server can't change the branding before its upgrade is complete. This request changed nothing.",
+      "notReady": "This server can't publish branding before its upgrade is complete. This request changed nothing.",
       "loaded": "Loaded",
       "others": "Other servers",
       "checking": "Checking your access and the branding first.",

@@ -174,7 +174,9 @@ the whole revision from each one directly, and not through the load balancer:
 curl -s https://idm1.example.com/v1/site | jq -r .branding.revision
 ```
 
-If this is `null`, that server shows no branding.
+If this is `null`, that server shows no branding. If its web client says "You can't view the branding" even to members
+of `domain_admins`, its [upgrade](server_updates.md#114-pilot-patch-level-11) may not be complete, for example because
+it went back to patch level 10 after a full refresh from an older server.
 
 ### Recovery without the web client
 

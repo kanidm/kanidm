@@ -932,7 +932,7 @@ test.describe("publishing", () => {
     [
       503,
       "temporarilyunavailable",
-      "This server can't change the branding before its upgrade is complete. This request changed nothing.",
+      "This server can't publish branding before its upgrade is complete. This request changed nothing.",
     ],
   ] as const) {
     test(`is refused with ${status}, and can be tried again until there is other branding`, async ({
@@ -1692,7 +1692,7 @@ test.describe("publishing", () => {
       [
         "temporarilyunavailable",
         503,
-        "This server can't change the branding before its upgrade is complete. This request changed nothing.",
+        "This server can't publish branding before its upgrade is complete. This request changed nothing.",
       ],
     ];
     for (const [body, status, text] of answers) {
@@ -1711,8 +1711,10 @@ test.describe("publishing", () => {
         "The whole request is too large. It can be at most 1100 KB, or less if something between you and the server has a lower limit. This request changed nothing.",
       ],
       [400, "The server didn't accept this request, so it changed nothing."],
+      // The server doesn't say this about a reset, so it has nothing to do with an upgrade.
+      [503, "The server didn't accept this request, so it changed nothing."],
     ] as const) {
-      api.branding.answers.push(json(null, status));
+      api.branding.answers.push(json(status === 503 ? "temporarilyunavailable" : null, status));
       await inDialog(page, "Reset").click();
       await expect(alert(page)).toHaveText(text);
     }
@@ -2563,10 +2565,15 @@ test("other branding loads while the user chooses a picture", async ({ page, api
   await choose(page, "logo.png", LOGO);
   await page.evaluate(returnToPage);
   await expect(alert(page)).toHaveCount(0);
+  // Screen readers only announce what changes in something that was there before.
+  const region = dialog(page).locator("output:empty");
+  await expect(region).toHaveCount(1);
+  await region.evaluate((element) => element.setAttribute("data-before", ""));
   api.branding.theme = OTHER;
   await page.evaluate(returnToPage);
   const note = dialog(page).getByRole("status").filter({ hasText: NOTE });
   await expect(note).toBeVisible();
+  await expect(note).toHaveAttribute("data-before");
   await expect(alert(page)).toHaveCount(0);
   await expect(dialog(page, "Add the logo")).toContainText("logo.png");
   await checkAccessibility(page);
@@ -3353,6 +3360,60 @@ for (const state of ["loading", "paused", "failed"] as const) {
     await expect(inDialog(page, "Publish")).toBeEnabled();
     await inDialog(page, "Publish").click();
     await expect(main(page)).toContainText(PUBLISHED);
+  });
+}
+
+for (const [width, height] of [
+  [1280, 1400],
+  [360, 640],
+] as const) {
+  test(`nothing above the buttons moves while the dialog waits, at ${width} by ${height}`, async ({
+    page,
+    api,
+  }) => {
+    api.branding.theme = THEME;
+    await page.setViewportSize({ width, height });
+    await open(page);
+    await field(page, "Background").fill("#000000");
+    for (const [opener, action] of [
+      ["Publish", "Publish"],
+      ["Reset branding", "Reset"],
+    ] as const) {
+      await button(page, opener).click();
+      await expect(inDialog(page, action)).toBeEnabled();
+      const places = async () => {
+        const boxes = await Promise.all(
+          [
+            dialog(page).getByRole("heading", { level: 2 }),
+            dialog(page).getByRole("term").first(),
+            dialog(page).getByRole("term").last(),
+            inDialog(page, action),
+          ].map((place) => place.boundingBox()),
+        );
+        return boxes.map((box) => box?.y ?? null);
+      };
+      const before = await places();
+      expect(before).not.toContain(null);
+      const finish = await hold(page, ACCESS);
+      await page.evaluate(returnToPage);
+      const line = dialog(page).getByText(CHECKING_FIRST);
+      await expect(line).toBeVisible();
+      const during = await places();
+      expect(during.slice(0, 3)).toEqual(before.slice(0, 3));
+      if (width > 1000) {
+        // The line has the space beside the buttons.
+        expect(during).toEqual(before);
+        const [text, cancel] = await Promise.all(
+          [line, inDialog(page, "Cancel")].map((place) => place.boundingBox()),
+        );
+        expect((text?.x ?? 0) + (text?.width ?? 0)).toBeLessThan(cancel?.x ?? 0);
+      }
+      await checkAccessibility(page);
+      finish();
+      await expect(line).toHaveCount(0);
+      await page.unroute(ACCESS);
+      await inDialog(page, "Cancel").click();
+    }
   });
 }
 

@@ -788,10 +788,11 @@ prominently that all published words and pictures are public, even the applicati
     draft without showing it, and compare it with a new read once the user can view the branding again. Viewing does not
     depend on elevation. Without an answer about what the user can administer, nothing is refused.
 - Treat a 5xx on save as an unknown outcome too, except the documented `503` with `"temporarilyunavailable"`, and keep
-  its operation ID visible. The read does not settle that request, which can still take effect. After a lost answer or a
-  409, a successful explicit Load allows a fresh confirmation, subject to access. Another read that takes its place does
-  not. The note about unknown outcomes survives that Load with all operation IDs, and the next confirmation has it too.
-  Leaving or reloading the page ends the note.
+  its operation ID visible. The server only gives that `503` to publishing, and a reset works without the upgrade, so
+  only say that the upgrade is not complete when publishing. The read does not settle that request, which can still take
+  effect. After a lost answer or a 409, a successful explicit Load allows a fresh confirmation, subject to access.
+  Another read that takes its place does not. The note about unknown outcomes survives that Load with all operation IDs,
+  and the next confirmation has it too. Leaving or reloading the page ends the note.
 - Take what the page compares and replaces only from reads, never from the answer to a save. Reads keep the whole draft,
   including one that matches. Any later read that returns different branding, even if a still later read returns the
   first again, and any change of the draft permanently invalidate an open confirmation.

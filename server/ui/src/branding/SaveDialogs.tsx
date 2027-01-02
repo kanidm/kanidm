@@ -63,7 +63,8 @@ function SaveDialog({
       return null;
     }
     if (error.code === "temporarilyunavailable") {
-      return t("branding.save.notReady");
+      // The server only says this about publishing, as its upgrade doesn't matter for a reset.
+      return isPublishing ? t("branding.save.notReady") : t("branding.reset.invalid");
     }
     if (invalidPartOf(error)?.field === "format") {
       return t("branding.publish.otherFormat");
@@ -140,9 +141,10 @@ function SaveDialog({
             {gate === "readOnly" && <Note>{t("editing.readOnlyHint")}</Note>}
             <LostNote lost={lost} />
             {children}
-            {/* Beside the button that waits for it. Screen readers only announce changes, so this is
-                always there, and takes no space without a text. */}
-            <output className="text-muted-foreground empty:absolute">
+            {/* Beside the button that waits for it, where there is space, so that the dialog keeps its
+                height and nothing moves. Screen readers only announce changes, so this is always
+                there. */}
+            <output className="text-muted-foreground max-md:empty:absolute md:-mb-14 md:h-10 md:w-56 md:text-sm">
               {gate === "loading" && t("branding.save.checking")}
             </output>
           </>

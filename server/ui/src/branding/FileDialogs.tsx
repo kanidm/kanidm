@@ -5,7 +5,6 @@ import type { ImageName } from "@/api/branding";
 import { PageDialog } from "@/components/PageDialog";
 import { Button } from "@/components/ui/button";
 import { DialogActions } from "@/components/ui/dialog";
-import { InfoNote } from "@/layout/Note";
 import { SpaceMeter } from "./SpaceMeter";
 import { Thumbnail } from "./Thumbnail";
 import { readDesignFile, readImageFile } from "./chosenFile";
@@ -232,11 +231,10 @@ export function ImageDialog({
       onUse={onUse}
       onClose={onClose}
     >
-      {differences(designBefore, design).length > 0 && (
-        <InfoNote>
-          <output>{t("branding.file.other")}</output>
-        </InfoNote>
-      )}
+      {/* Screen readers only announce changes, so this is always there. */}
+      <output className="rounded-md bg-secondary px-3.5 py-2.5 empty:sr-only">
+        {differences(designBefore, design).length > 0 && t("branding.file.other")}
+      </output>
       {image && <SpaceMeter used={used} withFile />}
     </FileDialog>
   );
