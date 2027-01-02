@@ -101,9 +101,12 @@ struct Inner {
     fault: Mutex<Option<Fault>>,
     delayed: Mutex<Option<Request<Bytes>>>,
     events: Mutex<Vec<Event>>,
+    observe: Option<RequestObserver>,
     stalled: Notify,
     login_lookup: Notify,
 }
+
+type RequestObserver = Arc<dyn Fn(&Request<Bytes>) + Send + Sync>;
 
 pub struct FaultProxy {
     server: Server,
@@ -113,11 +116,23 @@ pub struct FaultProxy {
 impl FaultProxy {
     /// Forward to the endpoint that the credential is bound to.
     pub async fn start(ca: &TestCa, credential: Credential, upstream_ca: Option<&Path>) -> Self {
+        Self::start_observed(ca, credential, upstream_ca, None).await
+    }
+
+    /// Inspect authenticated requests in a disposable fixture before forwarding or injecting faults.
+    #[allow(dead_code)] // The library's writer tests share this proxy without an observer.
+    pub async fn start_observed(
+        ca: &TestCa,
+        credential: Credential,
+        upstream_ca: Option<&Path>,
+        observe: Option<RequestObserver>,
+    ) -> Self {
         Self::listen(
             ca,
             credential,
             http_client(upstream_ca),
             Uuid::new_v4().to_string(),
+            observe,
         )
         .await
     }
@@ -130,6 +145,7 @@ impl FaultProxy {
             self.inner.credential.clone(),
             self.inner.http.clone(),
             self.inner.client_token.clone(),
+            None,
         )
         .await
     }
@@ -139,6 +155,7 @@ impl FaultProxy {
         credential: Credential,
         http: reqwest::Client,
         client_token: String,
+        observe: Option<RequestObserver>,
     ) -> Self {
         let inner = Arc::new(Inner {
             http,
@@ -149,6 +166,7 @@ impl FaultProxy {
             fault: Mutex::new(None),
             delayed: Mutex::new(None),
             events: Mutex::new(Vec::new()),
+            observe,
             stalled: Notify::new(),
             login_lookup: Notify::new(),
         });
@@ -290,6 +308,9 @@ impl Inner {
             .is_none_or(|value| value.as_bytes() != expected.as_bytes())
         {
             return Some(empty(StatusCode::UNAUTHORIZED));
+        }
+        if let Some(observe) = &self.observe {
+            observe(&request);
         }
 
         match self.take_fault(|fault| fault.applies_to(request.method())) {

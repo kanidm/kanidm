@@ -8,6 +8,7 @@ mod ca;
 mod client;
 mod decision;
 mod fixture;
+mod golden;
 mod live;
 mod proxy;
 mod suite;

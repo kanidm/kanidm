@@ -1,0 +1,58 @@
+{
+  "contacts": {
+    "alias_used_as_login": null,
+    "create_returns_etag": false,
+    "create_returns_location": true,
+    "create_returns_user": false,
+    "duplicate_external_id": "Accepted",
+    "duplicate_login": {
+      "Refused": {
+        "scim_type": "uniqueness",
+        "status": 409
+      }
+    },
+    "external_id_case_sensitive": true,
+    "external_id_prefix_matches": false,
+    "inventory_complete": true,
+    "inventory_pages": 2,
+    "login_used_as_alias": null,
+    "read_after_write": true,
+    "reports_created": true,
+    "reports_date": true,
+    "stores_external_id": true,
+    "unsupported_filter_status": 400
+  },
+  "managed_aliases": {
+    "alias_used_as_login": {
+      "Refused": {
+        "scim_type": "uniqueness",
+        "status": 409
+      }
+    },
+    "create_returns_etag": true,
+    "create_returns_location": true,
+    "create_returns_user": true,
+    "duplicate_external_id": "Accepted",
+    "duplicate_login": {
+      "Refused": {
+        "scim_type": "uniqueness",
+        "status": 409
+      }
+    },
+    "external_id_case_sensitive": true,
+    "external_id_prefix_matches": false,
+    "inventory_complete": true,
+    "inventory_pages": 2,
+    "login_used_as_alias": {
+      "Refused": {
+        "scim_type": "uniqueness",
+        "status": 409
+      }
+    },
+    "read_after_write": true,
+    "reports_created": true,
+    "reports_date": true,
+    "stores_external_id": true,
+    "unsupported_filter_status": 400
+  }
+}
