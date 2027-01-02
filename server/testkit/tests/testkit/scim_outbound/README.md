@@ -20,6 +20,69 @@ conflicting evidence holds routing-dependent writes. Suspension can proceed for 
 confirmed. The historical runs below cover the
 [non-mail provider](#non-mail-provider) and the [Stalwart pilot](#stalwart).
 
+## Users baseline (PIL-01)
+
+The [PIL-01 baseline](https://github.com/andrewreid/kanidm/wiki/Outbound-SCIM-Campaign-Plan#pil-01) pins
+`f9912fc6f95647f84ee379d0e34e0953dcb063f5` (`1.13.0-dev`) at domain level 18 (1.14), patch level 10.
+The writer tests check both levels on a freshly migrated database. They use this repository's HTTPS
+provider fixture at that revision, in memory and with synthetic accounts. The provider probes use the
+independent client in managed-alias and minimal contacts modes.
+
+- [Lifecycle](golden/lifecycle.json) records inventory, both filtered lookups, individual reads,
+  create, conditional display-name and combined alias PATCH, and suspension without a validator.
+  It also records the holds for a missing validator and a person who qualifies again after suspension.
+- [Outcomes](golden/outcomes.json) records every committed attempt outcome class alongside lifecycle
+  (`Confirmed`, `NotSent`, `Rejected`, `Uncertain` and `Unverified`). Together the files cover every
+  writer hold class. The provider refuses one create, rate-limits another, drops a request and returns an
+  unreadable location. Separate cases show a login conflict, a restored destination that needs review,
+  and concurrent provider edits that exhaust reconciliation. With no provider `Date`, the writer sends
+  no create and reports `Storage(InvalidState)`. This is the observed baseline for missing time evidence.
+- [Provider checks](golden/provider.json) record the probe's actual results. In the managed-alias fixture,
+  duplicate external IDs are accepted and duplicate logins and routing collisions receive HTTP 409
+  `uniqueness`. The minimal contacts fixture returns `Location` without a User or an ETag.
+
+The JSON contains observed wire requests and selected committed assignment fields, including the last
+attempt, attempt count and confirmed User. The fixture options and injected faults are scenario inputs.
+The checked-in JSON is the expectation for subsequent runs. A provider error body is represented only by
+the parsed status and `scimType` where the writer records them. The fixture does not qualify a live provider.
+
+Request targets keep the exact relative path and query. Stable headers include `Accept`, `Cache-Control`,
+`Content-Length`, `Content-Type` and `If-Match`. The authenticated bearer and correlation UUID are recorded
+as placeholders. Listener and connection headers, including `Host`, are outside this capture. Stored
+`endpoint` and `Location` keep their paths after checking that the origin is HTTPS on localhost.
+Stored correlation and configuration revision UUIDs become `<uuid>`. The `created`, `provider_time`,
+`observed_at`, `started_at` and `retry_at` clocks and report deadlines become `<time>` when present.
+The snapshots keep fixed fixture identifiers, logical assignment revisions, fixture ETags and JSON array
+order. Object keys are sorted throughout.
+
+Regenerate the JSON explicitly from the repository root. Use a normal run to verify the records and see
+a unified diff on mismatch.
+
+```sh
+UPDATE_SCIM_USERS_BASELINE=1 cargo test --locked -p kanidmd_testkit --test integration_test scim_outbound::golden
+```
+
+The recorded runs used Rust 1.100.1 on arm64 macOS.
+
+| Command | Observed result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Passed |
+| `cargo test --locked -p kanidmd_lib scim_outbound` | 311 passed, 2 ignored |
+| `cargo test --locked -p kanidmd_core --lib scim_outbound` | 44 passed |
+| `cargo test --locked -p kanidmd_testkit --test integration_test scim_outbound` (twice) | 84 passed per run, including 81 existing and 3 golden tests. 15 ignored per run. Both runs matched the same golden bytes. |
+| `cargo test --locked -p kanidmd_lib adfs` | 48 passed |
+| `cargo test --locked -p kanidmd_testkit --test integration_test adfs` | 6 passed |
+| `cargo clippy --quiet --lib --bins --examples -p kanidmd_testkit` | Passed |
+| `cargo clippy --quiet -p kanidmd_testkit --test integration_test` | Four pre-existing lint errors in the ADFS and OAuth2 tests |
+| `cargo build --locked --workspace` | Passed |
+
+The existing exporter and ADFS tests reported zero failures. Ignored tests require disposable external
+providers. The supplemental test-target lint reports `needless_borrow` in
+[`adfs.rs`](../adfs.rs#L763), `cloned_ref_to_slice_refs` in
+[`oauth2_sessions.rs`](../oauth2_sessions.rs#L201), and two `needless_borrows_for_generic_args` in
+[`oauth2_test.rs`](../oauth2_test.rs#L279). The affected files match the pinned revision.
+See [the ADFS test list](golden/adfs-tests.txt) for the names captured at this revision.
+
 ## Decision table
 
 The fixture and the disposable [Stalwart instance](#stalwart) demonstrated each row. Live results apply to that
