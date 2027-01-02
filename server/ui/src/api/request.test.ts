@@ -69,6 +69,26 @@ describe("request", () => {
     await expect(get()).rejects.toHaveProperty("details", ["name"]);
   });
 
+  it("knows which request it was if the connection is lost during the answer", async () => {
+    const answer = (isFromKanidm: boolean) =>
+      vi.stubGlobal("fetch", async () => {
+        const body = new ReadableStream({
+          start: (controller) => controller.enqueue(new TextEncoder().encode('{"val')),
+          pull: (controller) => controller.error(new TypeError("The connection was lost")),
+        });
+        const headers = new Headers(isFromKanidm ? { "X-KANIDM-OPID": OPERATION_ID } : {});
+        return new Response(body, { headers });
+      });
+    for (const isFromKanidm of [true, false]) {
+      answer(isFromKanidm);
+      const error = await get().catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ServerUnreachableError);
+      expect(error).toHaveProperty("operationId", isFromKanidm ? OPERATION_ID : null);
+    }
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("No connection")));
+    await expect(get()).rejects.toMatchObject({ operationId: null });
+  });
+
   it("does not keep an unexpected response that can have a secret", async () => {
     respond('{"value":"synthetic-secret"}');
     const schema = v.object({ value: v.number() });
@@ -120,5 +140,42 @@ describe("request", () => {
     await expect(
       request("GET", "/v1/test", v.null(), { signal: controller.signal }),
     ).rejects.toHaveProperty("name", "AbortError");
+  });
+});
+
+describe("the deadline", () => {
+  const getWithin = (timeout: number) =>
+    request("GET", "/v1/test", v.object({ value: v.number() }), { timeout });
+
+  it("is 15 seconds", async () => {
+    respond('{"value":1}');
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    await get();
+    expect(timeout).toHaveBeenCalledWith(15_000);
+    timeout.mockRestore();
+  });
+
+  it("ends a request to a server that doesn't answer", async () => {
+    vi.stubGlobal(
+      "fetch",
+      (_: string, { signal }: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason));
+        }),
+    );
+    await expect(getWithin(50)).rejects.toBeInstanceOf(ServerUnreachableError);
+  });
+
+  it("ends an answer that stops in the middle", async () => {
+    vi.stubGlobal("fetch", async (_: string, { signal }: RequestInit) => {
+      const body = new ReadableStream({
+        start: (controller) => {
+          controller.enqueue(new TextEncoder().encode('{"value":'));
+          signal?.addEventListener("abort", () => controller.error(signal.reason));
+        },
+      });
+      return new Response(body, { headers: { "X-KANIDM-OPID": OPERATION_ID } });
+    });
+    await expect(getWithin(50)).rejects.toBeInstanceOf(ServerUnreachableError);
   });
 });

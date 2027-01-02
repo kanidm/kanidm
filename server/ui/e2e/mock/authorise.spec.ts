@@ -99,7 +99,7 @@ const actions = ({ requests }: { requests: { action: string | undefined }[] }) =
 test("consent, with the keyboard only", async ({ page, api, visits }) => {
   await page.goto(PAGE);
   await expect(heading(page)).toHaveText("Continue to Forgejo?");
-  await expect(page).toHaveTitle("Continue to Forgejo? – Example");
+  await expect(page).toHaveTitle("Continue to Forgejo? – \u2068Example\u2069");
   const main = page.getByRole("main");
   await expect(main).toContainText("You're signed in as alice@example.com Not you?");
   await expect(main).toContainText("Forgejo will be able to see");
@@ -135,7 +135,9 @@ test("the unverified app name is only text and approval is explicit", async ({ p
   api.authorise.next = api.authorise.dynamicConsent({ unverified_label: label });
   await page.goto(PAGE);
   await expect(heading(page)).toHaveText("Allow an unverified app to access Projects?");
-  await expect(page).toHaveTitle("Allow an unverified app to access Projects? – Example");
+  await expect(page).toHaveTitle(
+    "Allow an unverified app to access Projects? – \u2068Example\u2069",
+  );
   const main = page.getByRole("main");
   await expect(main).toContainText("You're signed in as alice@example.com");
   await expect(main).toContainText("No administrator added this app.");
@@ -333,7 +335,7 @@ test("a name is only text", async ({ page, api }) => {
   api.authorise.next = api.authorise.consent({ client_name });
   await page.goto(PAGE);
   await expect(heading(page)).toHaveText(`Continue to ${client_name}?`);
-  await expect(page).toHaveTitle(`Continue to ${client_name}? – Example`);
+  await expect(page).toHaveTitle(`Continue to ${client_name}? – \u2068Example\u2069`);
 });
 
 test.describe("signing in", () => {
@@ -855,7 +857,7 @@ test.describe("locations", () => {
       await expect(alert(page)).toContainText("doesn't understand");
       await expect(alert(page)).toContainText(OPERATION_ID);
       await expect(page).toHaveURL(PAGE);
-      await expect(page).toHaveTitle("Continue to Forgejo? – Example");
+      await expect(page).toHaveTitle("Continue to Forgejo? – \u2068Example\u2069");
       expect(visits).toEqual([]);
 
       api.authorise.hasEnded = false;

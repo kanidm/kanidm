@@ -29,7 +29,7 @@ test("loading, then authenticated", async ({ page, api }) => {
 
   resolve();
   await expectSignedIn(page);
-  await expect(page).toHaveTitle("Applications – Example");
+  await expect(page).toHaveTitle("Applications – \u2068Example\u2069");
 });
 
 test("privileges", async ({ page, api }) => {

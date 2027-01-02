@@ -28,7 +28,7 @@ test("navigation", async ({ page }) => {
   await expect(page).toHaveURL("/ui/credentials");
   await expect(heading(page)).toHaveText("Credentials");
   await expect(heading(page)).toBeFocused();
-  await expect(page).toHaveTitle("Credentials – Example");
+  await expect(page).toHaveTitle("Credentials – \u2068Example\u2069");
 
   await page.reload();
   await expect(heading(page)).toHaveText("Credentials");

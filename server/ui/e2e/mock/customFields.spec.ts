@@ -84,7 +84,7 @@ test.describe("list", () => {
     await expect(page).toHaveURL("/ui/custom-fields");
     await expect(heading(page)).toHaveText("Custom fields");
     await expect(heading(page)).toBeFocused();
-    await expect(page).toHaveTitle("Custom fields – Example");
+    await expect(page).toHaveTitle("Custom fields – \u2068Example\u2069");
     await expect(main(page)).toContainText("Extra details to keep about people.");
     await expect(page.getByRole("columnheader")).toHaveText(["Name", WHO, "On their own profile"]);
     // By what shows as the link, which is not always the name.
@@ -592,7 +592,7 @@ test.describe("field", () => {
   test("details", async ({ page }) => {
     await page.goto(PATH);
     await expect(heading(page)).toHaveText("Job title");
-    await expect(page).toHaveTitle("Job title – Example");
+    await expect(page).toHaveTitle("Job title – \u2068Example\u2069");
     await expect(main(page).getByText("Text field", { exact: true })).toBeVisible();
     await expect(main(page).getByText("ext_job_title", { exact: true })).toHaveCount(2);
     await expect(page.getByText(NOTE, { exact: true })).toBeVisible();

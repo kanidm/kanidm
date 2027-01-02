@@ -1,6 +1,7 @@
 import type { Page, Request, Route } from "@playwright/test";
 import * as v from "valibot";
 import { expect, test as base } from "../test.ts";
+import { MockBranding } from "./branding.ts";
 import { INTENT_CODE, MockCredentials } from "./credentials.ts";
 import { MockDirectory, WIKI } from "./directory.ts";
 import { HERE, MockSessions } from "./sessions.ts";
@@ -444,7 +445,8 @@ const isProfileChange = (request: Request) =>
 /** The parts of the HTTP API that the client uses. Assign to a member to change its behaviour. */
 export class MockApi {
   session = json(ALICE);
-  site = json(SITE);
+  readonly branding = new MockBranding(json);
+  site: Handler = (route) => json({ ...SITE, ...this.branding.site })(route);
   applications = json([
     application("wiki", "Wiki"),
     application("forgejo", "Forgejo", true),
@@ -510,7 +512,9 @@ export class MockApi {
       if (pathname === `/scim/v1/Person/${ALICE.uuid}` || isProfileChange(request)) {
         return this.profile.handle(this.isUnlocked)(route);
       }
-      const answer = this.directory.handle(request, this.isUnlocked);
+      const answer =
+        this.branding.handle(request, this.isUnlocked) ??
+        this.directory.handle(request, this.isUnlocked);
       if (answer) {
         return answer(route);
       }

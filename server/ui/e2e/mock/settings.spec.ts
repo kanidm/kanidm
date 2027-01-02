@@ -64,7 +64,7 @@ test("turn sign-in with an email address on and off", async ({ page, api }) => {
   await navigation(page).last().click();
   await expect(page).toHaveURL(PATH);
   await expect(heading(page)).toHaveText("Settings");
-  await expect(page).toHaveTitle("Settings – Example");
+  await expect(page).toHaveTitle("Settings – \u2068Example\u2069");
   await expect(main(page)).toContainText("These apply to everybody who uses this server.");
   await expect(page.getByRole("heading", { level: 2 })).toHaveText("Sign in with an email address");
   await expect(main(page)).toContainText(OFF);

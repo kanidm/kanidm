@@ -48,6 +48,9 @@ const MESSAGES = v.object({
   ),
 });
 
+const BRANDING = v.object({ revision: v.string(), theme: v.unknown() });
+const DOMAIN_UUID = "00000000-0000-0000-0000-ffffff000025";
+
 const APPLIED = v.object({
   applied: v.object({ destination: v.string(), revision: v.string() }),
 });
@@ -344,5 +347,37 @@ export class Accounts {
     await this.#send("POST", "/v1/group", { attrs: { name: [group], member: [username] } });
     await this.#send("POST", `/v1/group/${group}/_attr/class`, ["account_policy"]);
     await this.#send("PUT", `/v1/group/${group}/_attr/privilege_expiry`, [String(seconds)]);
+  }
+
+  /** What is published on this server. */
+  async getBranding() {
+    return v.parse(BRANDING, await this.#send("GET", "/v1/domain/_branding"));
+  }
+
+  /** Publish branding in place of whatever there is. Null resets it. */
+  async publishBranding(theme: object | null): Promise<void> {
+    const { revision } = await this.getBranding();
+    await this.#send("PUT", "/v1/domain/_branding", { base_revision: revision, theme });
+  }
+
+  /** Let a group publish and reset the branding, and change nothing else of the domain. */
+  async delegateBranding(group: string): Promise<void> {
+    const attrs = {
+      class: [
+        "access_control_profile",
+        "access_control_search",
+        "access_control_modify",
+        "access_control_receiver_group",
+        "access_control_target_scope",
+      ],
+      name: [`${group}_access`],
+      description: ["Publish the branding"],
+      acp_receiver_group: [group],
+      acp_targetscope: [JSON.stringify({ eq: ["uuid", DOMAIN_UUID] })],
+      acp_search_attr: ["class", "uuid", "domain_ui_branding"],
+      acp_modify_presentattr: ["domain_ui_branding"],
+      acp_modify_removedattr: ["domain_ui_branding"],
+    };
+    await this.#send("POST", "/v1/raw/create", { entries: [{ attrs }] });
   }
 }

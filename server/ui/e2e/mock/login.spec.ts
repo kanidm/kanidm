@@ -40,7 +40,7 @@ test.beforeEach(({ api }) => {
 test("password and code, with the keyboard only", async ({ page, api }) => {
   await page.goto("/ui/login");
   await expect(heading(page)).toHaveText("Sign in to Example");
-  await expect(page).toHaveTitle("Sign in to Example – Example");
+  await expect(page).toHaveTitle("Sign in to \u2068Example\u2069 – \u2068Example\u2069");
   await expect(username(page)).toHaveAttribute("autocomplete", "username");
   await begin(page);
 
@@ -462,7 +462,7 @@ test("account that is not active", async ({ page, api }) => {
   await begin(page);
   await expect(heading(page)).toHaveText("This account isn't active");
   await expect(heading(page)).toBeFocused();
-  await expect(page).toHaveTitle("This account isn't active – Example");
+  await expect(page).toHaveTitle("This account isn't active – \u2068Example\u2069");
   await expect(page.getByText("It may have expired, or not started yet.")).toBeVisible();
   await button(page, "Use another account").click();
   await expect(username(page)).toBeFocused();

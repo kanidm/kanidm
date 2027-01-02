@@ -9,6 +9,7 @@ import {
   test as base,
   unreachable,
 } from "./api.ts";
+import { Authenticator } from "../authenticator.ts";
 import { NARROW, checkAccessibility } from "./accessibility.ts";
 import { ADMINS, CAROL, DAVE, EVERYBODY, STAFF, person } from "./directory.ts";
 
@@ -308,7 +309,7 @@ test.describe("person", () => {
       "<b>A</b>",
       CAROL.id,
     ]);
-    await expect(page).toHaveTitle("Carol Jones – Example");
+    await expect(page).toHaveTitle("Carol Jones – \u2068Example\u2069");
   });
 
   test("change details", async ({ page, api }) => {
@@ -622,6 +623,49 @@ test.describe("person", () => {
     await unlock(page);
     await expect(toast(page, "You don't have permission to delete this person.")).toBeVisible();
     await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test("unlocking goes on if the page can't load the person meanwhile", async ({ page, api }) => {
+    const authenticator = await Authenticator.create(page);
+    api.login.keyId = await authenticator.addKey();
+    api.login.unlockMethod = "passkey";
+    await authenticator.setPresent(false);
+    api.unlock();
+    await page.goto(PATH);
+    await button(page, "Edit").click();
+    await field(page, "Display name").fill("Caroline");
+
+    const address = new RegExp(`/scim/v1/Person/${CAROL.id}`);
+    let fail = () => {};
+    const isReady = new Promise<void>((resolve) => {
+      fail = resolve;
+    });
+    await page.route(address, async (route) => {
+      await isReady;
+      await json("backend", 500)(route);
+    });
+    api.lock();
+    await page.evaluate(returnToPage);
+    await expect(main(page)).toContainText("Editing has locked again.");
+    await button(page, "Save").click();
+    const unlocking = dialog(page, "Unlock editing");
+    await unlocking.getByRole("button", { name: "Use passkey" }).click();
+    await expect(unlocking.getByRole("status")).toHaveText("Waiting for your passkey…");
+    fail();
+    // The form is gone, but the server has not refused anything.
+    await expect(page.locator("main").getByText("The server couldn't complete")).toBeAttached();
+    await expect(page.locator("main form")).toHaveCount(0);
+    await page.waitForTimeout(300);
+    await expect(unlocking.getByRole("status")).toHaveText("Waiting for your passkey…");
+    await page.unroute(address);
+    // The simulated authenticator only answers requests from after this.
+    await authenticator.setPresent(true);
+    await unlocking.getByRole("button", { name: "Cancel" }).click();
+    await unlocking.getByRole("button", { name: "Use passkey" }).click();
+    await expect(unlocking).toHaveCount(0);
+    await expect(page.getByRole("timer")).toBeVisible();
+    await expect(button(page, "Edit")).toBeVisible();
+    expect(api.directory.changes).toEqual([]);
   });
 
   test("editing that locks while something loads", async ({ page, api }) => {
