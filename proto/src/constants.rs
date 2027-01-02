@@ -110,6 +110,7 @@ pub const ATTR_DOMAIN_LDAP_BASEDN: &str = "domain_ldap_basedn";
 pub const ATTR_DOMAIN_NAME: &str = "domain_name";
 pub const ATTR_DOMAIN_SSID: &str = "domain_ssid";
 pub const ATTR_DOMAIN_TOKEN_KEY: &str = "domain_token_key";
+pub const ATTR_DOMAIN_UI_BRANDING: &str = "domain_ui_branding";
 pub const ATTR_DOMAIN_UUID: &str = "domain_uuid";
 pub const ATTR_DOMAIN: &str = "domain";
 pub const ATTR_DYNGROUP_FILTER: &str = "dyngroup_filter";

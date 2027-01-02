@@ -1189,6 +1189,13 @@ impl QueryServerWriteTransaction<'_> {
             syntax: SyntaxType::Boolean,
             ..Default::default()
         });
+        attrs.push(SchemaAttribute {
+            name: Attribute::DomainUiBranding,
+            uuid: uuid!("c16c3e3b-300a-4ea6-a7cc-e844a91b50c5"),
+            description: "Published visual presentation of the domain's web client".into(),
+            syntax: SyntaxType::PrivateBinary,
+            ..Default::default()
+        });
         classes.extend(scim_outbound::classes());
         oauth2_dcr::extend_classes(&mut classes)?;
         let resource_server = classes
@@ -1223,7 +1230,10 @@ impl QueryServerWriteTransaction<'_> {
                     "compiled schema is missing the domain info class".into(),
                 )
             })?;
-        domain_info.systemmay.push(Attribute::DomainAllowEmailLogin);
+        domain_info.systemmay.extend([
+            Attribute::DomainAllowEmailLogin,
+            Attribute::DomainUiBranding,
+        ]);
         // Only a public client can be served without a client secret.
         let public_client = classes
             .iter_mut()
@@ -1570,6 +1580,21 @@ mod tests {
             assert!(server_txn.initialise_schema_core().is_ok());
             assert!(server_txn.commit().is_ok());
         }
+    }
+
+    #[qs_test]
+    async fn test_branding_compiled_schema(server: &QueryServer) {
+        let mut tx = server.read().await.unwrap();
+        let attr = tx
+            .get_schema()
+            .get_attributes()
+            .get(&Attribute::DomainUiBranding)
+            .unwrap();
+        assert_eq!(attr.syntax, SyntaxType::PrivateBinary);
+        assert!(bool::from(attr.replicated));
+        assert!(!attr.multivalue && !attr.indexed && !attr.unique && !attr.sync_allowed);
+        let domain = tx.internal_search_uuid(UUID_DOMAIN_INFO).unwrap();
+        assert!(!domain.attribute_pres(Attribute::DomainUiBranding));
     }
 
     #[tokio::test]

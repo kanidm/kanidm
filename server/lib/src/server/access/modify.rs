@@ -449,6 +449,7 @@ fn modify_protected_entry_attrs<'a>(classes: &BTreeSet<String>) -> AccessModResu
             Attribute::DomainAllowEasterEggs,
             Attribute::DomainAllowAccountRecovery,
             Attribute::DomainAllowEmailLogin,
+            Attribute::DomainUiBranding,
         ]);
     }
 
