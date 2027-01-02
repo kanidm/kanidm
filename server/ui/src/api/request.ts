@@ -3,6 +3,16 @@ import * as v from "valibot";
 /** No answer from Kanidm. The outcome of a request that makes a change is unknown. */
 export class ServerUnreachableError extends Error {
   override name = "ServerUnreachableError";
+  /** Identifies the request in the server's logs, if the connection was lost after an answer began. */
+  readonly operationId: string | null;
+
+  constructor(
+    message?: string,
+    { cause, operationId = null }: { cause?: unknown; operationId?: string | null } = {},
+  ) {
+    super(message, { cause });
+    this.operationId = operationId;
+  }
 }
 
 /** Kanidm answered with an error. */
@@ -91,6 +101,8 @@ interface RequestOptions {
   hasSecret?: boolean;
   /** Send the request even if the page is closed. */
   keepalive?: boolean;
+  /** How long to wait for the answer, for a request that is large. */
+  timeout?: number;
 }
 
 interface Answer<Data> {
@@ -118,12 +130,18 @@ export async function requestWithOperationId<Schema extends v.GenericSchema>(
   method: Method,
   path: Path,
   schema: Schema,
-  { body, signal, hasSecret = false, keepalive = false }: RequestOptions = {},
+  {
+    body,
+    signal,
+    hasSecret = false,
+    keepalive = false,
+    timeout: wait = TIMEOUT_MS,
+  }: RequestOptions = {},
 ): Promise<Answer<v.InferOutput<Schema>>> {
-  const timeout = AbortSignal.timeout(TIMEOUT_MS);
-  const unreachable = (cause: unknown): never => {
+  const timeout = AbortSignal.timeout(wait);
+  const unreachable = (cause: unknown, id: string | null = null): never => {
     signal?.throwIfAborted();
-    throw new ServerUnreachableError("The server did not answer", { cause });
+    throw new ServerUnreachableError("The server did not answer", { cause, operationId: id });
   };
 
   const isForm = body instanceof FormData;
@@ -140,7 +158,7 @@ export async function requestWithOperationId<Schema extends v.GenericSchema>(
     redirect: "error",
     keepalive,
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  }).catch(unreachable);
+  }).catch((cause: unknown) => unreachable(cause));
 
   // An error is known from here on, even if the connection is lost before the end of the body.
   // Every response from Kanidm has this, so without it the error came from a proxy.
@@ -154,7 +172,7 @@ export async function requestWithOperationId<Schema extends v.GenericSchema>(
     throw new ApiError(response.status, operationId, code, details);
   }
 
-  const text = await response.text().catch(unreachable);
+  const text = await response.text().catch((cause: unknown) => unreachable(cause, operationId));
   try {
     return { data: v.parse(schema, JSON.parse(text)), operationId };
   } catch (cause) {

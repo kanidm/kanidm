@@ -36,6 +36,8 @@ export function useChange<Variables, Result>({
   const unlock = useUnlockEditing();
   const isLocked = !whileLocked && privilege.state !== "active";
   const isShown = useRef(false);
+  // `isPending` only says so once this was rendered again, which is too late for two quick clicks.
+  const isRunning = useRef(false);
   useEffect(() => {
     isShown.current = true;
     return () => {
@@ -61,18 +63,33 @@ export function useChange<Variables, Result>({
       }
     },
     // Other pages show the entry too. Without an answer, the change can have been made as well.
-    onSettled: () => void client.invalidateQueries({ queryKey: ENTRIES_KEY }),
+    onSettled: () => {
+      isRunning.current = false;
+      void client.invalidateQueries({ queryKey: ENTRIES_KEY });
+    },
     gcTime: 0,
   });
   const submit = (variables: Variables) => {
-    if (isPending) {
+    if (isPending || isRunning.current) {
       return;
     }
     if (isLocked) {
       unlock();
     } else {
+      isRunning.current = true;
       mutate(variables);
     }
   };
-  return { isLocked, isPending, error, submit, reset };
+  return {
+    isLocked,
+    isPending,
+    error,
+    submit,
+    // That would also forget a change that is not finished, and what comes of it.
+    reset: () => {
+      if (!isRunning.current) {
+        reset();
+      }
+    },
+  };
 }

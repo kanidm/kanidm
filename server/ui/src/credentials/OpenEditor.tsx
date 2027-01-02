@@ -1,9 +1,8 @@
-import { useBlocker } from "@tanstack/react-router";
-import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { ErrorNote, Note } from "@/layout/Note";
-import { useLeaveGuard } from "@/session/leaveGuard";
+import { useLeaveConfirmation } from "@/session/useLeaveConfirmation";
 import type { CredentialEditor, EditorState } from "./CredentialEditor";
 import { CredentialSections, Requirement, type DialogName } from "./Sections";
 import type { Summary } from "./changes";
@@ -31,14 +30,7 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
   const { status, hasChanges, isUnsure, isSaving, isPreparing, hasUnseenCodes, error } = state;
   const [dialog, setDialog] = useState<DialogName | "discard" | null>(null);
   const close = () => setDialog(null);
-  const blocker = useBlocker({
-    shouldBlockFn: () => hasChanges,
-    enableBeforeUnload: () => hasChanges,
-    withResolver: true,
-  });
-  // Signing out does not change the address, but also ends the editor.
-  const [signOut, setSignOut] = useState<(() => void) | null>(null);
-  useLeaveGuard(hasChanges ? (leave) => setSignOut(() => leave) : null);
+  const leave = useLeaveConfirmation(hasChanges);
   const check = async (button: Element) => {
     await editor.check();
     const next = editor.getState();
@@ -50,25 +42,6 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
     ) {
       // The button goes, but the user can have moved on.
       document.querySelector<HTMLElement>("h1")?.focus();
-    }
-  };
-  const isBlocked = blocker.status === "blocked";
-  const leave = isBlocked ? blocker.proceed : signOut;
-  const settle = useEffectEvent(() => {
-    if (isBlocked) {
-      blocker.reset();
-    }
-  });
-  // Without an editor there is nothing to ask. The router must not wait for an answer.
-  useEffect(() => () => settle(), []);
-  const confirm = () => {
-    setSignOut(null);
-    leave?.();
-  };
-  const stay = () => {
-    setSignOut(null);
-    if (isBlocked) {
-      blocker.reset();
     }
   };
   return (
@@ -128,8 +101,8 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
           description={t("credentials.leaveSaving.description")}
           action={t("credentials.leaveSaving.action")}
           cancel={t("credentials.leaveSaving.stay")}
-          onClose={stay}
-          onConfirm={confirm}
+          onClose={leave.stay}
+          onConfirm={leave.confirm}
         />
       )}
       {(leave || dialog === "discard") && !isSaving && (
@@ -139,8 +112,8 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
           description={t("credentials.discard.description")}
           action={t("credentials.discard.action")}
           cancel={t("credentials.discard.keep")}
-          onClose={leave ? stay : close}
-          onConfirm={leave ? confirm : onDiscard}
+          onClose={leave?.stay ?? close}
+          onConfirm={leave?.confirm ?? onDiscard}
         />
       )}
     </>

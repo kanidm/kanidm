@@ -17,12 +17,14 @@ interface Props<Result> {
   title: string;
   description: string;
   step?: ComponentProps<typeof ChangeDialog>["step"];
+  isLong?: boolean;
   onBack?: ComponentProps<typeof ChangeDialog>["onBack"];
   /** Called in place of the change by a step that only leads to the next one. */
   onNext?: (() => void) | undefined;
   /** What the main button does. */
   action: string;
   isDestructive?: boolean;
+  isCautious?: boolean;
   whileLocked?: Parameters<typeof useChange>[0]["whileLocked"];
   /** Called with what the user has entered by then. */
   change: () => Promise<Result>;
@@ -37,9 +39,10 @@ interface Props<Result> {
   isReady?: ComponentProps<typeof ChangeDialog>["isReady"];
   /**
    * Shown from when an answer is lost, if the user has to know that the change can have been made.
-   * They then can't leave the page before there is an answer. Left out once they do know.
+   * They then can't leave the page before there is an answer.
    */
   unconfirmed?: string | undefined;
+  returnFocus?: ComponentProps<typeof ChangeDialog>["returnFocus"];
   /** Called before the change, which is only made if there is no problem. */
   check?: () => Problems;
   /** The problems that the server had with a field. */

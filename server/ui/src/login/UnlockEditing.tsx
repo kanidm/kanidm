@@ -21,18 +21,19 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { WaitForKey } from "@/components/WaitForKey";
-import { refreshSession } from "@/session/queries";
+import { refreshSession, sessionQuery } from "@/session/queries";
 import { CredentialForm } from "./CredentialForm";
 import { FailureNote } from "./FailureNote";
 import { LoginFlow } from "./LoginFlow";
 import { useLoginState, usePageRestore } from "./useLogin";
 
-type Unlock = (onUnlocked?: () => void) => void;
+type Unlock = (onUnlocked?: () => void) => () => void;
 const UnlockContext = createContext<Unlock | null>(null);
 
 /**
  * Ask the user to unlock editing. The page keeps its state, and must let the user confirm a change
  * again afterwards instead of repeating it. `onUnlocked` can only show something, such as a form.
+ * Returns a function that ends this, for when what the user wanted to do is not possible any more.
  */
 export function useUnlockEditing(): Unlock {
   const unlock = use(UnlockContext);
@@ -40,6 +41,28 @@ export function useUnlockEditing(): Unlock {
     throw new Error("There is no session");
   }
   return unlock;
+}
+
+/**
+ * Once `isOver`, this ends what something inside has asked the user to unlock editing for. That is for
+ * a page on which the user can't do any of it any more. It has to stay there itself.
+ */
+export function UnlockScope({ isOver, children }: { isOver: boolean; children: ReactNode }) {
+  const unlock = useUnlockEditing();
+  const end = useRef<() => void>(undefined);
+  const unlockHere = useCallback<Unlock>(
+    (onUnlocked) => {
+      end.current = unlock(onUnlocked);
+      return end.current;
+    },
+    [unlock],
+  );
+  useEffect(() => {
+    if (isOver) {
+      end.current?.();
+    }
+  }, [isOver]);
+  return <UnlockContext value={unlockHere}>{children}</UnlockContext>;
 }
 
 interface Attempt {
@@ -61,6 +84,7 @@ export function UnlockEditing({
   const [attempt, setAttempt] = useState<Attempt | null>(null);
   const [isOpen, setIsOpen] = useState(false);
   const onUnlocked = useRef<() => void>(undefined);
+  const lastFlow = useRef<LoginFlow>(null);
   // Only a session in this state can be unlocked. The server decides this too.
   const canUnlock = privilege.state === "reauth_required";
   if (isOpen && !canUnlock) {
@@ -71,7 +95,7 @@ export function UnlockEditing({
   const open = useCallback(
     (next?: () => void) => {
       if (!canUnlock || isOpen) {
-        return;
+        return () => undefined;
       }
       const flow = new LoginFlow({
         purpose: "unlock",
@@ -90,8 +114,22 @@ export function UnlockEditing({
       });
       setAttempt({ flow, opener: document.activeElement });
       onUnlocked.current = next;
+      lastFlow.current = flow;
       setIsOpen(true);
       void flow.open();
+      return () => {
+        // The user can have opened it again for something else.
+        if (lastFlow.current !== flow) {
+          return;
+        }
+        lastFlow.current = null;
+        onUnlocked.current = undefined;
+        if (flow.getState().isSending) {
+          // The server may already be unlocking editing.
+          void client.invalidateQueries({ queryKey: sessionQuery.queryKey });
+        }
+        setIsOpen(false);
+      };
     },
     [canUnlock, isOpen, client, uuid],
   );
