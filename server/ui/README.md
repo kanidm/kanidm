@@ -119,6 +119,7 @@ Install the browser once with `pnpm exec playwright install chromium`. Stop `pnp
 | `src/login`          | Signing in, unlocking editing and verifying, and the addresses to return to afterwards  |
 | `src/authorise`      | Signing in to an application, and consent                                               |
 | `src/credentials`    | Preparing changes to credentials, and saving them together                              |
+| `src/branding`       | The name, colours and pictures of the site, where they show, and changing them          |
 | `src/entry`          | The details of a person or group, and changing them                                     |
 | `src/administration` | Lists, members, creating and deleting, and credential reset links                       |
 | `src/account`        | Requesting and recovering an account, and the links in email                            |

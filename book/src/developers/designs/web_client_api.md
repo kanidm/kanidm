@@ -904,6 +904,10 @@ only one rule for a user who loses access while a page is open, which is the sam
 - Nothing checks the access just before a change. The server refuses the change, and the dialog says so. If it matters
   what the user saw, the request names it, with a revision or the exact set, and the server compares that when it makes
   the change.
+- The [branding](#settings) page is the exception to the last two rules. It loads the access again when the user returns
+  or unlocks editing, and confirms nothing until that has succeeded. If the user can't change the branding, an open
+  dialog stays and says so. If they can't view it, the page closes its dialogs, and ends unlocking that it has asked for.
+  It never drops the draft because of that, and shows it again once they can.
 
 This does not hide everything at once. Another answer about the same thing stays until it is loaded again, which happens
 after each change and when the user returns to the page. They have seen it already, so hiding it earlier would add code

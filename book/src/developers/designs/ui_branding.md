@@ -1,7 +1,8 @@
 # UI branding
 
 This is the agreed design for the `andrewreid/kanidm` downstream fork. It extends the
-[web client and HTTP API](web_client_api.md). The settings are not yet available.
+[web client and HTTP API](web_client_api.md). [Customising](../../customising.md#branding-the-web-client) explains the
+settings to operators.
 
 Source references are relative to the repository root at `f9912fc6f95647f84ee379d0e34e0953dcb063f5` on the 1.14 pilot
 line unless marked upstream. The workspace says `1.13.0-dev` (`Cargo.toml:2`). That build targets domain level 18, patch
@@ -750,10 +751,11 @@ editing (`server/ui/src/pages/RevokePage.tsx:14-24`, `server/ui/src/pages/Verify
 
 ## Editing and recovering a theme
 
-Keep the email setting where it is. Add a Branding card with **Preview**, **Edit**, **Publish** and **Reset branding**
-as permitted. Distinguish loading, access denied and request failure from the three states returned by the admin GET
-(`unset`, `ready` and `unavailable`). Say prominently that all published words and pictures are public, even the
-applications artwork.
+Keep the email setting where it is. Add a Branding card that says whether there is branding and links to a separate
+editor at `/ui/settings/branding`. The link is **Set up**, **Change** or **View**, as permitted. The editor has the
+preview, the controls, **Import**, **Export**, **Publish** and **Reset branding**. Distinguish loading, access denied
+and request failure from the three states returned by the admin GET (`unset`, `ready` and `unavailable`). Say
+prominently that all published words and pictures are public, even the applications artwork.
 
 - Pair three colour pickers with labelled hex inputs, live contrast ratios and field errors. Show the site name, an
   upload and remove control per slot, accepted file types, dimensions and remaining budget. Offer centred or split
@@ -762,9 +764,37 @@ applications artwork.
 - Keep drafts in memory. Use inert components and synthetic content to preview both widths and modes. Limit local
   previews to checked, bounded raster data URLs in image elements. No live login, external requests or public draft.
 - Show the complete result, fallback changes and real origin before publishing. Confirm reset with the logo that will
-  return. Keep a draft on validation errors. On expired elevation require reauthentication and fresh access. Clear
-  drafts on logout, account change or lost access. On a lost response report the outcome as unknown and read back before
-  another save. Never retry automatically.
+  return. On a lost response report the outcome as unknown and read back before another save. Never retry automatically.
+- The draft is what the user has made in their own session. Only they discard it, or the answer to this page's own
+  request that publishes just that draft. It also ends with the page: when they confirm leaving it, reload it, sign out
+  or change the account. Nothing about access, the session or any read removes it. The server refuses what the user may
+  not change.
+- Decide what the user can see and do in two functions of `server/ui/src/branding`. `factsOf` says what each answer
+  permits, refuses or leaves unknown, and `accessOf` what follows from that. Only the last answer counts, if it has the
+  value, came without an error, is for the session as it is now and nothing loads it again. Everything else is unknown,
+  and never a refusal. An answer about what the user can administer that doesn't mention the settings is unknown too.
+  - Only send a request if the session, what the user can administer, what they can do with the domain and the branding
+    itself are all known, all of it permits the change and editing is unlocked. Otherwise the dialog says why or what it
+    waits for, and offers to try again after a failure.
+  - Look at this again in the query client just before the request, and not at what the page shows, which can be from a
+    moment before. The client must also still have the branding that the user confirms.
+  - If editing has locked, ask to unlock it. If it has not and the server permits no change, say that the account can't
+    publish or reset the branding here right now. Show the draft without controls, and offer to export or discard it.
+    The server says the same if the elevation has just expired, so this can be wrong for a moment. It ends with the next
+    answer. While that loads again or if it fails, the controls stay as they were, but the page says that it is checking
+    or could not find out, and not that the user can't.
+  - If the server refuses the domain or the branding with `403` or `404`, or says that the user can't view it, say so.
+    Remove what it has sent, end requests for that, and close the dialogs with any file that was only chosen. Keep the
+    draft without showing it, and compare it with a new read once the user can view the branding again. Viewing does not
+    depend on elevation. Without an answer about what the user can administer, nothing is refused.
+- Treat a 5xx on save as an unknown outcome too, except the documented `503` with `"temporarilyunavailable"`, and keep
+  its operation ID visible. The read does not settle that request, which can still take effect. After a lost answer or a
+  409, a successful explicit Load allows a fresh confirmation, subject to access. Another read that takes its place does
+  not. The note about unknown outcomes survives that Load with all operation IDs, and the next confirmation has it too.
+  Leaving or reloading the page ends the note.
+- Take what the page compares and replaces only from reads, never from the answer to a save. Reads keep the whole draft,
+  including one that matches. Any later read that returns different branding, even if a still later read returns the
+  first again, and any change of the draft permanently invalidate an open confirmation.
 - Include export and import in the editor and CLI. Export the complete ready theme from the authenticated GET. Validate
   an import like an edit. In the editor, preview it before publishing. Submit it through PUT with the destination's
   current revision. Verify the resulting revision on each replica. Keep no server-side drafts or history.
