@@ -208,3 +208,61 @@ async fn concurrent_query_capture_waits_for_final_outer_publication() {
     });
     assert_eq!(old_outer.as_str(), "old");
 }
+
+#[qs_test]
+async fn failed_branding_commit_keeps_old_snapshot(server: &QueryServer) {
+    use crate::server::branding::encode_theme;
+    use kanidm_proto::internal::{BrandingFields, BrandingLayout};
+
+    let ct = duration_from_epoch_now();
+    let theme = |layout| {
+        encode_theme(BrandingFields {
+            layout: Some(layout),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let original = theme(BrandingLayout::Centred);
+    let mut tx = server.write(ct).await.unwrap();
+    tx.internal_modify_uuid(
+        UUID_DOMAIN_INFO,
+        &ModifyList::new_purge_and_set(
+            Attribute::DomainUiBranding,
+            Value::PrivateBinary(original.clone()),
+        ),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let before = server
+        .read()
+        .await
+        .unwrap()
+        .domain_info()
+        .branding()
+        .clone();
+
+    let mut tx = server.write(ct).await.unwrap();
+    tx.internal_modify_uuid(
+        UUID_DOMAIN_INFO,
+        &ModifyList::new_purge_and_set(
+            Attribute::DomainUiBranding,
+            Value::PrivateBinary(theme(BrandingLayout::Split)),
+        ),
+    )
+    .unwrap();
+    tx.be_txn
+        .test_execute_batch(
+            "CREATE TEMP TRIGGER reject_branding_flush BEFORE INSERT ON id2entry
+         BEGIN SELECT RAISE(ABORT, 'synthetic branding flush failure'); END;",
+        )
+        .unwrap();
+    assert_eq!(tx.commit(), Err(OperationError::SqliteError));
+    let mut read = server.read().await.unwrap();
+    assert_eq!(read.domain_info().branding(), &before);
+    assert_eq!(
+        read.internal_search_uuid(UUID_DOMAIN_INFO)
+            .unwrap()
+            .get_ava_single_private_binary(Attribute::DomainUiBranding),
+        Some(original.as_slice()),
+    );
+}

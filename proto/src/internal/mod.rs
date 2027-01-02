@@ -15,12 +15,13 @@ use uuid::Uuid;
 
 use num_enum::TryFromPrimitive;
 
+mod branding;
 mod credupdate;
 mod error;
 mod raw;
 mod token;
 
-pub use self::{credupdate::*, error::*, raw::*, token::*};
+pub use self::{branding::*, credupdate::*, error::*, raw::*, token::*};
 
 pub const COOKIE_CSRF_NONCE: &str = "csrf-nonce";
 pub const COOKIE_AUTH_SESSION_ID: &str = "auth-session-id";

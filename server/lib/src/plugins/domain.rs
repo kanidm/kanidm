@@ -13,6 +13,7 @@ use crate::{
     event::{CreateEvent, ModifyEvent},
     plugins::Plugin,
     prelude::*,
+    server::branding,
 };
 
 pub static DOMAIN_LDAP_BASEDN_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -42,9 +43,10 @@ impl Plugin for Domain {
         qs: &mut QueryServerWriteTransaction,
         pre_cand: &[Arc<EntrySealedCommitted>],
         cand: &mut Vec<Entry<EntryInvalid, EntryCommitted>>,
-        _me: &ModifyEvent,
+        me: &ModifyEvent,
     ) -> Result<(), OperationError> {
         Self::apply_manifest_changes(qs, pre_cand, cand)?;
+        Self::validate_branding(qs, &me.ident, pre_cand, cand)?;
         Self::modify_inner(qs, cand)
     }
 
@@ -53,14 +55,48 @@ impl Plugin for Domain {
         qs: &mut QueryServerWriteTransaction,
         pre_cand: &[Arc<EntrySealedCommitted>],
         cand: &mut Vec<Entry<EntryInvalid, EntryCommitted>>,
-        _me: &BatchModifyEvent,
+        me: &BatchModifyEvent,
     ) -> Result<(), OperationError> {
         Self::apply_manifest_changes(qs, pre_cand, cand)?;
+        Self::validate_branding(qs, &me.ident, pre_cand, cand)?;
         Self::modify_inner(qs, cand)
     }
 }
 
 impl Domain {
+    fn validate_branding(
+        qs: &QueryServerWriteTransaction,
+        ident: &Identity,
+        prev: &[Arc<EntrySealedCommitted>],
+        cand: &mut [EntryInvalidCommitted],
+    ) -> Result<(), OperationError> {
+        let attr = Attribute::DomainUiBranding;
+        for (prev, next) in prev.iter().zip(cand) {
+            if prev.get_uuid() != UUID_DOMAIN_INFO {
+                continue;
+            }
+            if prev.get_ava_set(&attr) == next.get_ava_set(&attr) {
+                next.preserve_unchanged_ava(prev, &attr);
+            } else if next.attribute_pres(&attr) {
+                let result = (|| {
+                    branding::check_schema(qs)?;
+                    let bytes = next
+                        .get_ava_single_private_binary(&attr)
+                        .ok_or(OperationError::InvalidValueState)?;
+                    branding::validate_record(bytes)
+                })();
+                if let Err(error) = &result {
+                    security_info!(
+                        caller = %ident.get_uuid(), target = %UUID_DOMAIN_INFO,
+                        replica = %qs.get_server_uuid(), ?error, "Domain branding validation failed"
+                    );
+                }
+                result?;
+            }
+        }
+        Ok(())
+    }
+
     fn apply_manifest_changes(
         qs: &mut QueryServerWriteTransaction,
         prev: &[Arc<EntrySealedCommitted>],

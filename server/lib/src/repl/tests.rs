@@ -6847,3 +6847,446 @@ async fn test_repl_increment_reference_conflicts(server_a: &QueryServer, server_
 // Test change of domain version over incremental.
 //
 // todo when I have domain version migrations working.
+
+fn branding_record(split: bool) -> Vec<u8> {
+    use crate::server::branding::{encode_theme, BrandingImage};
+    use kanidm_proto::internal::{BrandingFields, BrandingLayout, BrandingMediaType};
+
+    encode_theme(BrandingFields {
+        logo: Some(BrandingImage {
+            media_type: BrandingMediaType::Png,
+            data: include_bytes!("../server/branding/fixtures/grey.png").to_vec(),
+        }),
+        layout: Some(if split {
+            BrandingLayout::Split
+        } else {
+            BrandingLayout::Centred
+        }),
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+fn write_branding(tx: &mut QueryServerWriteTransaction<'_>, record: Option<Vec<u8>>) {
+    let attr = Attribute::DomainUiBranding;
+    let change = match record {
+        Some(bytes) => ModifyList::new_purge_and_set(attr, Value::PrivateBinary(bytes)),
+        None => ModifyList::new_purge(attr),
+    };
+    tx.internal_modify_uuid(UUID_DOMAIN_INFO, &change).unwrap();
+}
+
+async fn assert_branding(
+    server: &QueryServer,
+    expected: Option<&[u8]>,
+    state: &str,
+) -> crate::server::branding::BrandingSnapshot {
+    use crate::server::branding::{digest, BrandingSnapshot};
+    let mut tx = server.read().await.unwrap();
+    let entry = tx.internal_search_uuid(UUID_DOMAIN_INFO).unwrap();
+    assert_eq!(
+        entry.get_ava_single_private_binary(Attribute::DomainUiBranding),
+        expected
+    );
+    let snapshot = tx.domain_info().branding();
+    assert_eq!(snapshot.state(), state);
+    assert_eq!(
+        snapshot.revision(),
+        expected.map_or_else(|| "unset".to_string(), digest)
+    );
+    if let BrandingSnapshot::Ready(ready) = snapshot {
+        for (_, image) in ready.theme().images() {
+            assert_eq!(ready.asset(&digest(&image.data)).unwrap().data, image.data);
+        }
+    }
+    snapshot.clone()
+}
+
+#[qs_pair_test]
+async fn test_repl_branding_whole_theme(server_a: &QueryServer, server_b: &QueryServer) {
+    let ct = duration_from_epoch_now();
+    let original = branding_record(false);
+    let different = branding_record(true);
+    let mut writer = server_a.write(ct).await.unwrap();
+    write_branding(&mut writer, Some(original.clone()));
+    writer.commit().unwrap();
+
+    let mut supplier = server_a.read().await.unwrap();
+    let mut consumer = server_b.write(ct).await.unwrap();
+    repl_initialise(&mut supplier, &mut consumer).unwrap();
+    consumer.commit().unwrap();
+    drop(supplier);
+    assert_eq!(
+        assert_branding(server_a, Some(&original), "ready").await,
+        assert_branding(server_b, Some(&original), "ready").await
+    );
+
+    for (round, (reset, a_supplies_first)) in
+        [(false, true), (false, false), (true, true), (true, false)]
+            .into_iter()
+            .enumerate()
+    {
+        let ct = ct + Duration::from_secs(10 * (round as u64 + 1));
+        let mut a = server_a.write(ct).await.unwrap();
+        write_branding(&mut a, Some(different.clone()));
+        let cid_a = *a
+            .internal_search_uuid(UUID_DOMAIN_INFO)
+            .unwrap()
+            .get_changestate()
+            .get_attr_cid(&Attribute::DomainUiBranding)
+            .unwrap();
+        a.commit().unwrap();
+        let mut b = server_b.write(ct).await.unwrap();
+        if reset {
+            write_branding(&mut b, None);
+        } else {
+            write_branding(&mut b, Some(original.clone()));
+        }
+        let cid_b = *b
+            .internal_search_uuid(UUID_DOMAIN_INFO)
+            .unwrap()
+            .get_changestate()
+            .get_attr_cid(&Attribute::DomainUiBranding)
+            .unwrap();
+        b.commit().unwrap();
+        if round != 0 {
+            assert_eq!(cid_a.ts, cid_b.ts);
+        }
+
+        let mut b = server_b.write(ct + Duration::from_secs(1)).await.unwrap();
+        b.internal_modify_uuid(
+            UUID_DOMAIN_INFO,
+            &ModifyList::new_purge_and_set(
+                Attribute::DomainDisplayName,
+                Value::new_utf8(format!("Synthetic site {round}")),
+            ),
+        )
+        .unwrap();
+        b.commit().unwrap();
+        replicate_both_ways(
+            server_a,
+            server_b,
+            a_supplies_first,
+            ct + Duration::from_secs(2),
+        )
+        .await;
+
+        let expected: Option<&[u8]> = match (cid_a > cid_b, reset) {
+            (false, false) => Some(&original),
+            (true, _) => Some(&different),
+            (false, true) => None,
+        };
+        let state = if expected.is_some() { "ready" } else { "unset" };
+        assert_eq!(
+            assert_branding(server_a, expected, state).await,
+            assert_branding(server_b, expected, state).await
+        );
+        let expected_display = format!("Synthetic site {round}");
+        for server in [server_a, server_b] {
+            assert_eq!(
+                server.read().await.unwrap().domain_info().display_name(),
+                expected_display
+            );
+        }
+        // Start the next race from a third known value, so both peers
+        // actually change the attribute and always have equal timestamps.
+        let mut a = server_a.write(ct + Duration::from_secs(3)).await.unwrap();
+        // Reuse the same art with a different, valid surface setting.
+        use crate::server::branding::{encode_theme, BrandingImage};
+        use kanidm_proto::internal::{BrandingFields, BrandingSurface};
+        let starter = encode_theme(BrandingFields::<BrandingImage> {
+            surface: Some(if round % 2 == 0 {
+                BrandingSurface::Plain
+            } else {
+                BrandingSurface::Paper
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+        write_branding(&mut a, Some(starter));
+        a.commit().unwrap();
+        replicate(server_a, server_b, ct + Duration::from_secs(4)).await;
+    }
+}
+
+fn replace_wire_branding(batch: &mut serde_json::Value, replacement: &[u8], expected: &[u8]) {
+    fn replace(
+        value: &mut serde_json::Value,
+        replacement: &[u8],
+        expected: &serde_json::Value,
+    ) -> usize {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(attr) = map.get_mut(ATTR_DOMAIN_UI_BRANDING) {
+                    let bytes = &mut attr["attr"]["E2"][0];
+                    assert_eq!(bytes, expected);
+                    *bytes = serde_json::to_value(replacement).unwrap();
+                    1
+                } else {
+                    map.values_mut()
+                        .map(|value| replace(value, replacement, expected))
+                        .sum()
+                }
+            }
+            serde_json::Value::Array(items) => items
+                .iter_mut()
+                .map(|item| replace(item, replacement, expected))
+                .sum(),
+            _ => 0,
+        }
+    }
+    assert_eq!(
+        replace(batch, replacement, &serde_json::to_value(expected).unwrap()),
+        1
+    );
+}
+
+#[qs_pair_test]
+async fn test_repl_branding_invalid_is_local_to_presentation(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    use crate::server::branding::MAX_BRANDING_RECORD;
+
+    let ct = duration_from_epoch_now();
+    let first = branding_record(false);
+    let second = branding_record(true);
+    for (round, invalid) in [
+        vec![0xff],
+        vec![0x82, 2, 0xff],
+        vec![0; MAX_BRANDING_RECORD + 1],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ct = ct + Duration::from_secs(10 * round as u64);
+        let person = Uuid::new_v4();
+        let session_id = Uuid::new_v4();
+        let credential = |password| {
+            Credential::new_password_only(
+                &CryptoPolicy::minimum(),
+                password,
+                OffsetDateTime::UNIX_EPOCH + ct,
+            )
+            .unwrap()
+        };
+        let original = credential("synthetic example one");
+        let replacement = credential("synthetic example two");
+        let mut a = server_a.write(ct).await.unwrap();
+        write_branding(&mut a, Some(first.clone()));
+        a.internal_create(vec![entry_init!(
+            (Attribute::Class, EntryClass::Object.to_value()),
+            (Attribute::Class, EntryClass::Account.to_value()),
+            (Attribute::Class, EntryClass::Person.to_value()),
+            (Attribute::Uuid, Value::Uuid(person)),
+            (
+                Attribute::Name,
+                Value::new_iname(&format!("synthetic{round}"))
+            ),
+            (
+                Attribute::DisplayName,
+                Value::new_utf8s("Synthetic test account")
+            ),
+            (
+                Attribute::PrimaryCredential,
+                Value::Cred("primary".into(), original.clone())
+            ),
+            (
+                Attribute::UserAuthTokenSession,
+                Value::Session(
+                    session_id,
+                    Session {
+                        label: "synthetic".into(),
+                        state: SessionState::NeverExpires,
+                        issued_at: OffsetDateTime::UNIX_EPOCH + ct,
+                        issued_by: IdentityId::User(person),
+                        cred_id: original.uuid,
+                        scope: SessionScope::ReadOnly,
+                        type_: AuthType::Password,
+                        ext_metadata: Default::default(),
+                    }
+                )
+            )
+        )])
+        .unwrap();
+        a.commit().unwrap();
+        {
+            let mut a = server_a.read().await.unwrap();
+            let mut b = server_b.write(ct).await.unwrap();
+            repl_initialise(&mut a, &mut b).unwrap();
+            b.commit().unwrap();
+        }
+        assert_branding(server_b, Some(&first), "ready").await;
+
+        let mut a = server_a.write(ct + Duration::from_secs(1)).await.unwrap();
+        write_branding(&mut a, Some(second.clone()));
+        a.internal_modify_uuid(
+            person,
+            &ModifyList::new_list(vec![
+                Modify::Removed(
+                    Attribute::UserAuthTokenSession,
+                    PartialValue::Refer(session_id),
+                ),
+                Modify::Purged(Attribute::PrimaryCredential),
+                Modify::Present(
+                    Attribute::PrimaryCredential,
+                    Value::Cred("primary".into(), replacement.clone()),
+                ),
+            ]),
+        )
+        .unwrap();
+        a.commit().unwrap();
+
+        for refresh in [false, true] {
+            let mut b = server_b.write(ct + Duration::from_secs(2)).await.unwrap();
+            let mut a = server_a.read().await.unwrap();
+            if refresh {
+                let mut wire = serde_json::to_value(a.supplier_provide_refresh().unwrap()).unwrap();
+                replace_wire_branding(&mut wire, &invalid, &second);
+                b.consumer_apply_refresh(serde_json::from_value(wire).unwrap())
+                    .unwrap();
+            } else {
+                let batch = a
+                    .supplier_provide_changes(b.consumer_get_state().unwrap())
+                    .unwrap();
+                let mut wire = serde_json::to_value(batch).unwrap();
+                replace_wire_branding(&mut wire, &invalid, &second);
+                b.consumer_apply_changes(serde_json::from_value(wire).unwrap())
+                    .unwrap();
+            }
+            b.commit().unwrap();
+            drop(a);
+            assert_branding(server_b, Some(&invalid), "unavailable").await;
+
+            let mut b = server_b.read().await.unwrap();
+            let account = b.internal_search_uuid(person).unwrap();
+            assert_eq!(
+                account
+                    .get_ava_set(Attribute::PrimaryCredential)
+                    .unwrap()
+                    .to_value_iter()
+                    .next()
+                    .and_then(|value| match value {
+                        Value::Cred(_, credential) => Some(credential.uuid),
+                        _ => None,
+                    }),
+                Some(replacement.uuid)
+            );
+            assert!(matches!(
+                account
+                    .get_ava_as_session_map(Attribute::UserAuthTokenSession)
+                    .unwrap()[&session_id]
+                    .state,
+                SessionState::RevokedAt(_)
+            ));
+            let mut backup = Vec::new();
+            b.get_be_txn()
+                .backup(&mut backup, BackupCompression::NoCompression)
+                .unwrap();
+            drop(b);
+            let schema = Schema::new().unwrap();
+            let indexes = schema.write().reload_idxmeta();
+            let be =
+                Backend::new(BackendConfig::new_test("branding_restore"), indexes, false).unwrap();
+            {
+                let mut tx = be.write().unwrap();
+                tx.restore(backup.as_slice(), BackupCompression::NoCompression)
+                    .unwrap();
+                tx.commit().unwrap();
+            }
+            let restored =
+                QueryServer::new(be, schema, "example.com".to_owned(), Duration::ZERO).unwrap();
+            restored
+                .initialise_helper(ct + Duration::from_secs(3), DOMAIN_LEVEL_1_14)
+                .await
+                .unwrap();
+            assert_branding(&restored, Some(&invalid), "unavailable").await;
+            let mut tx = restored.write(ct + Duration::from_secs(4)).await.unwrap();
+            tx.internal_modify_uuid(
+                UUID_DOMAIN_INFO,
+                &ModifyList::new_purge_and_set(
+                    Attribute::DomainDisplayName,
+                    Value::new_utf8s("Synthetic restored site"),
+                ),
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            assert_branding(&restored, Some(&invalid), "unavailable").await;
+            let mut tx = restored.write(ct + Duration::from_secs(5)).await.unwrap();
+            write_branding(&mut tx, None);
+            tx.commit().unwrap();
+            assert_branding(&restored, None, "unset").await;
+        }
+    }
+}
+
+#[qs_pair_test]
+async fn test_repl_branding_cap_cost(server_a: &QueryServer, server_b: &QueryServer) {
+    use crate::server::branding::{encode_theme, BrandingImage, MAX_BRANDING_RECORD};
+    use kanidm_proto::internal::{BrandingFields, BrandingMediaType};
+    use std::time::Instant;
+
+    // Empty consecutive IDAT chunks are legal and do not affect pixels. Use
+    // them to reach the exact aggregate limit with no external artwork.
+    const SLOT: usize = 192 * 1024;
+    const EMPTY_IDAT: &[u8] = &[0, 0, 0, 0, b'I', b'D', b'A', b'T', 0x35, 0xaf, 0x06, 0x1e];
+    let mut data = (1..=512)
+        .find_map(|width| {
+            let pixels: Vec<_> = (0..width).map(|i| ((i * 79 + i / 7) % 256) as u8).collect();
+            let png =
+                lodepng::encode_memory(&pixels, width, 1, lodepng::ColorType::GREY, 8).unwrap();
+            (SLOT - png.len())
+                .is_multiple_of(EMPTY_IDAT.len())
+                .then_some(png)
+        })
+        .unwrap();
+    let end = data.split_off(data.len() - 12);
+    while data.len() + end.len() < SLOT {
+        data.extend_from_slice(EMPTY_IDAT);
+    }
+    data.extend_from_slice(&end);
+    assert_eq!(data.len(), SLOT);
+    let image = BrandingImage {
+        media_type: BrandingMediaType::Png,
+        data,
+    };
+    let record = encode_theme(BrandingFields {
+        sign_in: Some(image.clone()),
+        sign_in_compact: Some(image.clone()),
+        help: Some(image.clone()),
+        signed_out: Some(image),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(record.len() <= MAX_BRANDING_RECORD);
+    let ct = duration_from_epoch_now();
+
+    let started = Instant::now();
+    let mut a = server_a.write(ct).await.unwrap();
+    write_branding(&mut a, Some(record.clone()));
+    a.commit().unwrap();
+    let write = started.elapsed();
+
+    let started = Instant::now();
+    let mut a = server_a.read().await.unwrap();
+    let refresh = a.supplier_provide_refresh().unwrap();
+    let refresh_json = serde_json::to_vec(&refresh).unwrap();
+    let mut b = server_b.write(ct).await.unwrap();
+    b.consumer_apply_refresh(serde_json::from_slice(&refresh_json).unwrap())
+        .unwrap();
+    b.commit().unwrap();
+    let refresh = started.elapsed();
+
+    let started = Instant::now();
+    let mut backup = Vec::new();
+    a.get_be_txn()
+        .backup(&mut backup, BackupCompression::NoCompression)
+        .unwrap();
+    let backup_elapsed = started.elapsed();
+    drop(a);
+    assert_branding(server_b, Some(&record), "ready").await;
+    eprintln!(
+        "branding cap: {} image bytes, {} record bytes, {} refresh JSON bytes, {} backup bytes, write {:?}, refresh {:?}, backup {:?}",
+        4 * SLOT, record.len(), refresh_json.len(), backup.len(), write, refresh, backup_elapsed
+    );
+}

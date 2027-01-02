@@ -1384,7 +1384,11 @@ impl IdlSqliteWriteTransaction {
             )
             .map_err(sqlite_error)?;
 
-        trace!(?id_sqlite_entry);
+        trace!(
+            id = id_sqlite_entry.id,
+            bytes = id_sqlite_entry.data.len(),
+            "Quarantine entry"
+        );
 
         self.get_conn()?
             .execute(
@@ -1421,7 +1425,11 @@ impl IdlSqliteWriteTransaction {
             )
             .map_err(sqlite_error)?;
 
-        trace!(?id_sqlite_entry);
+        trace!(
+            id = id_sqlite_entry.id,
+            bytes = id_sqlite_entry.data.len(),
+            "Restore quarantined entry"
+        );
 
         self.get_conn()?
             .execute(
@@ -2022,7 +2030,7 @@ impl IdlSqlite {
 #[cfg(test)]
 mod tests {
     use crate::be::{
-        idl_sqlite::{IdlSqlite, IdlSqliteTransaction},
+        idl_sqlite::{IdRawEntry, IdlSqlite, IdlSqliteTransaction},
         BackendConfig,
     };
 
@@ -2034,5 +2042,40 @@ mod tests {
         let be_w = be.write().unwrap();
         let r = be_w.verify();
         assert!(r.is_empty());
+    }
+
+    #[test]
+    fn test_branding_quarantine_and_restore_trace_redacts_value() {
+        let config = BackendConfig::new_test("main");
+        let backend = IdlSqlite::new(&config, false).unwrap();
+        let tx = backend.write().unwrap();
+        tx.setup().unwrap();
+        // The quarantine path moves opaque entry bytes.
+        let data = br#"{"domain_ui_branding":{"E2":[[234,159,201]]}}"#;
+        tx.write_identries_raw(std::iter::once(IdRawEntry {
+            id: 42,
+            data: data.to_vec(),
+        }))
+        .unwrap();
+
+        let trace_file = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(trace_file.reopen().unwrap())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tx.quarantine_entry(42).unwrap();
+            tx.restore_quarantined(42).unwrap();
+        });
+
+        let trace = std::fs::read_to_string(trace_file.path()).unwrap();
+        for label in ["Quarantine entry", "Restore quarantined entry"] {
+            let event = trace.lines().find(|line| line.contains(label)).unwrap();
+            assert!(event.contains("id=42"));
+            assert!(event.contains(&format!("bytes={}", data.len())));
+        }
+        assert!(!trace.contains("domain_ui_branding"));
+        assert!(!trace.contains(&format!("{:?}", data.as_slice())));
     }
 }

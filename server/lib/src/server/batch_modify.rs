@@ -181,6 +181,9 @@ impl QueryServerWriteTransaction<'_> {
             e
         })?;
 
+        let branding_changed =
+            self.record_branding_change(&me.ident, "batch_modify", &pre_candidates, &norm_cand);
+
         // We have finished all plugs and now have a successful operation - flag if
         // schema or acp requires reload. Remember, this is a modify, so we need to check
         // pre and post cands.
@@ -296,7 +299,9 @@ impl QueryServerWriteTransaction<'_> {
         );
 
         // return
-        if me.ident.is_internal() {
+        if branding_changed {
+            trace!("Branding modification prepared");
+        } else if me.ident.is_internal() {
             trace!("Modify operation success");
         } else {
             admin_info!("Modify operation success");

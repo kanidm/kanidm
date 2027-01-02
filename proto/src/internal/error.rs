@@ -1,4 +1,4 @@
-use super::credupdate::PasswordFeedback;
+use super::{credupdate::PasswordFeedback, BrandingField, BrandingReason};
 use crate::attribute::Attribute;
 use serde::{Deserialize, Serialize};
 use std::fmt::{Display, Formatter};
@@ -90,6 +90,10 @@ pub enum OperationError {
     InvalidDbState,
     InvalidCacheState,
     InvalidValueState,
+    InvalidBranding {
+        field: BrandingField,
+        reason: BrandingReason,
+    },
     InvalidEntryId,
     InvalidRequestState,
     InvalidSyncState,
@@ -429,7 +433,7 @@ impl OperationError {
             Self::DuplicateKey => Some("The submitted key already exists.".into()),
             Self::InvalidDbState => None,
             Self::InvalidCacheState => None,
-            Self::InvalidValueState => None,
+            Self::InvalidValueState | Self::InvalidBranding { .. } => None,
             Self::InvalidEntryId => None,
             Self::InvalidRequestState => None,
             Self::InvalidSyncState => None,

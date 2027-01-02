@@ -25,6 +25,7 @@ test = []                   # Enable this for cross-package test features.
 
 [dependencies]
 base64 = { workspace = true }
+bytes = { workspace = true }
 base64urlsafedata = { workspace = true }
 bitflags = { workspace = true }
 compact_jwt = { workspace = true }
@@ -86,6 +87,8 @@ image = { workspace = true, default-features = false, features = [
 ] }
 svg = { workspace = true }
 flate2 = "1.1.9"
+# Version 1 branding headings use the Unicode 16.0 categories in this release.
+unicode-general-category = "=1.1.0"
 
 # because windows really can't build without the bundled one
 [target.'cfg(target_family = "windows")'.dependencies]
@@ -100,6 +103,7 @@ hyper-util = { workspace = true }
 kanidmd_lib_macros = { workspace = true }
 reqwest = { workspace = true }
 tempfile = { workspace = true }
+tracing-subscriber = { workspace = true }
 time = { workspace = true, features = ["parsing"] }
 tokio = { workspace = true, features = ["io-util", "macros"] }
 tokio-rustls = { workspace = true }

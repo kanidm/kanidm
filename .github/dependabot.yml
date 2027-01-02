@@ -19,6 +19,9 @@ updates:
       time: "06:00"
       timezone: Australia/Brisbane
     open-pull-requests-limit: 99
+    ignore:
+      # Version 1 branding headings pin the Unicode 16.0 category table.
+      - dependency-name: "unicode-general-category"
     groups:
       all: # group all the things
         patterns:
@@ -96,6 +99,9 @@ updates:
       time: "06:00"
       timezone: Australia/Brisbane
     open-pull-requests-limit: 99
+    ignore:
+      # Version 1 branding headings pin the Unicode 16.0 category table.
+      - dependency-name: "unicode-general-category"
     groups:
       all: # group all the things
         patterns:

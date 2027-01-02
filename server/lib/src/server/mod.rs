@@ -62,6 +62,7 @@ pub(crate) mod access;
 pub mod administration;
 pub mod assert;
 pub mod batch_modify;
+pub mod branding;
 pub mod create;
 pub mod delete;
 pub mod identity;
@@ -99,6 +100,7 @@ pub struct DomainInfo {
     pub(crate) d_allow_easter_eggs: bool,
     pub(crate) d_allow_account_recovery: bool,
     pub(crate) d_allow_email_login: bool,
+    d_branding: branding::BrandingSnapshot,
     // In future this should be image reference instead of the image itself.
     d_image: Option<ImageValue>,
 
@@ -140,6 +142,10 @@ impl DomainInfo {
         self.d_allow_email_login
     }
 
+    pub fn branding(&self) -> &branding::BrandingSnapshot {
+        &self.d_branding
+    }
+
     pub fn allow_account_signup(&self) -> bool {
         self.feature_config.account_signup.enabled
     }
@@ -157,6 +163,7 @@ impl DomainInfo {
             d_allow_easter_eggs: false,
             d_allow_account_recovery: false,
             d_allow_email_login: false,
+            d_branding: branding::BrandingSnapshot::default(),
             d_image: None,
             feature_config: FeatureConfig::default(),
         })
@@ -192,6 +199,7 @@ pub struct QueryServer {
     oauth2_dcr_test_fixture: bool,
     phase: Arc<CowCell<ServerPhase>>,
     pub(crate) d_info: Arc<CowCell<DomainInfo>>,
+    branding_diagnostics: Arc<branding::BrandingDiagnostics>,
     system_config: Arc<CowCell<SystemConfig>>,
     be: Backend,
     schema: Arc<Schema>,
@@ -276,6 +284,8 @@ pub struct QueryServerWriteTransaction<'a> {
     scim_outbound_invalidate: Option<&'a scim_outbound::Invalidate>,
     // The outbound SCIM writer only recorded its own progress, so it needs no wake-up.
     scim_outbound_status_only: bool,
+    branding_changes: Vec<branding::BrandingChange>,
+    branding_diagnostics: &'a branding::BrandingDiagnostics,
     // We store a set of flags that indicate we need a reload of
     // schema or acp, which is tested by checking the classes of the
     // changing content.
@@ -2174,6 +2184,7 @@ impl QueryServer {
             d_allow_easter_eggs: false,
             d_allow_account_recovery: false,
             d_allow_email_login: false,
+            d_branding: branding::BrandingSnapshot::default(),
             d_image: None,
             feature_config: FeatureConfig::default(),
         }));
@@ -2211,6 +2222,7 @@ impl QueryServer {
             oauth2_dcr_test_fixture: _oauth2_dcr_test_fixture,
             phase,
             d_info,
+            branding_diagnostics: Arc::default(),
             system_config,
             be,
             schema: Arc::new(schema),
@@ -2467,6 +2479,8 @@ impl QueryServer {
             scim_outbound_wake: &self.scim_outbound_wake,
             scim_outbound_invalidate: self.scim_outbound_invalidate.as_deref(),
             scim_outbound_status_only: false,
+            branding_changes: Vec::new(),
+            branding_diagnostics: &self.branding_diagnostics,
             txn_name_to_uuid: Default::default(),
         };
         txn.be_txn.check_ready()?;
@@ -3195,7 +3209,15 @@ impl<'a> QueryServerWriteTransaction<'a> {
 
         let domain_uuid = self.be_txn.get_db_d_uuid()?;
 
+        let replica = self.get_server_uuid();
         let mut_d_info = self.d_info.get_mut();
+        mut_d_info.d_branding = mut_d_info.d_branding.reload(
+            domain_entry.get_ava_set(Attribute::DomainUiBranding),
+            mut_d_info.d_uuid == domain_uuid,
+            domain_uuid,
+            replica,
+            self.branding_diagnostics,
+        );
         mut_d_info.d_ldap_allow_unix_pw_bind = domain_ldap_allow_unix_pw_bind;
         if mut_d_info.d_uuid != domain_uuid {
             admin_warn!(
@@ -3579,6 +3601,8 @@ impl<'a> PreparedQueryServerWriteTransaction<'a> {
             scim_outbound_wake,
             scim_outbound_invalidate: _,
             scim_outbound_status_only,
+            branding_changes,
+            branding_diagnostics: _,
         } = self.0;
         debug_assert!(!committed);
 
@@ -3591,18 +3615,24 @@ impl<'a> PreparedQueryServerWriteTransaction<'a> {
             resolve_filter_cache_write.clear();
         }
         // All fallible RUV/dirty-cache writes happen before the publication gate.
-        be_txn.prepare()?.commit_with(move || {
-            cid.commit();
-            resolve_filter_cache_write.commit();
-            schema.commit();
-            d_info.commit();
-            system_config.commit();
-            phase.commit();
-            dyngroup_cache.commit();
-            key_providers.commit();
-            accesscontrols.commit();
-            publish_outer();
-        })?;
+        let result = be_txn.prepare().and_then(|prepared| {
+            prepared.commit_with(move || {
+                cid.commit();
+                resolve_filter_cache_write.commit();
+                schema.commit();
+                d_info.commit();
+                system_config.commit();
+                phase.commit();
+                dyngroup_cache.commit();
+                key_providers.commit();
+                accesscontrols.commit();
+                publish_outer();
+            })
+        });
+        for change in branding_changes {
+            change.finish(result.is_ok());
+        }
+        result?;
         // Keep both permits until the complete outer publication has finished.
         drop(_db_ticket);
         drop(_write_ticket);

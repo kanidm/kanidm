@@ -1191,7 +1191,7 @@ impl QueryServerWriteTransaction<'_> {
         });
         attrs.push(SchemaAttribute {
             name: Attribute::DomainUiBranding,
-            uuid: uuid!("c16c3e3b-300a-4ea6-a7cc-e844a91b50c5"),
+            uuid: UUID_SCHEMA_ATTR_DOMAIN_UI_BRANDING,
             description: "Published visual presentation of the domain's web client".into(),
             syntax: SyntaxType::PrivateBinary,
             ..Default::default()

@@ -9,9 +9,18 @@ use kanidm_proto::scim_v1::server::ScimBinary;
 use smolset::SmolSet;
 use std::collections::{btree_map::Entry as BTreeEntry, BTreeMap};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ValueSetPrivateBinary {
     set: SmolSet<[Vec<u8>; 1]>,
+}
+
+impl std::fmt::Debug for ValueSetPrivateBinary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValueSetPrivateBinary")
+            .field("count", &self.set.len())
+            .field("bytes", &self.set.iter().map(Vec::len).sum::<usize>())
+            .finish()
+    }
 }
 
 impl ValueSetPrivateBinary {

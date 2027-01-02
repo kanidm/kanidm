@@ -273,9 +273,13 @@ and wrapping across platforms and require another setting and set of previews.
 #### When to show the split
 
 Only the username step of `/ui/login` can show the split. In the centred layout keep the large logo above the card. In
-the split layout use the selected illustration in place of the large logo. If that illustration is absent or fails, show
-the large logo at its normal size in the illustration's place, using the [usual fallback order](#theme-fields). Never
-show both.
+the split layout show the selected illustration in place of the large logo. Never show both.
+
+If the illustration is absent or fails, remove its surface, decoration and rule. Fill that space with the same `panel`
+colour as the sign-in surround, or the stock hero background without a palette. Show the large logo there at its normal
+size, following the [usual order and plate rules](#theme-fields). Use the
+[public logo text colours](#one-palette-in-both-modes) for failed images and the site name. The example ivory lettering
+would disappear against the paper surface.
 
 Centre method selection, password, codes, security keys, blocked and leaving messages and all sign-in errors under the
 large logo (the shield in the study). Keep OAuth2 sign-in, consent and public error pages centred under that logo
@@ -332,10 +336,10 @@ user interpolation language.
 
 #### Drawing the art
 
-For both modes use a solid `#FFFFFF` illustration area with a `#D9DEEA` decorative rule for plain, or `#FFF7E3` with a
-`#B58F47` rule for paper. Confine the client-drawn paper effect and rosette to decorative margins. Keep the base behind
-the art solid. An opaque crest keeps its own background. Transparent mascots reveal the chosen base. Never put texture
-behind text or controls.
+Apply the illustration surface only when showing the art. In both modes use a solid `#FFFFFF` area with a `#D9DEEA`
+decorative rule for plain, or `#FFF7E3` with a `#B58F47` rule for paper. Confine the client-drawn paper effect and
+rosette to decorative margins. Keep the base behind the art solid. An opaque crest keeps its own background. Transparent
+mascots reveal the chosen base. Never put texture behind text or controls.
 
 Prepare fades, glows and intentional crops in the art itself. Fit the complete export into a bounded box outside the
 form. Keep it decorative and non-interactive. Collapse it first on short screens. Never stretch a small logo into a full
@@ -348,7 +352,8 @@ Reject unknown fields, duplicate keys, unsupported formats and ill-typed or empt
 `"welcome": {}`, which selects the standard greeting. For the optional welcome heading allow only Unicode letters,
 marks, decimal digits, ASCII spaces and the punctuation `.,!?'’&():-`. Require at least one letter or digit, no
 surrounding spaces and the length limits above. Reject all bidi controls. No substitutions or links. Ignore an invalid
-welcome heading in the client and use the packaged greeting.
+welcome heading in the client and use the packaged greeting. Version 1 uses Unicode 16.0 and rejects default-ignorable
+code points.
 
 The existing UTF-8 attribute checks ASCII controls, including tabs and line breaks
 (`server/lib/src/valueset/utf8.rs:164-167`, `server/lib/src/value.rs:108-124` and `:2627-2647`). Leave it and the API
@@ -378,7 +383,10 @@ Never treat these strings as HTML, Markdown or translation keys.
   image, or VP8X (alpha flag only), ALPH and VP8 in order. Verify RIFF and chunk sizes, padding, canvas and frame
   dimensions and exact end of file. The existing validator constructs a decoder and sets limits
   (`server/lib/src/valueset/image/mod.rs:181-204`). Budget new server work for the container checks, bounded pixel
-  decode, malformed and animated fixtures and fuzz tests. Reuse the installed decoder (`server/lib/Cargo.toml:81-87`).
+  decode and malformed and animated fixtures. Reuse the installed decoder (`server/lib/Cargo.toml:81-87`).
+  Raw alpha data is exactly one byte per pixel. The locked decoder verifies the VP8 and compressed alpha streams.
+  Version 1 accepts unused bytes inside decoder-validated VP8 and compressed ALPH chunks. Those bytes are stored as
+  supplied, included in the digest and served publicly as part of the image.
 
 **Does the study fit?** A local size trial resized the four 1254 × 1254 masters to 1024 × 1024. The source PNGs contain
 C2PA `caBX` chunks. Keep the originals outside Kanidm. Strip metadata when preparing WebP copies. These are rounded KiB
@@ -455,6 +463,12 @@ snapshot when the bytes have the same digest, including a known unavailable resu
 and domain. Do not cache fallback names, legacy images or other domain fields in it. Reload those as usual. A changed
 revision, removal or cold start must build the corresponding state.
 
+The decoder processes at most one image at a time inside the write transaction. Image sides are capped at 1024 pixels
+and input at 256 KiB per image, with smaller limits for marks. PNG inflation is capped at about 8 MiB for scanlines
+and filters. For compressed WebP alpha, the pixel buffers, VP8 planes, alpha scratch and Huffman tables put the
+estimated transient peak of roughly 50–70 MB. This is a calculation from the decoder's allocations, with no peak measurement
+or enforced limit on total decoder memory. Huffman-table allocations depend on the compressed contents.
+
 **Keep a broken theme local to presentation.** The domain travels in the metadata batch. Propagating a branding error
 from `reload_domain_info` would abort unrelated updates, including credential changes and revocations
 (`server/lib/src/repl/consumer.rs:576-592` and `:932-943`). `PrivateBinary` accepts opaque contents
@@ -469,6 +483,8 @@ and return non-cacheable 404s for the rejected assets. Expose an unavailable sta
 editors. Never repair the entry automatically. A valid replacement or reset restores normal operation.
 
 A theme content failure must never abort incremental replication, refresh, restore, startup or another domain change.
+The pixel decode boundary catches unwinding panics and treats the image as invalid, so stored records take the same
+unbranded fallback. Process-aborting failures, including exhaustion of memory, cannot be caught by this boundary.
 This fallback applies only within a structurally valid binary attribute. Preserve existing database, schema, domain and
 transport error handling. Oversized replication frames remain a separate operational risk.
 
@@ -809,21 +825,33 @@ bytes without displaying a theme or reporting an error.
    byte strings and the maximum image set fits the record cap. Pin accepted and rejected fixtures and their digests.
    Check unchanged revision reuse, redacted debug output, PNG metadata removal before hashing, interlace, indexed
    transparency, greyscale, malformed chunks, APNG and trailers. Test the WebP container and bounded decode, including
-   alpha, animation and malformed files. Fuzz both decoders. Test the individual and combined budgets and both contrast
-   inequalities at and around the threshold.
+   alpha, animation and malformed files. Run deterministic mutations of PNG filter bytes and scanline lengths and of
+   the WebP VP8 and compressed ALPH payloads, keeping the outer framing valid so the samples reach the codecs.
+   Coverage-guided fuzzing was not performed. Test the individual and combined budgets and both contrast inequalities
+   at and around the threshold.
+
+   The compressed-alpha fixtures use a synthetic 32 × 32 RGBA PNG with RGB (160, 120, 80) and alpha alternating
+   between 224 and 32 in 8 × 8 squares, with 224 in the top-left corner. Encode it with `cwebp` 1.6.0 using
+   `-q 80 -alpha_q 100 -alpha_method 1 -metadata none`. The accepted trailing-byte variant appends eight
+   `0xa5` bytes to ALPH. The rejected variant keeps only the first two ALPH bytes. Both variants update the ALPH
+   and RIFF sizes and preserve the VP8 chunk.
 
    Use `#[qs_pair_test]` (`server/lib/src/repl/tests.rs:2064-2079`) for refresh, incremental updates, concurrent
    replacements, equal timestamps, reset racing publish and unrelated domain writes in both orders. Compare stored
    bytes, snapshots and asset maps after convergence. Measure the maximum record's cost on writes, refresh and backup.
 
-   For invalid content, start with a valid publish and a pending credential change and revocation. In the test only,
-   serialise the supplier's batch to JSON, replace just the branding byte vector in the domain metadata and deserialise
-   it for the consumer. Preserve the binary value type, change IDs and other entries. Use the same technique for full
+   For each invalid-content case, publish a valid theme and replicate it. Verify the consumer has its snapshot and
+   assets. Before the next exchange, publish a different valid theme on the supplier and commit a credential change and
+   a revocation there. Incremental replication includes only attributes changed in the requested range
+   (`server/lib/src/repl/proto.rs:346-379`). Check that the next batch contains the second theme and both other changes.
+
+   In the test only, serialise the batch to JSON, replace just the second theme's byte vector in the domain metadata and
+   deserialise it for the consumer. Preserve the binary value type, change IDs and other entries. Repeat with a full
    refresh (`server/lib/src/repl/tests.rs:379-393`, `:456-470` and `:916-923`). This keeps validation on ordinary writes
    intact. Try malformed, oversized and unknown-version records. Check both unrelated changes arrive, the injected bytes
-   survive, the snapshot is unavailable, the asset map is empty and reset works. Back up the consumer before reset. Test
-   both replacement of an existing snapshot and a cold start after restart or backup/restore
-   (`server/lib/src/be/mod.rs:2816`). Test failed commits separately (`server/lib/src/server/atomicity_tests.rs:44-66`).
+   survive, the snapshot is unavailable and the asset map is empty. Back up the consumer before reset. Check cold start
+   after restart and restore, then verify reset works (`server/lib/src/be/mod.rs:2816`). Test failed commits separately
+   (`server/lib/src/server/atomicity_tests.rs:44-66`).
 3. **HTTP API and CLI.** Add actors, routes, typed client, OpenAPI, discovery and CLI reset, export and import. Amend
    the [web client contract](web_client_api.md) for the optional site field, digest-only caching exception, settings
    operations and error shapes (`book/src/developers/designs/web_client_api.md:211-230`, `:319` and `:1184-1192`). Share
@@ -833,11 +861,15 @@ bytes without displaying a theme or reporting an error.
    identity versus replica role, logs, headers, public responses, request limits and export and reimport of all seven
    images.
 
-   Repeat the invalid-content cases over HTTP using a disposable server restored from each step 2 backup. Verify
-   `/v1/site` omits branding, old and rejected digests return non-cacheable 404s, the authorised admin GET reports
-   `unavailable` without bytes and reset restores `unset`. The HTTP fixture starts one server
-   (`server/testkit/src/lib.rs:80-148`). Use the library pair for automated convergence tests and step 6 for two live
-   processes.
+   Repeat the invalid-content cases over HTTP. The library pair uses `example.com` (`server/lib/src/testkit.rs:57-85`
+   and `:115-131`). The HTTP fixture starts one server on `localhost` (`server/testkit/src/lib.rs:80-128`). Follow the
+   backup and restore pattern in the login test (`server/testkit/tests/testkit/login.rs:392-426`). Publish a valid theme
+   on a temporary file-backed HTTP test server, stop it and make an uncompressed JSON backup. For each case, replace
+   only the branding byte vector in a fresh copy with the same invalid data used in step 2. Configure a fresh temporary
+   database path, the `localhost` domain and the original test origin. Restore the copy with `restore_server_core`, then
+   pass the same configuration to `setup_async_test`. Verify `/v1/site` omits branding, old and rejected digests return
+   non-cacheable 404s, the authorised admin GET reports `unavailable` without bytes and reset restores `unset`. Use the
+   library pair for automated convergence tests and step 6 for two live processes.
 4. **Client display.** Draw each affected screen and its loading and failure states on the Design canvas. Obtain the
    owner's approval of each screen before writing its UI code. Include both modes, phone and desktop, the stock button
    and the dark card edge against teal. Keep the canvas matched to the app as it changes. Add site parsing, the shared
@@ -851,14 +883,17 @@ bytes without displaying a theme or reporting an error.
    and with the on-screen keyboard open. Test browser Back and a persisted `pageshow` separately. Extend the login cases
    in `server/ui/e2e/mock/login.spec.ts:275-292` and `:336-374`.
 
-   Check present, absent and failed art in both layouts. Verify recovery confirmation, no help art on general errors or
-   warnings, explicit sign-out versus expiry and no duplicate logos. Test welcome off and on, reading order from the
-   focused heading and an empty application list. Check the stock phone header, solid selection, hover, busy sign-out
-   and focus near the contrast boundary in both navigation layouts. Test skip-link focus, unchanged profile initials,
-   the credential editor plate, failed logo text and isolated names with mixed direction and literal angle brackets. On
-   direct visits to every route above, mock slow, failed and malformed site responses, unknown formats and stale image
-   404s. Verify first paint, pagehide during the wait, legacy and packaged plates, keyboard, screen readers, forced
-   colours and real CSP. Exercise login, recovery, consent and elevation with and without branding.
+   Check present, absent and failed art in both layouts. For each split surface (plain and paper), remove the
+   illustration or make it fail to load. Test a light branding logo and then a failed logo. Check that the surface and
+   rule disappear, the logo sits on the panel or stock hero, and fallback plates and the site name stay readable. Verify
+   recovery confirmation, no help art on general errors or warnings, explicit sign-out versus expiry and no duplicate
+   logos. Test welcome off and on, reading order from the focused heading and an empty application list. Check the stock
+   phone header, solid selection, hover, busy sign-out and focus near the contrast boundary in both navigation layouts.
+   Test skip-link focus, unchanged profile initials, the credential editor plate, failed logo text and isolated names
+   with mixed direction and literal angle brackets. On direct visits to every route above, mock slow, failed and
+   malformed site responses, unknown formats and stale image 404s. Verify first paint, pagehide during the wait, legacy
+   and packaged plates, keyboard, screen readers, forced colours and real CSP. Exercise login, recovery, consent and
+   elevation with and without branding.
 5. **Settings and operator guide.** Draw Settings, editor, previews and publish and reset confirmations on the Design
    canvas and obtain the owner's approval for each before coding it. Keep the canvas and shipped screens in sync. Extend
    `server/ui/e2e/kanidmd/settings.spec.ts:16-46` with allowed, delegated, denied and expired edits, preview of both

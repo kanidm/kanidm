@@ -118,10 +118,21 @@ impl ReplRuvRange {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReplAttrStateV1 {
     cid: ReplCidV1,
     attr: Option<DbValueSetV2>,
+}
+
+// Replication traces need the attribute names and change IDs. The payload can
+// contain credentials, tokens or a private binary that is still being validated.
+impl fmt::Debug for ReplAttrStateV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReplAttrStateV1")
+            .field("cid", &self.cid)
+            .field("present", &self.attr.is_some())
+            .finish()
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
@@ -498,4 +509,68 @@ pub struct ReplIncrementalData {
     pub(super) schema_entries: Vec<ReplIncrementalEntryV1>,
     pub(super) meta_entries: Vec<ReplIncrementalEntryV1>,
     pub(super) entries: Vec<ReplIncrementalEntryV1>,
+}
+
+#[test]
+fn branding_replication_trace_contains_no_payload() {
+    use std::{
+        io::{self, Write},
+        sync::{Arc, Mutex},
+    };
+
+    #[derive(Clone, Default)]
+    struct Output(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Output {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let output = Output::default();
+    let log = output.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || log.clone())
+        .finish();
+    let live = || {
+        let at = || ReplCidV1 {
+            ts: Duration::from_secs(1),
+            s_uuid: Uuid::nil(),
+        };
+        ReplStateV1::Live {
+            at: at(),
+            attrs: BTreeMap::from([(
+                Attribute::DomainUiBranding,
+                ReplAttrStateV1 {
+                    cid: at(),
+                    attr: Some(DbValueSetV2::PrivateBinary(vec![vec![234, 159, 201]])),
+                },
+            )]),
+        }
+    };
+    tracing::subscriber::with_default(subscriber, || {
+        ReplEntryV1 {
+            uuid: UUID_DOMAIN_INFO,
+            st: live(),
+        }
+        .rehydrate()
+        .unwrap();
+        ReplIncrementalEntryV1 {
+            uuid: UUID_DOMAIN_INFO,
+            st: live(),
+        }
+        .rehydrate()
+        .unwrap();
+    });
+    let trace = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(trace.matches("DomainUiBranding").count(), 2);
+    assert!(trace.contains("present: true"));
+    assert!(!trace.contains("PrivateBinary"));
+    assert!(!trace.contains("159,"));
 }

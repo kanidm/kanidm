@@ -569,3 +569,6 @@ pub const DYNAMIC_RANGE_MINIMUM_UUID: Uuid = uuid!("00000000-0000-0000-0001-0000
 pub const UUID_TESTPERSON_1: Uuid = uuid!("cc8e95b4-c24f-4d68-ba54-8bed76f63930");
 #[cfg(test)]
 pub const UUID_TESTPERSON_2: Uuid = uuid!("538faac7-4d29-473b-a59d-23023ac19955");
+
+/// Fork schema attribute for the published web client theme.
+pub const UUID_SCHEMA_ATTR_DOMAIN_UI_BRANDING: Uuid = uuid!("c16c3e3b-300a-4ea6-a7cc-e844a91b50c5");

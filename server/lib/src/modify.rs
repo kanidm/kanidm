@@ -23,7 +23,7 @@ pub struct ModifyValid;
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ModifyInvalid;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum Modify {
     /// This value *should* exist for this attribute.
@@ -37,6 +37,27 @@ pub enum Modify {
     /// Set and replace the entire content of an attribute. This requires both presence
     /// and removal access to the attribute to proceed.
     Set(Attribute, ValueSet),
+}
+
+impl std::fmt::Debug for Modify {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Present(attr, Value::PrivateBinary(bytes)) => f
+                .debug_tuple("Present")
+                .field(attr)
+                .field(&format_args!("PrivateBinary({} bytes)", bytes.len()))
+                .finish(),
+            Self::Present(attr, value) => {
+                f.debug_tuple("Present").field(attr).field(value).finish()
+            }
+            Self::Removed(attr, value) => {
+                f.debug_tuple("Removed").field(attr).field(value).finish()
+            }
+            Self::Purged(attr) => f.debug_tuple("Purged").field(attr).finish(),
+            Self::Assert(attr, value) => f.debug_tuple("Assert").field(attr).field(value).finish(),
+            Self::Set(attr, value) => f.debug_tuple("Set").field(attr).field(value).finish(),
+        }
+    }
 }
 
 pub fn m_pres(attr: Attribute, v: &Value) -> Modify {
