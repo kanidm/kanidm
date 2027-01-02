@@ -18,13 +18,43 @@ paths. Keep the illustrated option as the upper limit.
 
 | Scope                               | What the design study gets                                                                                                                                               | Cost and limits                                                                                                                                                                                                                                                     |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Essentials                       | A short site label, teal surround and sidebar, ivory lettering, gold accent, a shared shield and a separate star for the tab and home screen.                            | One editor, colour checks, two small uploads and the replication work below. Keeps the centred page, current type, plain background and applications list. No crest panel, changing mascots or banner.                                                              |
+| 1. Essentials                       | A short site label, teal surround and sidebar, ivory lettering, gold accent, a large logo, a small sidebar shield and a star shared by the tab and home screen.          | One editor, colour checks, three small uploads and the replication work below. Keeps the centred page, current type, plain background and applications list. No crest panel, changing mascots or banner.                                                            |
 | 2. Illustrated, recommended ceiling | Adds the crest beside sign-in, smaller art above it on phones, separate recovery and farewell illustrations, serif display headings, a paper effect and a welcome panel. | More image traffic, layout and accessibility tests. Two layouts and fixed placements. Approximates the study without reproducing its exact texture, gradients, ornaments, spacing, font on every device or mock controls.                                           |
 | 3. CSS or HTML templates, decline   | Could reproduce even the exact masks, backgrounds, positions and rewritten forms.                                                                                        | Makes page structure a public extension interface. Every release would need compatibility and security review for arbitrary combinations. CSS alone can obscure a warning or make one action look like another. Templates can introduce new inputs or destinations. |
 
 The study is a placement test. Its desktop split is 54/46 and it stacks at 830 CSS pixels. Treat these as design
 references. Let the client choose the breakpoint and preserve room for long messages, zoom and the on-screen keyboard.
 Use synthetic examples in tests and the book. No family artwork, prototype code or default family theme ships.
+
+### Which parts of the three designs to keep
+
+All three directions can be built from fixed components. None requires arbitrary CSS. The difference is how many layouts
+the client must maintain through changes to sign-in.
+
+- **B, centred card (tier 1).** Keep the current card and recolour its surround. Show the new large logo directly on the
+  surround. Preserve the card's own surface and accessible controls. This is the least expensive option for sites that
+  want a recognisable login without preparing illustrations.
+- **A, split (tier 2).** Give the crest its own panel and stack the compact mascot above the form on phones. This covers
+  the study's responsive composition. Place the existing form on the branded side, where a gold primary action can sit
+  directly on teal. The same layout handles help and farewell art. It takes a second set of layout tests, without
+  duplicating the authentication components.
+- **C, booklet (defer).** An open passport puts the form on the right-hand page. Its spine, page edges and crops demand
+  specially composed artwork, and a long form or narrow viewport needs a separate reflow design. If there is demand
+  later, add a tested client layout using the same slots and a compact fallback. Keep it out of both shipping tiers.
+
+The design sketches use ten colours per mode and four additional sign-in colours. Expose only three per mode. Each extra
+editable pair would have to work across every surface and interaction state that uses it.
+
+| Requested colours                             | Decision                                                                                                                                                                   |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Background, surface, text, quiet text, border | Retain the client's light and dark workspace and card pairs. Keep the field border fixed too.                                                                              |
+| Sidebar, hero                                 | Tier 1 uses one `panel` colour for both and `lettering` for text on it. Quiet text on it keeps the same contrast.                                                          |
+| Primary, text on primary, link, accent        | Tier 1 uses `accent` for links and primary fills on the branded panel, with `panel` as the button text colour. On standard surfaces keep the existing mode-specific pairs. |
+| Hero line                                     | Keep the client-drawn rosette and derive the decorative stroke from the lettering. No separate picker.                                                                     |
+| Illustration panel, panel rule                | Tier 2 pairs the background and rule in a built-in plain or paper treatment. These are distinct from the branded `panel` behind text.                                      |
+
+Keep field outlines, focus indicators, status colours, the **Editing unlocked** mark and all sign-in, consent, warning
+and error wording under client control. A site can supply a name, never the surrounding instruction.
 
 ## What the fork does today
 
@@ -108,7 +138,11 @@ through the read actor (`server/core/src/https/extractors/mod.rs:169-180`,
 - `startTheme` runs before React. The `kanidm-theme` preference follows light, dark or system, including changes in
   other tabs. The CSS separates hero, sidebar, primary, focus, status and editing colours and uses IBM Plex
   (`server/ui/src/main.tsx:1-31`, `server/ui/src/theme/theme.ts:3-51`, `server/ui/src/styles/tokens.css:8-86`). The
-  public layout currently centres a large logo over the page content (`server/ui/src/layout/PublicLayout.tsx:6-15`).
+  public layout centres a large logo above the sign-in card and draws a decorative rosette
+  (`server/ui/src/layout/PublicLayout.tsx:6-15`, `server/ui/src/layout/Rosette.tsx:6-14`,
+  `server/ui/src/login/SignIn.tsx:118-123`, `server/ui/src/components/Card.tsx:4-5`). Both logo sizes use the same site
+  image. At the default spacing and a 16 px root size, padding leaves about 88 px of height on the white sign-in plate
+  and 32 px in the sidebar (`server/ui/src/layout/SiteLogo.tsx:20-40`, `server/ui/src/styles/tokens.css:56-57`).
 - The page policy defaults to none, allowing same-origin scripts, styles, connections, fonts, manifests and form
   actions. Images may also use data URLs. Bases and frame ancestors are forbidden. The server adds `nosniff`, HSTS, an
   origin referrer policy, permissions restrictions, same-origin opener and resource policies and `require-corp` for
@@ -141,12 +175,19 @@ result through the domain snapshot. Do no image decoding on a public read.
 
 ### Format 1
 
-| Field           | Accepted value                                                 | If omitted                     |
-| --------------- | -------------------------------------------------------------- | ------------------------------ |
-| `label`         | 1–40 Unicode scalar values, at most 160 UTF-8 bytes            | Existing site display name     |
-| `light`, `dark` | Each a complete triple of `panel`, `lettering` and `accent`    | Existing colours for that mode |
-| `logo`          | Static PNG, at most 512 × 512 and 64 KiB                       | Bundled logo while branded     |
-| `icon`          | One square static PNG, 180–512 pixels per side, at most 64 KiB | Bundled tab and touch icons    |
+| Field           | Accepted value                                              | If omitted                     |
+| --------------- | ----------------------------------------------------------- | ------------------------------ |
+| `label`         | 1–40 Unicode scalar values, at most 160 UTF-8 bytes         | Existing site display name     |
+| `light`, `dark` | Each a complete triple of `panel`, `lettering` and `accent` | Existing colours for that mode |
+| `logo`          | Static PNG, at most 512 × 512 and 64 KiB                    | Bundled logo while branded     |
+| `sidebar_mark`  | Square static PNG, 32–256 pixels per side, at most 32 KiB   | Large logo scaled to fit       |
+| `icon`          | One 180 × 180 static PNG, at most 32 KiB                    | Bundled tab and touch icons    |
+
+Show the new logo at up to 112 CSS pixels high without the white plate. Use the square mark at 32–64 CSS pixels in
+navigation. Preview both against the actual background in both modes, and keep a readable site name even if the art
+blends into the background. Leave existing unbranded sites' image plates alone. The browser scales the touch icon for
+the tab. Preview it at 16 and 32 pixels and prefer a simple silhouette. Cut a second favicon upload unless a distinct
+small drawing proves necessary.
 
 The label is a name in the sidebar, page title and the fixed “Sign in to …” heading. Keep the real site origin visible
 separately, derived from the browser location. Never substitute the label for an OAuth2 client, issuer, account, relying
@@ -166,8 +207,11 @@ against adjacent colours. Use a client-owned contrasting outline on variable sur
 edges where necessary. Keep focus visible in forced colours. Test hover, current, pressed, disabled and focus states,
 including the actual composited background. Avoid translucent overlays behind text.
 
-For example, `#FFF7E3` on `#052C36` gives about 13.85:1. `#052C36` on `#F6CE80` gives about 9.90:1. Gold text on ivory
-would fail. The administrator chooses the three colours. The client chooses where each pair can appear.
+For example, `#FFF7E3` on `#052C36` gives about 13.85:1. `#052C36` on `#F6CE80` gives about 9.90:1. Gold against ivory
+is only 1.40:1, so it cannot carry text or define a button edge there. The current light link `#2B4AA0` on teal is only
+1.82:1 (`server/ui/src/styles/tokens.css:23`). Use gold for a link on teal and retain the standard blue on the light
+card. Validate against the actual surface in each mode, even when the administrator copies a palette. Add both failures
+as regression tests.
 
 ### Illustrated extension
 
@@ -176,12 +220,21 @@ its fields and add these options.
 
 | Choice                       | Behaviour                                                                                                                                                                                           |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `layout`                     | `centred` (default) or `illustrated`. The latter puts art beside the form on wide screens and above it on narrow ones.                                                                              |
+| `layout`                     | `centred` (default) or `split`. The latter puts art beside the form on wide screens and above it on narrow ones.                                                                                    |
 | `headings`                   | `standard` (default) or `serif` using Baskerville, Georgia, then the system serif. Only display headings change.                                                                                    |
 | `surface`                    | `plain` (default) or a client-drawn `paper` treatment confined to decorative areas. No texture behind instructions.                                                                                 |
-| `sign_in`, `sign_in_compact` | Wide and narrow sign-in art. Narrow falls back to wide. The sidebar always uses the small logo.                                                                                                     |
-| `recovery`, `signed_out`     | Each serves both widths. Recovery includes its email confirmation. Farewell art applies only to explicit sign-out.                                                                                  |
+| `sign_in`, `sign_in_compact` | Wide and narrow sign-in art. Each falls back to the large logo.                                                                                                                                     |
+| `help`, `signed_out`         | Help covers recovery, its email confirmation and ordinary recovery errors at both widths. Farewell art applies only to explicit sign-out.                                                           |
 | `welcome`                    | Off by default. When enabled, add a panel above application search, reuse compact sign-in art and show a client-written greeting or a plain heading of 1–64 scalar values, at most 256 UTF-8 bytes. |
+
+Use installed serif faces first. Where Baskerville and Georgia are unavailable the result varies by platform. Bundling a
+face such as Libre Baskerville would give more consistent metrics at the cost of a pinned dependency, font downloads,
+licence review and notices, glyph coverage checks and tests for layout shifts. Defer it. Follow the existing local font
+packaging rules if added (`server/ui/README.md:139-148`).
+
+Cut separate ornament and panel texture uploads. Use the rosette and the built-in paper option. Prepare edge fades,
+glows and any intentional crops in the art itself. Fit the complete export into its box. This keeps the form clear of
+arbitrary overlays and avoids another set of image requests and crop controls.
 
 A missing illustration uses the shared logo at logo size, then the bundled mark. Never stretch a small logo into a full
 panel. Keep art decorative, non-interactive and in a bounded box outside the form. Collapse it first on short screens.
@@ -189,8 +242,10 @@ Limit the banner to the applications page. Any personalised greeting uses the si
 user interpolation language, uploaded font, custom breakpoint, remote URL, alternate form, editable instruction, footer
 link, per-application skin or additional set of dark images.
 
-Keep the existing recovery enablement, confirmation wording and three different signed-out reasons
-(`server/ui/src/pages/RecoverPage.tsx:18-47`, `server/ui/src/pages/SignedOutPage.tsx:7-35`). Select farewell art only
+When enabled, email recovery is already linked at `/ui/recover` (`server/ui/src/router.tsx:246-250` and `:312`,
+`server/ui/src/login/SignIn.tsx:300-306`). Keep its enablement and confirmation wording. Do not show help art on
+unrelated errors or security warnings. Preserve all three signed-out reasons
+(`server/ui/src/pages/RecoverPage.tsx:18-57`, `server/ui/src/pages/SignedOutPage.tsx:7-35`). Select farewell art only
 after a confirmed sign-out. The anonymous state alone does not establish that the user chose to leave
 (`server/ui/src/session/SessionGate.tsx:106-121`). Keep the application heading, focus target and search
 (`server/ui/src/pages/ApplicationsPage.tsx:18-42`, `server/ui/src/layout/PageTitle.tsx:12-29`). OAuth2 also uses
@@ -205,8 +260,9 @@ account, scopes, warnings and actions intact.
   text nodes with direction isolation and wrapping. Never interpret HTML, Markdown, links or translation keys.
 - Accept static PNG for marks. For illustrations accept static PNG or WebP, at most 1024 × 1024 and 256 KiB each. Cap
   all image bytes together at 128 KiB in format 1 and 768 KiB in format 2. Cap stored records at 144 and 784 KiB
-  respectively. The study's megabyte-scale masters require smaller exports. Confirm quality with representative exports
-  before committing to the illustrated tier.
+  respectively. The study's four 1254 × 1254 PNG masters exceed both legacy limits. Check prepared exports separately.
+  Four files can each meet the legacy limits and together exceed the theme budget. Show both limits before upload and
+  test the whole set, including marks, before committing to the illustrated tier.
 - Check size before allocation, inspect signatures and dimensions before full decoding, enforce nonzero dimensions,
   pixel, allocation and work limits, and decode one image at a time with bounded concurrency. Require the declared type
   to match. Accept only a single complete still image with no animation, metadata carrying private information, extra
@@ -442,7 +498,8 @@ schema-only pilot build as a compatible peer.
    that directory. Test access, preconditions, redaction, all roles, public responses, headers and CLI round trips. The
    HTTP fixture starts a server (`server/testkit/src/lib.rs:80-148`). Use the library pair for controlled replication
    and rehearse two real processes behind a balancing proxy for HTTP failover.
-4. **Client consumption.** Add optional site parsing, palette application, logo, icons and fallbacks. Use Vitest and
+4. **Client consumption.** Add optional site parsing, palette application, logo, sidebar mark, icons and fallbacks.
+   Check both contrast failure examples, independent mark removal and the legacy white plate after reset. Use Vitest and
    Playwright with a slow, missing and malformed response, back navigation, a changed revision and login, recovery,
    OAuth2 and elevated sessions. Verify first paint, keyboard and screen reader output, no policy violations, no
    external fetches and no change on an unconfigured site.
@@ -469,8 +526,8 @@ including `pnpm test:browser` and `pnpm test:kanidmd` in both UI roles. Check th
    task but needs membership, management and migration policy. Keep `idm_admins` unchanged either way.
 4. **Concurrent edits.** Accept whole-theme convergence with a local version check. Enforcing a single publisher
    prevents competing successful edits but requires routing, failover and a recovery procedure for its loss.
-5. **Artwork.** Use one icon and the four illustration slots within 768 KiB. Separate touch art, dark variants or larger
-   masters increase transfer, backup size and the number of previews.
+5. **Artwork.** Use a large logo, sidebar mark, shared icon and four illustration slots within 768 KiB. Separate tab
+   art, dark variants or larger masters increase transfer, backup size and the number of previews.
 6. **Layout.** Keep centred and one responsive split with a built-in paper option and two heading choices. Additional
    layouts, web fonts and textures each expand the accessibility, licensing and browser test work.
 7. **Read-only replicas.** Explicitly refuse branding writes there. Following today's general role behaviour would save
