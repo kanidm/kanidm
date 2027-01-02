@@ -1,15 +1,15 @@
 import { useTranslation } from "react-i18next";
 import type { Entry } from "@/api/entry";
 import { ListPage } from "@/administration/ListPage";
+import { useSite } from "@/branding/site";
 import { useDisplayNameField, useNameField } from "@/entry/fields";
 import { isPublicClient } from "@/entry/describe";
-import { useSite } from "@/layout/SiteLogo";
 import { useHomePageField } from "@/oauth2/fields";
 
 /** The OAuth2 clients that the user can see. */
 export function OAuth2ClientsPage() {
   const { t } = useTranslation();
-  const site = useSite().name || t("app.name");
+  const site = useSite().isolatedName;
   const fields = [
     useDisplayNameField(),
     useNameField({ label: t("entries.name"), hint: t("clients.newNameHint") }),

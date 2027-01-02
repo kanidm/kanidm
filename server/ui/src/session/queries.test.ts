@@ -67,6 +67,7 @@ beforeEach(async () => {
     signup_enabled: false,
     recovery_enabled: false,
     email_login_enabled: false,
+    branding: null,
   });
 });
 

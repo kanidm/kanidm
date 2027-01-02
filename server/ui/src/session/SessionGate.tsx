@@ -108,8 +108,11 @@ function SessionPages({ session, children }: { session: Session; children: React
   }
 
   if (session.state !== "authenticated") {
+    // A session can also end without the user, or in another tab.
+    const hasLeft =
+      signOut.isSuccess && session.state === "anonymous" && !hasSavedCredentials && !error;
     return (
-      <PublicLayout>
+      <PublicLayout art={hasLeft ? "signed_out" : null}>
         {error && <CheckError error={error} />}
         {/* If there was no answer, the session has been checked since. */}
         {signOut.error && !(signOut.error instanceof ServerUnreachableError) && (
@@ -123,6 +126,7 @@ function SessionPages({ session, children }: { session: Session; children: React
     );
   }
 
+  const signOutError = signOut.error && <SignOutError error={signOut.error} />;
   return (
     // The key discards everything that components hold for the previous account.
     <SessionContext key={session.uuid} value={session}>
@@ -135,17 +139,19 @@ function SessionPages({ session, children }: { session: Session; children: React
                   session={session}
                   checkedAt={dataUpdatedAt}
                   isSigningOut={signOut.isPending}
+                  signOutError={signOutError}
                   onSignOut={() => {
                     const leave = () => signOut.mutate();
                     if (leaveGuard.current) {
                       leaveGuard.current(leave);
-                    } else {
-                      leave();
+                      return false;
                     }
+                    leave();
+                    return true;
                   }}
                 >
                   {error && <CheckError error={error} />}
-                  {signOut.error && <SignOutError error={signOut.error} />}
+                  {signOutError}
                   {children}
                 </AppLayout>
               </UnlockEditing>

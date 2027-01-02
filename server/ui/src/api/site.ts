@@ -1,4 +1,5 @@
 import * as v from "valibot";
+import { OptionalSiteBranding } from "./branding";
 import { request } from "./request";
 
 const Site = v.object({
@@ -9,6 +10,7 @@ const Site = v.object({
   recovery_enabled: v.boolean(),
   /** Whether people can also sign in with an email address of their account. */
   email_login_enabled: v.boolean(),
+  branding: OptionalSiteBranding,
 });
 
 export type Site = v.InferOutput<typeof Site>;

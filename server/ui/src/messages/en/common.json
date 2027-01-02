@@ -83,6 +83,7 @@
     "save": "Save",
     "saving": "Saving…",
     "signIn": "Sign in",
+    "signingOut": "Signing out…",
     "signOut": "Sign out",
     "startAgain": "Start again"
   },
@@ -147,7 +148,8 @@
     "newTab": "(opens in a new tab)",
     "noMatch": "No applications match \"{{search}}\".",
     "search": "Search applications",
-    "title": "Applications"
+    "title": "Applications",
+    "welcome": "Welcome back, {{name}}"
   },
   "authorise": {
     "again": "The server accepted your details, but {{app}} still needs you to sign in. Try again.",

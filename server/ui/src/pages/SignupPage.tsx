@@ -9,7 +9,6 @@ import { isTurnedOff, requestSignup } from "@/api/accountRequest";
 import { Field } from "@/components/Field";
 import { focusFirstInvalid } from "@/components/focus";
 import { Button } from "@/components/ui/button";
-import { Loading } from "@/layout/Loading";
 import { Message } from "@/layout/Message";
 import { ErrorNote } from "@/layout/Note";
 import { PublicLayout } from "@/layout/PublicLayout";
@@ -17,10 +16,7 @@ import { siteQuery } from "@/session/queries";
 
 /** Ask for an account. */
 export function SignupPage() {
-  const { data: site, isFetched } = useQuery(siteQuery);
-  if (!isFetched) {
-    return <Loading />;
-  }
+  const { data: site } = useQuery(siteQuery);
   return (
     <PublicLayout>
       {/* If this is unknown, the server decides when the user continues. */}

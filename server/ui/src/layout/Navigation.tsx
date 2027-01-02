@@ -1,22 +1,11 @@
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import {
-  ArrowRightLeftIcon,
-  BotIcon,
-  KeyIcon,
-  LayersIcon,
-  LayoutGridIcon,
-  ListPlusIcon,
-  MonitorIcon,
-  MonitorSmartphoneIcon,
-  Settings2Icon,
-  UserIcon,
-  UsersIcon,
-} from "lucide-react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { AuthenticatedSession } from "@/api/session";
 import { administrationQuery, isOffered } from "@/entry/queries";
 import { navItem } from "./navItem";
+import { useNavigationItems } from "./navigationItems";
 
 interface Props {
   session: AuthenticatedSession;
@@ -30,55 +19,24 @@ interface Props {
 export function Navigation({ session, onNavigate }: Props) {
   const { t } = useTranslation();
   const { data } = useQuery(administrationQuery);
-  const own = [
-    { to: "/", label: t("applications.title"), icon: LayoutGridIcon, visible: true },
-    { to: "/profile", label: t("profile.title"), icon: UserIcon, visible: true },
-    {
-      to: "/credentials",
-      label: t("credentials.title"),
-      icon: KeyIcon,
-      visible: session.ui_hints.includes("credentialupdate"),
-    },
-    { to: "/sessions", label: t("sessions.title"), icon: MonitorSmartphoneIcon, visible: true },
-  ] as const;
-  const administration = [
-    { to: "/people", label: t("people.title"), icon: UsersIcon, visible: isOffered(data?.person) },
-    { to: "/groups", label: t("groups.title"), icon: LayersIcon, visible: isOffered(data?.group) },
-    {
-      to: "/oauth2-clients",
-      label: t("clients.title"),
-      icon: MonitorIcon,
-      visible: isOffered(data?.oauth2_client),
-    },
-    {
-      to: "/service-accounts",
-      label: t("accounts.title"),
-      icon: BotIcon,
-      visible: isOffered(data?.service_account),
-    },
-    {
-      to: "/custom-fields",
-      label: t("fields.title"),
-      icon: ListPlusIcon,
-      visible: isOffered(data?.custom_field),
-    },
-    {
-      to: "/provisioning",
-      label: t("provisioning.title"),
-      icon: ArrowRightLeftIcon,
-      visible: isOffered(data?.scim_outbound),
-    },
-    {
-      to: "/settings",
-      label: t("settings.title"),
-      icon: Settings2Icon,
-      visible: isOffered(data?.domain),
-    },
-  ] as const;
+  const { own, administration } = useNavigationItems();
+  const isVisible = {
+    "/": true,
+    "/profile": true,
+    "/credentials": session.ui_hints.includes("credentialupdate"),
+    "/sessions": true,
+    "/people": isOffered(data?.person),
+    "/groups": isOffered(data?.group),
+    "/oauth2-clients": isOffered(data?.oauth2_client),
+    "/service-accounts": isOffered(data?.service_account),
+    "/custom-fields": isOffered(data?.custom_field),
+    "/provisioning": isOffered(data?.scim_outbound),
+    "/settings": isOffered(data?.domain),
+  };
   const listOf = (items: typeof own | typeof administration) => (
-    <ul className="flex flex-col gap-0.5">
+    <NavigationList>
       {items
-        .filter(({ visible }) => visible)
+        .filter(({ to }) => isVisible[to])
         .map(({ to, label, icon: Icon }) => (
           <li key={to}>
             <Link
@@ -92,18 +50,28 @@ export function Navigation({ session, onNavigate }: Props) {
             </Link>
           </li>
         ))}
-    </ul>
+    </NavigationList>
   );
 
   return (
     <nav aria-label={t("app.navigation")}>
       {listOf(own)}
-      {administration.some(({ visible }) => visible) && (
+      {administration.some(({ to }) => isVisible[to]) && (
         <>
-          <p className="px-3 pt-5 pb-1.5 text-sm text-sidebar-muted">{t("app.administration")}</p>
+          <NavigationHeading />
           {listOf(administration)}
         </>
       )}
     </nav>
   );
+}
+
+export function NavigationList({ children }: { children: ReactNode }) {
+  return <ul className="flex flex-col gap-0.5 branded:gap-1.5">{children}</ul>;
+}
+
+/** Above the pages for administrators. */
+export function NavigationHeading() {
+  const { t } = useTranslation();
+  return <p className="px-3 pt-5 pb-1.5 text-sm text-sidebar-muted">{t("app.administration")}</p>;
 }

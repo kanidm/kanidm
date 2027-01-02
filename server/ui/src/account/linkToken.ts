@@ -26,6 +26,21 @@ export function linkToken(path: LinkPath): string | null {
   return link?.path === path ? link.token : null;
 }
 
+/**
+ * Forget the token if the user leaves before a page takes it, as the page can wait for the server
+ * first. The browser can keep a page that the user left, and show it again.
+ */
+export function forgetLinkTokenOnLeave(
+  window: Pick<Window, "addEventListener" | "location">,
+): void {
+  window.addEventListener("pagehide", forgetLinkToken);
+  window.addEventListener("popstate", () => {
+    if (link && window.location.pathname.replace(/\/$/, "") !== link.path) {
+      forgetLinkToken();
+    }
+  });
+}
+
 /** Nothing else can use the token from here on. */
 export function forgetLinkToken(): void {
   link = null;

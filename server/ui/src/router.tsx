@@ -9,6 +9,7 @@ import {
 import type { TFunction } from "i18next";
 import type { ComponentType } from "react";
 import { parseUuid } from "@/api/uuid";
+import { useLookOfNextPage } from "@/branding/site";
 import type { StoredPageView } from "@/layout/usePageView";
 import { PublicLayout } from "@/layout/PublicLayout";
 import { ApplicationsPage } from "@/pages/ApplicationsPage";
@@ -39,7 +40,12 @@ import { SignupPage } from "@/pages/SignupPage";
 import { VerifySignupPage } from "@/pages/VerifySignupPage";
 import { SessionGate } from "@/session/SessionGate";
 
-const rootRoute = createRootRoute();
+const rootRoute = createRootRoute({
+  component: function Root() {
+    useLookOfNextPage();
+    return <Outlet />;
+  },
+});
 
 /** The parent of every page that needs a session. */
 const sessionRoute = createRoute({

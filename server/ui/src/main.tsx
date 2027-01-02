@@ -10,6 +10,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { SiteGate } from "@/branding/site";
 import { createAppRouter } from "@/router";
 import { createQueryClient } from "@/session/queries";
 import { startTheme } from "@/theme/theme";
@@ -21,13 +22,17 @@ if (!root) {
   throw new Error("The page has no root element");
 }
 
+const router = createAppRouter();
+
 createRoot(root).render(
   <StrictMode>
     {/* The content security policy blocks the style elements of Base UI. ScrollArea, Select and
         PasswordField need the equivalent rules in app.css before they are used. */}
     <CSPProvider disableStyleElements>
       <QueryClientProvider client={createQueryClient()}>
-        <RouterProvider router={createAppRouter()} />
+        <SiteGate>
+          <RouterProvider router={router} />
+        </SiteGate>
       </QueryClientProvider>
     </CSPProvider>
   </StrictMode>,

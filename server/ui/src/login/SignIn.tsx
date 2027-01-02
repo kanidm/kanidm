@@ -1,17 +1,28 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { KeyIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode, type SubmitEvent } from "react";
+import {
+  use,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type SubmitEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
 import type { Method } from "@/api/auth";
+import { usePinnedLook, useRevalidateSite } from "@/branding/site";
 import { Card } from "@/components/Card";
 import { Field } from "@/components/Field";
+import { keepInView } from "@/components/keepInView";
 import { useInitialFocus } from "@/components/useInitialFocus";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { StatusCard } from "@/layout/Loading";
 import { Message } from "@/layout/Message";
 import { Note } from "@/layout/Note";
 import { PageTitle } from "@/layout/PageTitle";
+import { SplitContext } from "@/layout/splitLayout";
 import { siteQuery } from "@/session/queries";
 import { CredentialForm } from "./CredentialForm";
 import {
@@ -42,6 +53,11 @@ interface Props {
   returnTo: string;
   /** See `LoginOptions`. Only the first one is used. */
   confirm: LoginOptions["confirm"];
+  /**
+   * Puts the content into a page. `canSplit` is true while there is space for a picture beside it,
+   * which is only for the first step without a problem.
+   */
+  layout?: (canSplit: boolean, content: ReactNode) => ReactNode;
 }
 
 /** Signing in, beginning with the username. */
@@ -52,30 +68,51 @@ export function SignIn({
   note,
   returnTo,
   confirm,
+  layout = (_, content) => content,
 }: Props) {
   const { t } = useTranslation();
+  const revalidateSite = useRevalidateSite();
   const [username, setUsername] = useState(initialUsername);
   const [flow] = useState(() => new LoginFlow({ purpose: "signIn", returnTo, confirm }));
-  const reset = useCallback(() => flow.reset(), [flow]);
-  useEffect(() => reset, [reset]);
-  usePageRestore(reset);
+  const [isMissing, setIsMissing] = useState(false);
+  const [hasTyped, setHasTyped] = useState(false);
+  /** The layout in which the user submitted the username. */
+  const [submittedSplit, setSubmittedSplit] = useState(false);
+  const restart = useCallback(() => {
+    flow.reset();
+    setIsMissing(false);
+    setHasTyped(false);
+    setSubmittedSplit(false);
+    void revalidateSite();
+  }, [flow, revalidateSite]);
+  useEffect(() => () => flow.reset(), [flow]);
+  usePageRestore(restart);
   const state = useLoginState(flow);
   const { step } = state;
   const blocked = blockedReason(state.failure);
+  const isFirstStep = step.name === "username";
+  const isClean = isFirstStep && !state.failure && !isMissing;
+  // Submitting clears the problem, but the form must not move while the user waits.
+  const canSplit = isFirstStep && state.waitingFor ? submittedSplit : isClean;
+  usePinnedLook(!isClean || state.waitingFor !== null || hasTyped);
 
   if (step.name === "leaving") {
-    return <StatusCard>{t("login.leaving")}</StatusCard>;
+    return layout(false, <StatusCard>{t("login.leaving")}</StatusCard>);
   }
   if (blocked) {
-    return <Blocked flow={flow} state={state} reason={blocked} />;
+    return layout(
+      false,
+      <Blocked flow={flow} state={state} reason={blocked} onRestart={restart} />,
+    );
   }
-  return (
+  return layout(
+    canSplit,
     <SignInCard
       title={title}
       description={description}
       username={step.name === "username" ? null : username}
       isBusy={state.waitingFor === "server"}
-      onChangeUser={() => flow.changeUsername()}
+      onChangeUser={restart}
     >
       {note && step.name === "username" && !state.failure && !state.waitingFor && (
         <Note>{note}</Note>
@@ -85,12 +122,18 @@ export function SignIn({
         flow={flow}
         state={state}
         username={username}
-        onUsername={(value) => {
-          setUsername(value);
-          void flow.submitUsername(value);
+        usernameForm={{
+          isMissing,
+          onMissing: setIsMissing,
+          onType: () => setHasTyped(true),
+          onSubmit: (value) => {
+            setSubmittedSplit(isClean);
+            setUsername(value);
+            void flow.submitUsername(value);
+          },
         }}
       />
-    </SignInCard>
+    </SignInCard>,
   );
 }
 
@@ -145,13 +188,18 @@ interface StepProps {
 }
 
 /** Shown in place of the login if trying again does not help. */
-function Blocked({ flow, state, reason }: StepProps & { reason: BlockedReason }) {
+function Blocked({
+  flow,
+  state,
+  reason,
+  onRestart,
+}: StepProps & { reason: BlockedReason; onRestart: () => void }) {
   const { t } = useTranslation();
   const { title, description } = blockedText(reason, state.hasOtherMethods, t);
   const canChangeMethod = reason === "policy" && state.hasOtherMethods;
   return (
     <Message title={title} description={<p>{description}</p>}>
-      <Button onClick={() => (canChangeMethod ? flow.changeMethod() : flow.changeUsername())}>
+      <Button onClick={() => (canChangeMethod ? flow.changeMethod() : onRestart())}>
         {canChangeMethod
           ? t("login.changeMethod")
           : reason === "expired"
@@ -166,12 +214,15 @@ function SignInStep({
   flow,
   state,
   username,
-  onUsername,
-}: StepProps & { username: string; onUsername: (username: string) => void }) {
+  usernameForm,
+}: StepProps & {
+  username: string;
+  usernameForm: Omit<UsernameFormProps, "state" | "username">;
+}) {
   const { step } = state;
   switch (step.name) {
     case "username":
-      return <UsernameForm state={state} username={username} onSubmit={onUsername} />;
+      return <UsernameForm state={state} username={username} {...usernameForm} />;
     case "method":
       return <Methods flow={flow} state={state} methods={step.methods} />;
     case "form":
@@ -225,18 +276,26 @@ export function PasswordForm({
   );
 }
 
+interface UsernameFormProps {
+  state: LoginState;
+  username: string;
+  /** Whether the user submitted nothing. */
+  isMissing: boolean;
+  onMissing: (isMissing: boolean) => void;
+  onType: () => void;
+  onSubmit: (username: string) => void;
+}
+
 function UsernameForm({
   state,
   username,
+  isMissing,
+  onMissing,
+  onType,
   onSubmit,
-}: {
-  state: LoginState;
-  username: string;
-  onSubmit: (username: string) => void;
-}) {
+}: UsernameFormProps) {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
-  const [isMissing, setIsMissing] = useState(false);
   // This can change while the page is open.
   const { data: site, refetch } = useQuery({ ...siteQuery, staleTime: 0 });
   const byEmail = site?.email_login_enabled ?? false;
@@ -251,11 +310,24 @@ function UsernameForm({
       void refetch();
     }
   }, [failure, refetch]);
+  const isSplit = use(SplitContext);
+  const shown = useRef({ isSplit, isMissing, failure });
+  useEffect(() => {
+    const last = shown.current;
+    shown.current = { isSplit, isMissing, failure };
+    const isSame =
+      last.isSplit === isSplit && last.isMissing === isMissing && last.failure === failure;
+    const field = input.current;
+    if (!isSame && isSplit !== null && field && field === document.activeElement) {
+      // The browser keeps the place of the page, and not that of the field in it.
+      keepInView(field);
+    }
+  }, [isSplit, isMissing, failure]);
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const value = input.current?.value.trim() ?? "";
-    setIsMissing(!value);
+    onMissing(!value);
     if (value) {
       onSubmit(value);
     } else {
@@ -282,6 +354,7 @@ function UsernameForm({
         spellCheck={false}
         defaultValue={username}
         readOnly={waitingFor !== null}
+        onChange={onType}
       />
       <Button type="submit" focusableWhenDisabled disabled={waitingFor !== null}>
         {t("login.continue")}

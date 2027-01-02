@@ -1,9 +1,10 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import type { AuthoriseFlow, AuthoriseState, LoginStep, Step } from "@/authorise/AuthoriseFlow";
 import { RequestedAccess } from "@/authorise/RequestedAccess";
 import { AccountCheck, useAuthorise } from "@/authorise/useAuthorise";
+import { useSite } from "@/branding/site";
 import { Card } from "@/components/Card";
 import { Button } from "@/components/ui/button";
 import { HomeLink } from "@/layout/HomeLink";
@@ -12,11 +13,10 @@ import { Message } from "@/layout/Message";
 import { ErrorNote, Note } from "@/layout/Note";
 import { PageTitle } from "@/layout/PageTitle";
 import { PublicLayout } from "@/layout/PublicLayout";
-import { useSite } from "@/layout/SiteLogo";
 import { WithOperationId } from "@/layout/errorText";
 import { SignIn } from "@/login/SignIn";
 import { VerifyIdentity } from "@/login/VerifyIdentity";
-import { accountOf, refreshSession, siteQuery } from "@/session/queries";
+import { accountOf, refreshSession } from "@/session/queries";
 import { ErrorPage } from "./ErrorPage";
 
 const route = getRouteApi("/authorise");
@@ -56,9 +56,7 @@ export function AuthoriseFailedPage() {
 
 function Transaction({ tx }: { tx: string }) {
   const { flow, state } = useAuthorise(tx);
-  // Some headings have the name of the site.
-  const { isPending } = useQuery(siteQuery);
-  if (isPending || state.step.name === "loading") {
+  if (state.step.name === "loading") {
     return <Loading />;
   }
   return (
@@ -136,7 +134,7 @@ function CurrentStep({ tx, flow, state, step }: StepProps<Step["name"]> & { tx: 
 function Login({ tx, flow, state, step }: StepProps<LoginStep["name"]> & { tx: string }) {
   const { t } = useTranslation();
   const client = useQueryClient();
-  const site = useSite().name || t("app.name");
+  const site = useSite().isolatedName;
   const app = state.app ?? t("authorise.unnamedApp");
   const note = state.note?.kind === "again" ? t("authorise.again", { app }) : null;
   const confirm = (isAccepted: boolean) => flow.completeLogin(step, isAccepted);

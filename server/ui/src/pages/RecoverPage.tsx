@@ -8,7 +8,6 @@ import { useAccountRequest } from "@/account/useAccountRequest";
 import { isTurnedOff, requestRecovery } from "@/api/accountRequest";
 import { Field } from "@/components/Field";
 import { Button } from "@/components/ui/button";
-import { Loading } from "@/layout/Loading";
 import { Message } from "@/layout/Message";
 import { ErrorNote } from "@/layout/Note";
 import { PublicLayout } from "@/layout/PublicLayout";
@@ -16,16 +15,9 @@ import { siteQuery } from "@/session/queries";
 
 /** Ask for a link to set new credentials. */
 export function RecoverPage() {
-  const { data: site, isFetched } = useQuery(siteQuery);
-  if (!isFetched) {
-    return <Loading />;
-  }
-  return (
-    <PublicLayout>
-      {/* If this is unknown, the server decides when the user continues. */}
-      <Recover isEnabled={site?.recovery_enabled ?? true} />
-    </PublicLayout>
-  );
+  const { data: site } = useQuery(siteQuery);
+  // If this is unknown, the server decides when the user continues.
+  return <Recover isEnabled={site?.recovery_enabled ?? true} />;
 }
 
 function Recover({ isEnabled }: { isEnabled: boolean }) {
@@ -39,22 +31,26 @@ function Recover({ isEnabled }: { isEnabled: boolean }) {
 
   if (!isEnabled || isTurnedOff(error)) {
     return (
-      <PublicMessage
-        key="off"
-        title={t("recover.offTitle")}
-        description={t("recover.off")}
-        action={t("actions.backToSignIn")}
-      />
+      <PublicLayout>
+        <PublicMessage
+          key="off"
+          title={t("recover.offTitle")}
+          description={t("recover.off")}
+          action={t("actions.backToSignIn")}
+        />
+      </PublicLayout>
     );
   }
   if (isSuccess) {
     return (
-      <PublicMessage
-        key="sent"
-        title={t("recover.sentTitle")}
-        description={t("recover.sent")}
-        action={t("actions.backToSignIn")}
-      />
+      <PublicLayout art="help">
+        <PublicMessage
+          key="sent"
+          title={t("recover.sentTitle")}
+          description={t("recover.sent")}
+          action={t("actions.backToSignIn")}
+        />
+      </PublicLayout>
     );
   }
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -69,23 +65,26 @@ function Recover({ isEnabled }: { isEnabled: boolean }) {
     }
   };
   return (
-    <Message title={t("recover.title")} description={<p>{t("recover.description")}</p>}>
-      {error && <ErrorNote error={error} />}
-      <form noValidate onSubmit={submit} className="flex flex-col gap-4.5">
-        <Field
-          ref={input}
-          label={t("recover.email")}
-          error={problem}
-          name="email"
-          type="email"
-          autoComplete="email"
-          readOnly={isPending}
-        />
-        <Button type="submit" focusableWhenDisabled disabled={isPending}>
-          {isPending ? t("recover.sending") : t("recover.submit")}
-        </Button>
-      </form>
-      <BackToSignIn />
-    </Message>
+    // The picture is not for what went wrong.
+    <PublicLayout art={error ? null : "help"}>
+      <Message title={t("recover.title")} description={<p>{t("recover.description")}</p>}>
+        {error && <ErrorNote error={error} />}
+        <form noValidate onSubmit={submit} className="flex flex-col gap-4.5">
+          <Field
+            ref={input}
+            label={t("recover.email")}
+            error={problem}
+            name="email"
+            type="email"
+            autoComplete="email"
+            readOnly={isPending}
+          />
+          <Button type="submit" focusableWhenDisabled disabled={isPending}>
+            {isPending ? t("recover.sending") : t("recover.submit")}
+          </Button>
+        </form>
+        <BackToSignIn />
+      </Message>
+    </PublicLayout>
   );
 }

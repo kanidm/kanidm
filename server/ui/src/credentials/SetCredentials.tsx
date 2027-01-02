@@ -9,7 +9,8 @@ import { Message } from "@/layout/Message";
 import { ErrorNote, Note } from "@/layout/Note";
 import { PageTitle } from "@/layout/PageTitle";
 import { PublicLayout } from "@/layout/PublicLayout";
-import { SmallLogo, useSite } from "@/layout/SiteLogo";
+import { useSite } from "@/branding/site";
+import { SmallLogo } from "@/layout/SiteLogo";
 import type { EditorState } from "./CredentialEditor";
 import { OpenEditor, useEndText } from "./OpenEditor";
 import { useCredentialEditor } from "./useCredentialEditor";
@@ -110,8 +111,10 @@ function EditorLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-dvh">
       <header className="flex min-h-15 items-center gap-3 border-b bg-card px-5 py-2">
-        <SmallLogo />
-        <span className="min-w-0 text-lg font-semibold wrap-anywhere">{name}</span>
+        <SmallLogo isOnCard />
+        <span className="min-w-0 text-lg font-semibold wrap-anywhere">
+          <bdi>{name}</bdi>
+        </span>
       </header>
       <main className="mx-auto flex w-full max-w-narrow-page flex-col gap-5 px-4 pt-5 pb-12 md:px-8 md:pt-7 md:pb-14">
         {children}

@@ -5,7 +5,10 @@
  * changing a colour.
  */
 
-:root {
+/* The classes are on the root, and on a preview inside of a page that has the other theme. */
+:root,
+.light,
+.dark {
   --background: #f4f6fa;
   --foreground: #1b2340;
   --card: #ffffff;
@@ -55,6 +58,12 @@
   --hero-muted: #ccd5ef;
   /* Behind the logo, which is made for a light background. */
   --logo: #ffffff;
+  --logo-foreground: #2a3455;
+  /* What the pages below "branded" use for the pictures of a theme, the same in both themes. */
+  --art-plain: #ffffff;
+  --art-plain-line: #d9deea;
+  --art-paper: #fff7e3;
+  --art-paper-line: #b58f47;
 
   /* Messages that disappear by themselves, the same in both themes. */
   --toast: #1b2340;
@@ -79,6 +88,28 @@
   --editing-soft: #3a2a26;
   --editing-border: #8a4a20;
   --sidebar: #0c1020;
+}
+
+/*
+ * The surfaces that take the colours of a published theme. The script sets the three properties on the
+ * root and on previews, and only this may use them. Everything else, as the cards on these surfaces, keeps its colours.
+ *
+ * The server only accepts lettering and accents that can be read on the panel, so there is no other
+ * pair of these colours, and nothing between the two.
+ */
+.branded {
+  --sidebar: var(--brand-panel);
+  --sidebar-foreground: var(--brand-lettering);
+  --sidebar-item: var(--brand-lettering);
+  --sidebar-item-hover: var(--brand-panel);
+  --sidebar-item-current: var(--brand-accent);
+  --sidebar-item-current-foreground: var(--brand-panel);
+  --sidebar-muted: var(--brand-lettering);
+  --sidebar-ring: var(--brand-lettering);
+  --hero: var(--brand-panel);
+  --hero-line: var(--brand-panel);
+  --hero-foreground: var(--brand-lettering);
+  --hero-muted: var(--brand-lettering);
 }
 
 @theme {
@@ -156,6 +187,11 @@
   --color-hero-foreground: var(--hero-foreground);
   --color-hero-muted: var(--hero-muted);
   --color-logo: var(--logo);
+  --color-logo-foreground: var(--logo-foreground);
+  --color-art-plain: var(--art-plain);
+  --color-art-plain-line: var(--art-plain-line);
+  --color-art-paper: var(--art-paper);
+  --color-art-paper-line: var(--art-paper-line);
   --color-toast: var(--toast);
   --color-toast-foreground: var(--toast-foreground);
   --color-toast-border: var(--toast-border);

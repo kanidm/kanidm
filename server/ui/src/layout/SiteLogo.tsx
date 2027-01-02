@@ -1,49 +1,118 @@
-import { useQuery } from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
-import { SITE_IMAGE } from "@/api/site";
+import { cn } from "cn";
 import logo from "@/assets/logo.svg";
-import { siteQuery } from "@/session/queries";
+import { STOCK_LOOK, logosOf } from "@/branding/look";
+import { useFirstImage, useImageStatus, useSite } from "@/branding/site";
 
-/** The name and image of the site. Those of Kanidm take their place only once they are needed. */
-export function useSite() {
-  const { t } = useTranslation();
-  const { data: site, isPending } = useQuery(siteQuery);
-  if (isPending) {
-    return { name: "", image: null };
-  }
-  return {
-    name: site?.display_name ?? t("app.name"),
-    image: site?.has_image ? SITE_IMAGE : logo,
-  };
+/** The logo to show. Null if none of them can be loaded. */
+function useLogo(size: "large" | "small") {
+  const image = useFirstImage(logosOf(useSite(), size, logo));
+  const { events } = useImageStatus(image?.source);
+  return { image, events };
 }
 
-/** For the sidebar, beside the name of the site. */
-export function SmallLogo() {
-  const { image } = useSite();
+/**
+ * Beside the name of the site, in the sidebar or on a card. There, the pictures of a theme get the
+ * background that they are made for.
+ */
+export function SmallLogo({ isOnCard = false }: { isOnCard?: boolean }) {
+  const { image, events } = useLogo("small");
+  const { palette } = useSite().look;
+  if (!image) {
+    return null;
+  }
+  const isBranding = image.kind === "branding";
   return (
-    <span className="h-10 w-12 shrink-0 rounded-md bg-logo p-1">
-      {image && <img src={image} alt="" className="size-full object-contain" />}
+    <span
+      className={cn(
+        "shrink-0 rounded-md",
+        isBranding ? "size-10" : "h-10 w-12 bg-logo p-1",
+        isBranding && isOnCard && "size-11 bg-sidebar p-1",
+        isBranding && isOnCard && palette && "branded",
+      )}
+    >
+      <img
+        key={image.source}
+        src={image.source}
+        alt=""
+        className="size-full object-contain"
+        {...events}
+      />
     </span>
   );
 }
 
-/** For pages without a session, where nothing else names the site. */
+/**
+ * For pages without a session, where nothing else names the site. This has the height of the first
+ * logo from the beginning, and that of the name if the site has a theme, so that a form below does not
+ * move if something else has to replace the logo.
+ */
 export function LargeLogo() {
-  const { name, image } = useSite();
-  if (image === SITE_IMAGE) {
-    // Its shape and colours are unknown, so it needs a background and its own space.
+  const site = useSite();
+  const [first] = logosOf(site, "large", logo);
+  const { image, events } = useLogo("large");
+  // Any theme counts, also one that only has a layout or the picture of another page.
+  const isBranded = site.look !== STOCK_LOOK;
+  let height = "min-h-30";
+  if (first?.kind === "branding") {
+    height = "min-h-31";
+  } else if (first?.kind === "packaged" && !site.look.palette) {
+    height = "min-h-28.5";
+  }
+  return (
+    <div
+      className={cn(
+        "grid max-w-full items-end justify-items-center *:col-start-1 *:row-start-1",
+        height,
+      )}
+    >
+      {image && <Logo image={image} events={events} />}
+      {(!image || isBranded) && (
+        <p
+          className={cn(
+            "mb-3 min-w-0 text-center text-2xl font-semibold wrap-anywhere text-hero-foreground",
+            image && "invisible",
+          )}
+        >
+          <bdi>{site.name}</bdi>
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Logo({
+  image: { source, kind },
+  events,
+}: {
+  image: NonNullable<ReturnType<typeof useLogo>["image"]>;
+  events: ReturnType<typeof useLogo>["events"];
+}) {
+  const {
+    name,
+    look: { palette },
+  } = useSite();
+  if (kind === "packaged" && !palette) {
+    // The bottom of the image is empty.
     return (
-      <img
-        src={image}
-        alt={name}
-        className="mb-2 h-28 max-w-full rounded-xl bg-logo object-contain p-3"
-      />
+      <div className="-mb-8.5 size-37 text-hero-foreground">
+        <img src={source} alt={name} className="size-full object-contain" {...events} />
+      </div>
     );
   }
-  // The bottom of the image is empty.
   return (
-    <div className="-mb-8.5 size-37">
-      {image && <img src={image} alt={name} className="size-full object-contain" />}
-    </div>
+    <img
+      key={source}
+      src={source}
+      alt={name}
+      className={cn(
+        "h-28 max-w-full object-contain",
+        // The picture of a theme is made for the panel. Those of others have unknown shapes and
+        // colours, so they need a background and their own space.
+        kind === "branding"
+          ? "mb-3 text-hero-foreground"
+          : "mb-2 rounded-xl bg-logo p-3 text-logo-foreground",
+      )}
+      {...events}
+    />
   );
 }
