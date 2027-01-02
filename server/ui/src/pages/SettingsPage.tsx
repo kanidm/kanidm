@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { BRANDING_ATTRIBUTE } from "@/api/branding";
 import { DOMAIN, saveEntry } from "@/api/entry";
 import { isRefused } from "@/api/request";
 import { ActionDialog } from "@/administration/ActionDialog";
@@ -7,6 +8,8 @@ import { PageHeader } from "@/administration/PageHeader";
 import { RowsCard } from "@/administration/RowsCard";
 import { Problem } from "@/administration/listParts";
 import { useDialog } from "@/administration/useDialog";
+import { BrandingCard } from "@/branding/BrandingCard";
+import { useBrandingView } from "@/branding/useBrandingAccess";
 import { Card } from "@/components/Card";
 import { Button } from "@/components/ui/button";
 import { Detail } from "@/entry/DetailsCard";
@@ -24,8 +27,10 @@ export function SettingsPage() {
   const administration = useQuery(administrationQuery);
   const canView = isOffered(administration.data?.domain);
   const domain = useQuery({ ...domainQuery(session), enabled: canView });
-  // The user can perhaps only see something else of this entry.
+  // The user can perhaps only see some of this entry, or nothing of it.
   const isHidden = domain.data?.canSee(SETTING) === false;
+  const canSee = useBrandingView(administration, domain);
+  const hasBranding = canView && canSee.domain === true;
   const entry = canView && !isHidden ? domain.data : undefined;
   const { error, refetch } = canView ? domain : administration;
   const isCurrent = entry !== undefined && !domain.isPlaceholderData;
@@ -39,6 +44,11 @@ export function SettingsPage() {
     entry?.canChange(SETTING) ?? false,
     t("settings.changeDenied"),
   );
+  const isUnlocked = session.privilege.state === "active" && !domain.isPlaceholderData;
+  // The server only says so once editing is unlocked, as in `EntryState`.
+  const canBrand =
+    session.privilege.state !== "read_only" &&
+    (!isUnlocked || domain.data?.canChange(BRANDING_ATTRIBUTE) === true);
   const isOn = entry?.texts[SETTING] === "true";
   const { queryKey } = domainQuery(session);
   const change = async (isAllowed: boolean) => {
@@ -60,7 +70,7 @@ export function SettingsPage() {
   return (
     <>
       <PageHeader title={t("settings.title")} subtitle={t("settings.description")} />
-      {entry ? (
+      {entry && (
         <RowsCard
           title={t("settings.emailTitle")}
           description={t("settings.emailText")}
@@ -77,7 +87,9 @@ export function SettingsPage() {
             {isOn ? t("settings.emailOn") : t("settings.emailOff")}
           </li>
         </RowsCard>
-      ) : (
+      )}
+      {hasBranding && <BrandingCard canChange={canBrand} />}
+      {!entry && !hasBranding && (
         <Card className="overflow-hidden p-0">
           <Problem
             texts={{ failed: t("settings.failed"), denied: t("settings.denied") }}

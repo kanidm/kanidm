@@ -205,6 +205,13 @@ const settingsRoute = createRoute({
   component: SettingsPage,
 });
 
+const brandingRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/settings/branding",
+  component: lazyRouteComponent(() => import("@/pages/BrandingPage"), "BrandingPage"),
+  staticData: { parent: { to: "/settings", title: (t) => t("settings.title") } },
+});
+
 const notFoundRoute = createRoute({
   getParentRoute: () => sessionRoute,
   path: "$",
@@ -303,6 +310,7 @@ export function createAppRouter() {
         customFieldsRoute,
         customFieldRoute,
         settingsRoute,
+        brandingRoute,
         notFoundRoute,
       ]),
       loginRoute,
@@ -338,7 +346,8 @@ declare module "@tanstack/react-router" {
         | "/oauth2-clients"
         | "/provisioning"
         | "/service-accounts"
-        | "/custom-fields";
+        | "/custom-fields"
+        | "/settings";
       title: (t: TFunction) => string;
     };
     /** The same for a page that belongs to one entry, whose name the link has to load. */
