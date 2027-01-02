@@ -1,50 +1,48 @@
 # UI branding
 
-Status: proposed for the `andrewreid/kanidm` downstream fork. This extends the
-[web client and HTTP API](web_client_api.md). It does not describe settings available today.
+This is the agreed design for the `andrewreid/kanidm` downstream fork. It extends the
+[web client and HTTP API](web_client_api.md). The settings are not yet available.
 
-Baseline: `f9912fc6f95647f84ee379d0e34e0953dcb063f5`, on the 1.14 pilot line. The workspace says `1.13.0-dev`
-(`Cargo.toml:2`). The target is domain level 18, patch 10 (`server/lib/src/constants/mod.rs:98-115`). Source references
-below are relative to the repository root at that commit unless marked upstream.
+Source references are relative to the repository root at `f9912fc6f95647f84ee379d0e34e0953dcb063f5` on the 1.14 pilot
+line unless marked upstream. The workspace says `1.13.0-dev` (`Cargo.toml:2`). That build targets domain level 18, patch
+10 (`server/lib/src/constants/mod.rs:98-115`).
 
-## Recommendation
+## What ships
 
-Let a domain administrator open **Settings → Branding**, preview the site at phone and desktop widths and publish one
-complete theme. Keep the sign-in form, its instructions and every security decision in Kanidm. Anyone can see the
-published design before signing in. Sites without branding keep their appearance after loading. Two changes apply
-everywhere, a neutral initial loading screen and isolation of the site name in text.
+A domain administrator can open **Settings → Branding**, preview the site at phone and desktop widths and publish one
+complete theme. Anyone can see the published design before signing in. Sites without branding keep their appearance
+after loading. All sites get a neutral initial loading screen and isolation of the site name in text.
 
-Ship the centred version first. Add one illustrated layout only after checking the image quality, cost of the larger
-domain entry and a second coordinated upgrade. Both tiers keep the same sign-in card. Neither reproduces every detail of
-the design study.
+Ship both layouts in one release at one pilot patch level. Operators pause traffic and replication once to upgrade every
+replica. The release includes three colours, three optional PNG marks, centred sign-in by default and one responsive
+split with optional illustrations and built-in paper. The welcome card on Applications is off by default. The release
+waits for the image, layout and replication checks for the complete theme.
 
-| Scope                              | What the owner sees                                                                                                                                                        | Cost and limits                                                                                                                                                                                                                 |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Essentials (B, centred)         | Existing site name, teal surround and sidebar, ivory lettering, gold selection in navigation, a large logo, small sidebar shield and one star for the tab and home screen. | One palette, three optional PNGs, replication and an editor. No illustrations, serif type, paper or welcome banner.                                                                                                             |
-| 2. Illustrated (A, split)          | A crest beside the card, a smaller mascot above it on phones, distinct help and farewell art, optional serif headings, a paper effect and an applications banner.          | Four image slots, WebP validation, responsive and accessibility tests. Approximate texture, type and framing.                                                                                                                   |
-| 3. CSS or HTML templates (decline) | Could reproduce the precise gradients, ornaments, masks, positions and rewritten forms.                                                                                    | Makes the page structure a public interface. CSS can hide warnings or disguise actions. Templates can introduce inputs and destinations. Every release would need security and compatibility review for arbitrary combinations. |
+**What administrators can change.** The same three colours apply to the sidebar and sign-in surround in both modes. For
+example, a teal panel can carry ivory lettering and a solid gold selection with teal text. A site can use its own logo
+above the card, a small sidebar mark and one icon for the tab and home screen. In the split layout a crest can sit
+beside the username card on a wide screen and a compact illustration above it on a phone.
 
-**What stays different from the study.** In both layouts, even on a teal surround, the light card is white and its
-primary button stays blue (`#2A3455`). The light workspace stays cool grey (`#F4F6FA`). Dark mode keeps its own card,
-primary and workspace colours. Gold is for the navigation selection and any links directly on teal. The form and its
-links never sit directly on the branded background (`server/ui/src/login/SignIn.tsx:118-123`,
-`server/ui/src/components/Card.tsx:4-5`, `server/ui/src/components/ui/button.tsx:8-16`,
-`server/ui/src/styles/tokens.css:8-23` and `:65-74`).
+**What Kanidm controls.** Keep the standard headings, form, instructions, links and primary button. There is no button
+colour setting or separate dark palette. The light card stays white, its button blue (`#2A3455`) and the workspace cool
+grey (`#F4F6FA`). Dark mode keeps its own card, primary and workspace colours. The form and its links never sit directly
+on the branded background (`server/ui/src/login/SignIn.tsx:118-123`, `server/ui/src/components/Card.tsx:4-5`,
+`server/ui/src/components/ui/button.tsx:8-16`, `server/ui/src/styles/tokens.css:8-23` and `:65-74`).
 
-**C, booklet (defer).** An open passport puts the form on the right-hand page. Its spine, page edges and crops demand
-specially composed artwork. Long forms, zoom, the on-screen keyboard and narrow displays need a separate reflow design.
-If demand warrants it, reuse the same slots in a tested client layout. None of A, B or C needs arbitrary CSS.
-
-Use the study's 54/46 split and 830 CSS pixel stacking point as references. Let the client choose the breakpoint. Use
-synthetic examples in tests and the book. No family artwork, prototype code or default family theme ships.
+Keep the page structure in the client. Custom CSS could hide warnings or disguise actions. HTML templates could add
+inputs and destinations. A booklet layout would need its own artwork, cropping and reflow for long forms, zoom and
+on-screen keyboards. Use the design study's 54/46 split and 830 CSS pixel stacking point as references. Let the client
+choose the breakpoint. Use synthetic examples in tests and the book. No family artwork, prototype code or default family
+theme ships.
 
 ## What the fork does today
 
 ### Settings and access
 
-1. Navigation offers `/ui/settings` from `domain.view`. The page checks visibility of `domain_allow_email_login`, the
-   only setting, and uses the session and effective access for editing. It invalidates the site query even if the result
-   is uncertain (`server/ui/src/layout/Navigation.tsx:71-76`, `server/ui/src/pages/SettingsPage.tsx:17-56`).
+1. Navigation offers `/ui/settings` when `domain.view` or `domain.create` is true
+   (`server/ui/src/entry/queries.ts:81-82`). The page checks visibility of `domain_allow_email_login`, the only setting,
+   and uses the session and effective access for editing. It invalidates the site query even if the result is uncertain
+   (`server/ui/src/layout/Navigation.tsx:71-76`, `server/ui/src/pages/SettingsPage.tsx:17-56`).
 2. `GET /v1/self/_administration` passes the caller to the read actor. The query checks whether a search profile covers
    that attribute on the domain UUID. It always returns false for domain creation
    (`server/core/src/https/v1.rs:2972-2992`, `server/core/src/actors/v1_read.rs:1494-1507`,
@@ -69,11 +67,12 @@ Both are single-valued and replicated by default (`server/lib/src/migration_data
 `server/lib/src/migration_data/dl_1_13/groups.rs:88-105` and `:130-139`). Scope and the protected domain attribute list
 further constrain profile grants (`server/lib/src/server/access/modify.rs:206-223`, `:257-290`, `:433-453`).
 
-The [existing CLI](../../customising.md) sets the name with `PUT /v1/domain/_attr/domain_display_name`. The handler
-fixes the target and the write actor replaces the value as the caller (`libs/client/src/lib.rs:2022-2032`,
-`server/core/src/https/v1.rs:2668-2687`, `server/core/src/actors/v1_write.rs:1112-1134` and `:49-93`). The fallback is
-`Kanidm <domain name>`. This name also supplies the WebAuthn relying party name at start-up and the issuer in credential
-updates (`server/lib/src/server/mod.rs:3173-3187`, `server/lib/src/idm/server.rs:184-190` and `:218-219`,
+The [existing CLI](../../customising.md) (`tools/cli/src/cli/domain/mod.rs:38`) sets the name with
+`PUT /v1/domain/_attr/domain_display_name`. The handler fixes the target and the write actor replaces the value as the
+caller (`libs/client/src/lib.rs:2022-2032`, `server/core/src/https/v1.rs:2668-2687`,
+`server/core/src/actors/v1_write.rs:1112-1134` and `:49-93`). The fallback is `Kanidm <domain name>`. This name also
+supplies the WebAuthn relying party name at start-up and the issuer in credential updates
+(`server/lib/src/server/mod.rs:3173-3187`, `server/lib/src/idm/server.rs:184-190` and `:218-219`,
 `server/lib/src/idm/credupdatesession.rs:1023-1030`). Changing it for a decorative heading would have other effects.
 
 ### Images
@@ -151,8 +150,8 @@ ordering or authority.
 
 Use `serde_with::Bytes` on every image byte vector in the storage type. It uses Serde's byte serializer, producing a
 definite-length CBOR byte string (major type 2). The generic envelope alone would encode an ordinary `Vec<u8>` as an
-array of integers (major type 4). For evenly distributed bytes, 128 KiB would take about 244 KiB before record overhead.
-Both `serde_with` and `serde_cbor_2` are already direct dependencies under their workspace names
+array of integers (major type 4). For evenly distributed bytes, 768 KiB would take about 1464 KiB before record
+overhead. Both `serde_with` and `serde_cbor_2` are already direct dependencies under their workspace names
 (`server/lib/Cargo.toml:57` and `:79`, `Cargo.toml:271-275`, `Cargo.lock:6536-6537` and `:6611-6612`). No separate
 `serde_bytes` dependency is needed. Require a byte-for-byte match on re-encoding a stored record so that alternate
 encodings cannot acquire a second revision.
@@ -163,7 +162,11 @@ encodings cannot acquire a second revision.
 plugin for writes. Share the checked, immutable presentation through the domain snapshot. Do no image decoding on a
 public read.
 
-### Format 1
+### Theme fields
+
+Use a single stored format, version 1, for both layouts. The version identifies the encoding and validation rules for
+future readers. Adding or removing illustrations is an ordinary edit. The marks, palette and
+[layout and illustration fields](#layout-and-illustrations) are optional.
 
 | Field          | Accepted value                                            | If omitted                                       |
 | -------------- | --------------------------------------------------------- | ------------------------------------------------ |
@@ -172,12 +175,14 @@ public read.
 | `sidebar_mark` | Square static PNG, 32–256 pixels per side, at most 32 KiB | Same fallback chain starting with the large logo |
 | `icon`         | One 180 × 180 static PNG, at most 32 KiB                  | Bundled tab and touch icons                      |
 
-Show a new large logo up to 112 CSS pixels high without a white plate. Show a supplied square mark at 32–64 CSS pixels.
-Preview each on the actual background and preserve the site name even if the art blends in. Put both legacy and packaged
-fallbacks on a white plate on branded surfaces. Keep existing logo placement on unconfigured sites. The browser scales
-the touch icon for the tab. Preview it at 16 and 32 pixels. Defer a separate favicon upload.
+Use the branding logo first, then the current domain image, then the packaged logo. A colour-only theme therefore keeps
+an existing site image. Show a new large logo up to 112 CSS pixels high without a white plate. Show a supplied square
+mark at 32–64 CSS pixels. Preview each on the actual background and preserve the site name even if the art blends in.
+Put both legacy and packaged fallbacks on a white plate on branded surfaces. Keep existing logo placement on
+unconfigured sites. The browser scales the touch icon for the tab. Preview it at 16 and 32 pixels. Defer a separate
+favicon upload.
 
-**No new text in tier 1.** Reuse `display_name` through `useSite` for login, sidebar and page titles
+**Site name.** Reuse `display_name` through `useSite` for login, sidebar and page titles
 (`server/ui/src/layout/SiteLogo.tsx:8-17`, `server/ui/src/pages/LoginPage.tsx:19-33`,
 `server/ui/src/layout/Sidebar.tsx:29-35`, `server/ui/src/layout/PageTitle.tsx:18-29`). Show it read-only in the preview
 and explain the existing domain command and its WebAuthn and credential effects. A branding delegate cannot rename the
@@ -192,17 +197,18 @@ partial triples. Require at least 4.5:1 for **both** lettering against panel and
 [WCAG relative luminance and contrast](https://www.w3.org/TR/WCAG22/#contrast-minimum) without rounding. The server
 checks this on publish and snapshot construction. The client checks it before preview and display.
 
-Apply this mapping only when a palette is set, and only to branded navigation (including the phone menu) and the public
-surround. With an image-only theme, keep stock colours and use the existing hero foreground for logo text.
+Apply this mapping only when a palette is set, and only to navigation and the public surround. On a phone keep the top
+bar and menu button stock. Apply the sidebar colours inside the opened menu (`server/ui/src/layout/AppLayout.tsx:32-38`
+and `:88-124`). With an image-only theme, keep stock colours and use the existing hero foreground for logo text.
 
 | Existing properties or state                                                                     | Branded rendering                                                                                                                                                         |
 | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--sidebar`, `--hero`, `--sidebar-item-hover`                                                    | Solid panel. Hover adds an underline or an inset current-colour stroke for an icon. Preserve the selected background on hover.                                            |
 | `--sidebar-foreground`, `--sidebar-item`, `--sidebar-muted`, `--hero-foreground`, `--hero-muted` | Lettering, including quiet text, icons and disabled items. Keep focus on the pending sign-out button and show a translated “Signing out…” label at full contrast.         |
-| `--sidebar-item-current`, `--sidebar-item-current-foreground`                                    | Accent fill and panel text for current and pressed items. Keep a shape or weight cue. Links directly on the panel use underlined accent.                                  |
+| `--sidebar-item-current`, `--sidebar-item-current-foreground`                                    | Solid accent fill and panel-coloured text for current and pressed items. Keep a shape or weight cue. Underline accent links on the panel.                                 |
 | `--sidebar-ring` and focus on the surround                                                       | Use a 3 CSS pixel lettering outline around a 2 CSS pixel panel band. Reserve solid panel space around each target. Never clip the outline. Respect forced system colours. |
 | `--hero-line`                                                                                    | Same as panel. Omit the rosette on branded text surfaces. Keep decoration in the separate illustration area.                                                              |
-| Illustration panel and rule                                                                      | A fixed pair selected together by the tier 2 surface option below.                                                                                                        |
+| Illustration panel and rule                                                                      | The chosen illustration surface sets both colours as a fixed pair.                                                                                                        |
 
 No translucent fills, opacity reductions, intervening artwork or colour transitions under text or controls. Override the
 existing disabled opacity, hover fill and single outline in this scope, including the theme selector and menu close
@@ -243,60 +249,79 @@ In both modes ivory `#FFF7E3` on teal `#052C36` gives 13.85:1 and teal on gold `
 gives only 1.40:1, the light link blue on teal 1.82:1 and the light error red on teal 2.26:1. The stock sidebar ring on
 ivory gives 1.72:1 (`server/ui/src/styles/tokens.css:20-33` and `:42-55`). Keeping the same panel in both modes avoids
 the failing text and focus pairings. The dark card on teal is only 1.06:1 and its border 1.37:1 against teal
-(`server/ui/src/styles/tokens.css:65-78`). The edge is decorative. Keep it stock and require the owner to see that
-near-blend in the dark preview before accepting the layout.
+(`server/ui/src/styles/tokens.css:65-78`). The edge is decorative. Keep it stock and show the low contrast in the dark
+preview.
 
-### Illustrated extension
+### Layout and illustrations
 
-Introduce format 2 only with readers, validation and recovery support on every replica. Continue reading format 1. Keep
-its fields and add these options.
+| Field                        | Behaviour                                                                                                                                           |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `layout`                     | `centred` (default) or `split`. Only the ordinary sign-in username step can use the split.                                                          |
+| `surface`                    | `plain` (default) or built-in `paper` in decorative areas.                                                                                          |
+| `sign_in`, `sign_in_compact` | In the split layout, put wide art beside the username card or compact art above it on narrow screens.                                               |
+| `help`                       | Recovery request, confirmation that the email was requested and ordinary recovery form errors only.                                                 |
+| `signed_out`                 | Farewell art after confirmed, explicit sign-out only.                                                                                               |
+| `welcome`                    | Off by default. A plain card above application search with a standard greeting or a heading of 1–64 Unicode scalar values, at most 256 UTF-8 bytes. |
 
-| Choice                       | Behaviour                                                                                                                                                                                           |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `layout`                     | `centred` (default) or `split`. The latter puts art beside the form on wide screens and above it on narrow ones.                                                                                    |
-| `headings`                   | `standard` (default) or `serif` using Baskerville, Georgia, then the system serif. Only display headings change.                                                                                    |
-| `surface`                    | `plain` (default) or a client-drawn `paper` treatment confined to decorative areas. No texture behind instructions.                                                                                 |
-| `sign_in`, `sign_in_compact` | Wide and narrow sign-in art. Each falls back to the large logo.                                                                                                                                     |
-| `help`, `signed_out`         | Help covers recovery, its email confirmation and ordinary recovery errors at both widths. Farewell art applies only to explicit sign-out.                                                           |
-| `welcome`                    | Off by default. When enabled, add a panel above application search, reuse compact sign-in art and show a client-written greeting or a plain heading of 1–64 scalar values, at most 256 UTF-8 bytes. |
+Use standard headings throughout. Both layouts work with the existing typeface. A system serif would change text widths
+and wrapping across platforms and require another setting and set of previews.
 
-Use installed serif faces first. Where Baskerville and Georgia are unavailable the result varies by platform. Bundling a
-face such as Libre Baskerville would give more consistent metrics at the cost of a pinned dependency, font downloads,
-licence review and notices, glyph coverage checks and tests for layout shifts. Defer it. Follow the existing local font
-packaging rules if added (`server/ui/README.md:139-148`).
+#### When to show the split
 
-Cut separate ornament and panel texture uploads. Use the rosette only in the decorative margin of the built-in paper
-option. Prepare edge fades, glows and any intentional crops in the art itself. Fit the complete export into its box.
-This keeps the form clear of arbitrary overlays and avoids another set of image requests and crop controls.
+On `/ui/login` show the split only when the theme selects it and the username form has no error. Centre every other step
+under the large logo (the shield in the study), including method selection, password, codes, security keys and errors. A
+failure can return to the username step. Keep that error centred too. Returning to a clean username step restores the
+split. Keep OAuth2 sign-in, consent and public error pages centred under the same logo throughout. Leave
+reauthentication and security warnings in their standard layouts. Preserve the actual application, account, scopes,
+warnings and actions.
 
-For both modes, use a solid `#FFFFFF` illustration area with a `#D9DEEA` decorative rule for plain, or `#FFF7E3` with a
-`#B58F47` rule and a client-drawn paper effect for paper. Keep the base behind the art solid and confine ornament to the
-margins. The opaque crest keeps its own background. Transparent mascots reveal the chosen base. Keep banner text on an
-adjacent opaque card surface.
+The username and password are steps on the same page. Today `LoginPage` wraps `SignIn` in `PublicLayout`, and `SignIn`
+owns the login flow and selects the form (`server/ui/src/pages/LoginPage.tsx:22-38`,
+`server/ui/src/login/SignIn.tsx:48-94` and `:165-188`). OAuth2 also uses `SignIn` inside its own layout
+(`server/ui/src/pages/AuthorisePage.tsx:57-69` and `:136-154`).
 
-A missing illustration follows the large logo fallback chain at logo size. Never stretch a small logo into a full panel.
-Keep art decorative, non-interactive and in a bounded box outside the form. Collapse it first on short screens. Limit
-the banner to the applications page. Any personalised greeting uses the signed-in session locally. There is no user
-interpolation language, uploaded font, custom breakpoint, remote URL, alternate form, editable instruction, footer link,
-per-application skin or additional set of dark images.
+Move the `PublicLayout` wrapper into a render function supplied by `LoginPage` alone. On each render, `SignIn` passes
+that function the current content and whether the username step is clear of errors. Use the split only for
+`step.name === "username"` with no `state.failure` and no missing-input error. Make the latter flag, currently local to
+`UsernameForm`, available to that render (`server/ui/src/login/SignIn.tsx:237-271`,
+`server/ui/src/login/LoginFlow.ts:274-286` and `:331-354`). Keep one `PublicLayout` with the card in a stable position
+in the component tree. Change the grid class and decorative area together with the step. Never remount the flow or key
+the form by layout. Preserve entered values, focus and error announcements. This needs no route change or extra
+authentication request.
+
+#### Other illustrated screens
 
 When enabled, email recovery is already linked at `/ui/recover` (`server/ui/src/router.tsx:246-250` and `:312`,
-`server/ui/src/login/SignIn.tsx:300-306`). Keep its enablement and confirmation wording. Do not show help art on
-unrelated errors or security warnings. Preserve all three signed-out reasons
-(`server/ui/src/pages/RecoverPage.tsx:18-57`, `server/ui/src/pages/SignedOutPage.tsx:7-35`). Select farewell art only
-after a confirmed sign-out. The anonymous state alone does not establish that the user chose to leave
-(`server/ui/src/session/SessionGate.tsx:106-121`). Keep the application heading, focus target and search
-(`server/ui/src/pages/ApplicationsPage.tsx:18-42`, `server/ui/src/layout/PageTitle.tsx:12-29`). OAuth2 also uses
-`SignIn` (`server/ui/src/pages/AuthorisePage.tsx:136-154`). Choose the illustrated layout at the page boundary. Keep
-authorisation, consent, reauthentication and credential steps on their standard layouts with the actual application,
-account, scopes, warnings and actions intact.
+`server/ui/src/login/SignIn.tsx:300-306`). Keep its enablement and confirmation wording
+(`server/ui/src/pages/RecoverPage.tsx:18-57`). Keep help art off general errors and security warnings. Preserve all
+three signed-out reasons (`server/ui/src/pages/SignedOutPage.tsx:7-35`). An anonymous session alone does not establish
+that the user chose to leave (`server/ui/src/session/SessionGate.tsx:106-121`).
+
+Keep the Applications heading, focus target and search (`server/ui/src/pages/ApplicationsPage.tsx:18-42`,
+`server/ui/src/layout/PageTitle.tsx:12-29`). When enabled, place the welcome card above search on this page only. Use
+the stock card surface and text in each mode, without paper or a coloured banner. Reuse the compact sign-in art beside
+the greeting. Any personalisation uses the signed-in session locally. There is no user interpolation language.
+
+#### Drawing the art
+
+For both modes use a solid `#FFFFFF` illustration area with a `#D9DEEA` decorative rule for plain, or `#FFF7E3` with a
+`#B58F47` rule for paper. Confine the client-drawn paper effect and rosette to decorative margins. Keep the base behind
+the art solid. An opaque crest keeps its own background. Transparent mascots reveal the chosen base. Never put texture
+behind text or controls.
+
+Prepare fades, glows and intentional crops in the art itself. Fit the complete export into a bounded box outside the
+form. Keep it decorative and non-interactive. Collapse it first on short screens. A missing illustration follows the
+large logo fallback chain at logo size. Never stretch a small logo into a full panel. Do not accept uploaded textures,
+ornaments, fonts, custom breakpoints, remote URLs, alternate forms, editable instructions, footer links, per-application
+skins or a second set of dark images.
 
 ### Validation and reset
 
-Reject unknown fields, duplicate keys, unsupported formats and ill-typed or empty values. For the optional welcome
-heading allow only Unicode letters, marks, decimal digits, ASCII spaces and the punctuation `.,!?'’&():-`. Require at
-least one letter or digit, no surrounding spaces and the length limits above. Reject all bidi controls. No substitutions
-or links. Ignore an invalid welcome heading in the client and use the packaged greeting.
+Reject unknown fields, duplicate keys, unsupported formats and ill-typed or empty values. The one exception is
+`"welcome": {}`, which selects the standard greeting. For the optional welcome heading allow only Unicode letters,
+marks, decimal digits, ASCII spaces and the punctuation `.,!?'’&():-`. Require at least one letter or digit, no
+surrounding spaces and the length limits above. Reject all bidi controls. No substitutions or links. Ignore an invalid
+welcome heading in the client and use the packaged greeting.
 
 The existing UTF-8 attribute checks ASCII controls, including tabs and line breaks
 (`server/lib/src/valueset/utf8.rs:164-167`, `server/lib/src/value.rs:108-124` and `:2627-2647`). Leave it and the API
@@ -307,8 +332,8 @@ In a plain document title wrap the cleaned name with client-supplied first stron
 Never treat these strings as HTML, Markdown or translation keys.
 
 - Accept PNG for marks, and PNG or lossy WebP including alpha for illustrations. Cap each illustration at 1024 × 1024
-  and 256 KiB. Cap all images together at 128 KiB in format 1 and 768 KiB in format 2. Cap stored records at 144 and 784
-  KiB respectively. Apply per-image and total limits both before and after stripping metadata. Show remaining budgets.
+  and 256 KiB. Cap all seven images together at 768 KiB and the complete stored record at 784 KiB. Apply per-image and
+  total limits both before and after stripping metadata. Show remaining budgets.
 - Check bytes, signature, dimensions and declared type before decoding. Require nonzero sides, bounded allocation,
   checked lengths and a full decode matching the declared dimensions. Decode one image at a time with bounded
   concurrency. Discard filenames. Reject any SVG, ICO, GIF, JPEG, animation or trailing data. Rasterise SVG artwork
@@ -322,7 +347,7 @@ Never treat these strings as HTML, Markdown or translation keys.
   Reuse the dimension, trailer and pixel checks (`server/lib/src/valueset/image/png.rs:62-96` and `:125-179`). Advise
   exporting in sRGB because profiles are removed. Both `server/lib/src/valueset/image/test_images/ok.png` and
   `server/ui/src/assets/logo-180.png` contain ancillary chunks. The latter is interlaced.
-- In tier 2 allow only a [WebP container](https://developers.google.com/speed/webp/docs/riff_container) with one VP8
+- For WebP accept only a [WebP container](https://developers.google.com/speed/webp/docs/riff_container) with one VP8
   image, or VP8X (alpha flag only), ALPH and VP8 in order. Verify RIFF and chunk sizes, padding, canvas and frame
   dimensions and exact end of file. The existing validator constructs a decoder and sets limits
   (`server/lib/src/valueset/image/mod.rs:181-204`). Budget new server work for the container checks, bounded pixel
@@ -341,7 +366,7 @@ from FFmpeg's Lanczos PNG output and `cwebp` 1.6.0 with resize and metadata remo
 
 At this size the study needs lossy WebP, with alpha for the three mascots. Quality 80 used about 606 KiB plus 35 KiB for
 the three marks, or 641 of 768 KiB. The crest has about 20 KiB to spare. This establishes size only. Check fine lines,
-legibility, background seams and transparency on actual 2× screens before promising tier 2.
+legibility, background seams and transparency on actual 2× screens before release.
 
 Removing a field restores its fallback. **Reset branding** purges only `domain_ui_branding`. It restores the existing
 domain presentation, packaged icons and layout. Leave the user's mode alone. Name and legacy image edits are independent
@@ -422,22 +447,19 @@ transport error handling. Oversized replication frames remain a separate operati
 ### Upgrade and rollback
 
 Level 18 loads compiled schema locally (`server/lib/src/server/mod.rs:2716-2719`,
-`server/lib/src/server/migrations.rs:1094-1104` and `:1248`). Use the next available pilot patch for the new attribute,
-rights and format 1, then a distinct later patch for format 2 (11 and 12 if still available). Startup raises the local
-patch and runs migration hooks (`server/lib/src/server/migrations.rs:206-229`,
-`server/lib/src/server/mod.rs:3145-3157`). Seed no theme. Require the compiled reader and writer, installed attribute,
-domain level 18 and at least the format's patch to publish. Format 2 builds continue reading format 1. A patch alone
-cannot prove fleet readiness. Freeze format 1's accepted stored bytes and validation rules across builds. Any tightening
-requires a new format and coordinated patch with a compatibility and migration plan for existing themes. Two readers
-advertising the same format must agree on the same bytes.
+`server/lib/src/server/migrations.rs:1094-1104` and `:1248`). Use one pilot patch (11 if still available) for the
+attribute, default rights and complete theme. Startup raises the local patch and runs migration hooks
+(`server/lib/src/server/migrations.rs:206-229`, `server/lib/src/server/mod.rs:3145-3157`). Seed no theme. For every
+publish require the installed attribute, domain level 18 and at least the branding patch on the writer.
 
-**Two separate releases mean two coordinated upgrades.** Apply the procedure below for each. To take one outage, wait
-for the second build and upgrade straight to it after testing the combined migration.
+Every replica must run the same complete build before publishing begins. A local patch check cannot establish that other
+replicas can read the theme. Keep the accepted bytes and validation rules for version 1 stable across builds. A future
+incompatible change needs a new format version, a coordinated patch and a plan for reading or migrating existing themes.
 
 Both replication level bounds are 18 (`server/lib/src/constants/mod.rs:147-150`). Incremental data checks patch
 equality, but development-tainted peers substitute `u32::MAX`. Refresh checks the level and development status, without
 an equivalent patch comparison (`server/lib/src/repl/supplier.rs:346-353`, `server/lib/src/repl/consumer.rs:454-470` and
-`:813-833`). **Do not replicate between these builds during upgrade.**
+`:813-833`). **Keep old and new builds isolated throughout the upgrade.**
 
 Follow the [pilot procedure](../../server_updates.md#114-pilot-patch-level-4). Pause traffic and replication, inventory
 every peer including offline and API-only peers, and back each up with its exact build. Start all on the same new build
@@ -461,10 +483,10 @@ OpenAPI and validate the responses in `server/ui/src/api`.
 | `PUT /v1/domain/_branding`                   | Send `base_revision` and the complete theme, or null for the theme to reset. Return the resulting state and revision after commit.                                                                                                             |
 | `DELETE /v1/domain/_attr/domain_ui_branding` | Existing generic purge with JSON null. An authorised unconditional reset for CLI recovery even if the editor cannot load.                                                                                                                      |
 
-Cap the complete JSON request before buffering at 192 KiB on format 1 builds and 1100 KiB on format 2 builds. Bound
-nesting, fields and base64 lengths. Enforce the smaller decoded limits for each format. Reject unsupported media with
-415, oversized bodies with 413 and invalid fields with 400 and safe field errors. Require authentication (401) and
-permission (403) before revealing current state. Keep administrative responses and errors non-cacheable.
+Limit the complete JSON request to 1100 KiB before buffering. Bound nesting, fields and base64 lengths. Enforce the
+per-image, aggregate and stored record limits after decoding. Reject unsupported media with 415, oversized bodies with
+413 and invalid fields with 400 and safe field errors. Require authentication (401) and permission (403) before
+revealing current state. Keep administrative responses and errors non-cacheable.
 
 Use the existing revision and 409 conflict pattern (`server/lib/src/idm/scim_outbound/admin/mod.rs:122-127`,
 `server/core/src/https/v1_scim_outbound.rs:16-21`). A save resubmits every asset. Without the local check, changing a
@@ -474,11 +496,11 @@ It cannot detect an edit still on another replica. No new conditional HTTP heade
 
 ### JSON contract
 
-The following examples use an illustrative theme revision and a one-pixel PNG for brevity. Revisions and image digests
-are 64 lowercase hexadecimal characters, except for the literal revision `"unset"` when the attribute is absent. The
-image digest covers the stored image bytes alone. Use padded standard base64 without whitespace on the admin API. Omit
-absent options and slots. The only nullable values are the whole theme on reset and the admin response theme when no
-editable value exists.
+The first two examples show the same split theme with a sample revision and a one-pixel PNG for brevity. Revisions and
+image digests are 64 lowercase hexadecimal characters, except for the literal revision `"unset"` when the attribute is
+absent. The image digest covers the stored image bytes alone. Use padded standard base64 without whitespace on the admin
+API. Omit absent options and slots. The only nullable values are the whole theme on reset and the admin response theme
+when no editable value exists.
 
 **Public GET.** Keep the fields read by `server/ui/src/api/site.ts:4-12`. Add `branding` only for a ready record.
 
@@ -493,7 +515,10 @@ editable value exists.
     "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "format": 1,
     "palette": { "panel": "#052C36", "lettering": "#FFF7E3", "accent": "#F6CE80" },
-    "logo": "85eb037805891a937cf560160a2cce5a3924f07fbdd33a2dcb8dfc517318e0c4"
+    "layout": "split",
+    "surface": "paper",
+    "welcome": {},
+    "sign_in": "85eb037805891a937cf560160a2cce5a3924f07fbdd33a2dcb8dfc517318e0c4"
   }
 }
 ```
@@ -508,7 +533,10 @@ commit. For `ready` the theme is complete.
   "theme": {
     "format": 1,
     "palette": { "panel": "#052C36", "lettering": "#FFF7E3", "accent": "#F6CE80" },
-    "logo": {
+    "layout": "split",
+    "surface": "paper",
+    "welcome": {},
+    "sign_in": {
       "media_type": "image/png",
       "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4dq4BAAUCAkUaJLwnAAAAAElFTkSuQmCC"
     }
@@ -546,11 +574,11 @@ Absent and unusable entries respectively return these responses. The latter revi
 { "base_revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "theme": null }
 ```
 
-Require both keys. Use the admin GET theme shape for a full replacement. Require `format` and at least one setting.
-Every image field uses the same object on the admin API and a digest on the public API. Media types are `image/png` and,
-for format 2 illustrations only, `image/webp`. Format 2 adds the layout, headings and surface strings, four illustration
-fields and optional `welcome` object. Omit it to disable the banner, send `{}` for the standard greeting or
-`{"heading":"Welcome"}` for custom text. Non-image options use the same shape publicly and privately.
+Require both keys. For a full replacement use the admin GET theme shape with `"format": 1` and at least one setting.
+Every image field uses the same object on the admin API and a digest on the public API. Accept `image/png` for all slots
+and `image/webp` for illustrations only. The `layout` and `surface` strings, palette and optional `welcome` object have
+the same shape publicly and privately. Omit `welcome` to disable the card, send `{}` for the standard greeting or
+`{"heading":"Welcome"}` for custom text.
 
 **Errors.** Follow the existing single-key `OperationError` encoding (`proto/src/internal/error.rs:64-66`,
 `server/ui/src/api/request.ts:53-75`). Add a typed `InvalidBranding` error for a field failure (400).
@@ -566,16 +594,16 @@ an unknown key or value. Use `"invalidvaluestate"` for malformed requests and `"
 
 ### Who can publish
 
-Extend `idm_acp_domain_admin` for `domain_admins` with search, modify-present and modify-remove on the new attribute
-only. Extend the protected domain list as well. Follow the idempotent migration helper which leaves a deleted profile
-absent (`server/lib/src/server/migrations.rs:1383-1406`). Review customised receivers and targets before upgrade. An
-operator can instead grant those same attribute rights on the live UUID to a narrower existing group. No new built-in
-group is needed.
+The owner explicitly approved a change to the default rights of the built-in `domain_admins` group. Its members may
+publish and reset branding by default. Extend `idm_acp_domain_admin` with search, modify-present and modify-remove on
+`domain_ui_branding` only. Add the attribute to the protected domain list. Members of `system_admins` inherit the grant.
+Leave the default rights of `idm_admins`, OAuth2 managers and ordinary users unchanged.
 
-**Maintainer approval is required for this expansion of default rights**, including inherited rights for
-`system_admins`. Give no new rights to `idm_admins`, OAuth2 managers or ordinary users. Any change to their defaults
-requires a separate explicit maintainer decision. A branding delegate receives no right to change email login, the
-domain name, existing images, OAuth2 settings or access profiles.
+Use the idempotent migration helper, which leaves a deleted profile absent
+(`server/lib/src/server/migrations.rs:1383-1406`). Check customised receivers and targets before upgrade. The helper
+adds rights to the existing profile, so its actual receivers matter. Operators can delegate the same attribute rights on
+the live domain UUID to an existing group. That grant confers no right to change email login, the domain name, existing
+images, OAuth2 settings or access profiles.
 
 - Change `domain.view` to mean readable email login **or** readable branding. Check each card independently with
   `extAccessCheck`, even for an unset value. Use `canChange` for publishing and `canSee` plus `canRemove` for the reset
@@ -650,9 +678,10 @@ editing (`server/ui/src/pages/RevokePage.tsx:14-24`, `server/ui/src/pages/Verify
    for branding. Preserve the [affinity required for login](web_client_api.md#in-progress-login-cookie) and
    authorisation.
 6. The site query currently has infinite stale time, and the username step can refetch it
-   (`server/ui/src/session/queries.ts:20-24`, `server/ui/src/login/SignIn.tsx:240-253`). Pin presentation during an
-   active flow while continuing to refresh feature flags. Revalidate on a new flow, return to the applications page and
-   after publish or reset. Do not replace the form, lose focus or clear entered values on a background refresh.
+   (`server/ui/src/session/queries.ts:20-24`, `server/ui/src/login/SignIn.tsx:240-253`). Pin the theme during an active
+   flow while continuing to refresh feature flags. The [step](#when-to-show-the-split) still determines whether to show
+   the split. Revalidate on a new flow, return to the applications page and after publish or reset. Do not replace the
+   form, lose focus or clear entered values on a background refresh.
 
 ## Editing and recovering a theme
 
@@ -661,19 +690,20 @@ as permitted. Show loading, denied, unsupported and unavailable states separatel
 words and pictures are public, even the applications artwork.
 
 - Pair three colour pickers with labelled hex inputs, live contrast ratios and field errors. Show the site name, an
-  upload and remove control per slot, accepted file types, dimensions and budget. Tier 2 adds layout, headings,
-  illustration surface and an optional one-line welcome heading.
+  upload and remove control per slot, accepted file types, dimensions and remaining budget. Offer centred or split
+  sign-in, plain or paper decoration and an optional welcome card with a custom heading. Show the standard greeting when
+  no heading is supplied.
 - Keep drafts in memory. Use inert components and synthetic content to preview both widths and modes. Limit local
   previews to checked, bounded raster data URLs in image elements. No live login, external requests or public draft.
 - Show the complete result, fallback changes and real origin before publishing. Confirm reset with the logo that will
   return. Keep a draft on validation errors. On expired elevation require reauthentication and fresh access. Clear
   drafts on logout, account change or lost access. On a lost response report the outcome as unknown and read back before
   another save. Never retry automatically.
-- Ship `kanidm system domain branding reset` first, using the existing unconditional purge. Warn that it removes the
-  current theme even if it has changed. To revert to a particular design, save the ready theme from the authenticated
-  GET and submit it with the destination's current revision through PUT. Validate every import like an edit. Verify the
-  resulting revision on each replica. No server-side drafts or history. Defer dedicated UI and CLI import/export
-  controls until tier 2, when the multi-image set makes manual recovery more expensive.
+- Include export and import in the editor and CLI. Export the complete ready theme from the authenticated GET. Validate
+  an import like an edit. In the editor, preview it before publishing. Submit it through PUT with the destination's
+  current revision. Verify the resulting revision on each replica. Keep no server-side drafts or history.
+- For recovery without the editor, provide `kanidm system domain branding reset` using the existing unconditional purge.
+  Warn that it removes the current theme even if it has changed.
 
 ## Security review and verification
 
@@ -713,78 +743,76 @@ separate from implementation, with negative, audit, upgrade and restore evidence
 
 ## Delivery
 
-Review steps 1–5 separately on one integration branch, `integration/ui-branding`. Only the completed set may enter the
-pilot release branch. Build intermediate commits solely for isolated tests. Steps 1–5 share a patch, so replication
-cannot distinguish them. An earlier peer could accept the bytes without displaying a theme or reporting an error. Apply
-the same release rule to the illustrated extension.
+Review the following changes separately on `integration/ui-branding`. Keep the schema, migration and HTTP endpoints in
+distinct commits. Only the complete set may enter the pilot release branch. Use intermediate builds solely for isolated
+tests. Builds that share a patch can still differ in their readers and validators. An incomplete peer could accept the
+bytes without displaying a theme or reporting an error.
 
-1. **Schema and migration.** Follow the email-login patch 9 model in `ea9d39028cf413c07d36e835da898b52a97b13f1`. On the
-   integration branch raise the target patch to 11 if available. Register the optional attribute, extend the protected
-   list, migrate the approved rights and add the patch entry to [Server updates](../../server_updates.md) in this step.
-   Level 18 loads the compiled schema. The patch gate runs the access migration at startup. Step 2 checks the minimum
-   patch for the requested format on each publish. Test a fresh domain, upgrade from patch 10 and earlier, repeated
-   startup, deleted or customised profiles, inherited and delegated permissions and no default theme. Exercise
-   mixed-build isolation and rollback on disposable copies.
-2. **Storage and validation.** Add format 1, domain plugin checks for the installed schema, level and patch on publish,
-   snapshot fallback and tracing. Assert `serde_with::Bytes` gives CBOR byte strings and the maximum image set fits the
-   record cap. Pin stored fixtures and their digests. Check unchanged-revision reuse, redacted debug output, PNG
-   metadata removal before hashing, interlace, indexed transparency, greyscale, malformed chunks, APNG and trailers.
-   Unit-test limits and both contrast inequalities at and around the threshold. Use `#[qs_pair_test]`
-   (`server/lib/src/repl/tests.rs:2064-2079`) for refresh, incremental updates, concurrent replaces, equal timestamps,
-   reset racing publish and unrelated domain writes in both orders. Compare bytes and rendered state after convergence.
-   Inject malformed, oversized and unknown-format opaque payloads alongside a credential change and revocation. Prove
-   both updates arrive, the original bytes survive, no theme or stale assets are served and reset works. Repeat across
-   refresh, restart and backup/restore with no prior snapshot. Test failed commits separately
-   (`server/lib/src/server/atomicity_tests.rs:90-105`, `server/lib/src/be/mod.rs:2816`).
-3. **HTTP API and CLI.** Add actors, routes, typed client, OpenAPI, discovery and CLI reset. Amend the
-   [web client contract](web_client_api.md) in this step for the optional site field, digest-only caching exception,
-   settings operations and error shapes (`book/src/developers/designs/web_client_api.md:211-230`, `:319` and
-   `:1184-1192`). Share JSON fixtures with step 4. Extend `server/testkit/tests/testkit/session.rs:582-644`,
+1. **Schema and access migration.** Follow the email-login patch 9 model in `ea9d39028cf413c07d36e835da898b52a97b13f1`.
+   Register the optional attribute in the compiled level 18 schema and extend the protected list. In the migration
+   commit raise the target patch to 11 if available, extend the domain administrator profile at startup and add one
+   entry to [Server updates](../../server_updates.md). Test a fresh domain, upgrades from patch 10 and earlier, repeated
+   startup, deleted or customised profiles, inherited and delegated permissions and no default theme. Verify the new
+   default for `domain_admins` and unchanged rights for `idm_admins`. Rehearse isolation of old peers, the coordinated
+   upgrade and rollback on disposable copies.
+2. **Storage, validation and replication.** Implement the complete version 1 record, domain plugin checks for the
+   installed schema, level and patch on publish, snapshot fallback and tracing. Assert `serde_with::Bytes` gives CBOR
+   byte strings and the maximum image set fits the record cap. Pin stored fixtures and their digests. Check unchanged
+   revision reuse, redacted debug output, PNG metadata removal before hashing, interlace, indexed transparency,
+   greyscale, malformed chunks, APNG and trailers. Test the WebP container and bounded decode, including alpha,
+   animation and malformed files. Fuzz both decoders. Test the individual and combined budgets and both contrast
+   inequalities at and around the threshold.
+
+   Use `#[qs_pair_test]` (`server/lib/src/repl/tests.rs:2064-2079`) for refresh, incremental updates, concurrent
+   replacements, equal timestamps, reset racing publish and unrelated domain writes in both orders. Compare bytes and
+   rendered state after convergence. Measure the maximum record's cost on writes, refresh and backup. Inject malformed,
+   oversized and unknown-format payloads alongside a credential change and revocation. Prove both updates arrive, the
+   original bytes survive, no theme or stale assets are served and reset works. Repeat across refresh, restart and
+   backup/restore with no prior snapshot (`server/lib/src/be/mod.rs:2816`). Test failed commits separately
+   (`server/lib/src/server/atomicity_tests.rs:44-66`).
+3. **HTTP API and CLI.** Add actors, routes, typed client, OpenAPI, discovery and CLI reset, export and import. Amend
+   the [web client contract](web_client_api.md) for the optional site field, digest-only caching exception, settings
+   operations and error shapes (`book/src/developers/designs/web_client_api.md:211-230`, `:319` and `:1184-1192`). Share
+   JSON fixtures for both layouts with step 4. Extend `server/testkit/tests/testkit/session.rs:582-644`,
    `administration.rs:1206-1273` and `https_middleware.rs:97-162` in that directory. Test delegated access, stale
-   revisions, generic and batch purge, read-only identity versus replica role, logs, headers, public responses and API
-   export and reimport. The HTTP fixture starts one server (`server/testkit/src/lib.rs:80-148`). Use the library pair
-   for automated convergence tests. Record a separate manual rehearsal of two real processes behind a load balancer.
-4. **Client consumption.** Draw each affected screen and its loading and failure states on the Design canvas. Obtain the
+   revisions, generic and batch purge, read-only identity versus replica role, logs, headers, public responses, request
+   limits and export and reimport of all seven images. The HTTP fixture starts one server
+   (`server/testkit/src/lib.rs:80-148`). Use the library pair for automated convergence tests. Record a separate manual
+   rehearsal of two real processes behind a load balancer.
+4. **Client display.** Draw each affected screen and its loading and failure states on the Design canvas. Obtain the
    owner's approval of each screen before writing its UI code. Include both modes, phone and desktop, the stock button
    and the dark card edge against teal. Keep the canvas matched to the app as it changes. Add site parsing, the shared
-   first-load check, scoped palette, 6 pixel focus clearance, marks and fallbacks. Use Vitest and Playwright. Check
-   hover, busy sign-out and focus near the contrast boundary in the sidebar and phone menu. Test skip-link focus,
-   unchanged profile initials, the credential editor plate, failed logo text, isolated names with mixed direction and
-   literal angle brackets. On direct visits to every route above, mock slow, failed and malformed site responses,
-   unknown formats and stale image 404s. Verify first paint, pagehide during the wait, legacy and packaged plates,
-   keyboard, screen readers, forced colours and real CSP. Exercise login, recovery, consent and elevation with and
-   without branding.
+   first-load check, scoped palette, 6 pixel focus clearance, marks, fallbacks, both layouts, paper and welcome. Check
+   representative exports on actual displays before release.
+
+   Use Vitest and Playwright. Test the split username step, centred password and errors, return to username, focus and
+   retained input. Verify OAuth2 sign-in and consent stay centred. Check recovery confirmation, absence of help art on
+   general errors and warnings, explicit sign-out versus expiry, and the welcome card off and on above search. Check the
+   stock phone header, solid selection, hover, busy sign-out and focus near the contrast boundary in both navigation
+   layouts. Test skip-link focus, unchanged profile initials, the credential editor plate, failed logo text and isolated
+   names with mixed direction and literal angle brackets. On direct visits to every route above, mock slow, failed and
+   malformed site responses, unknown formats and stale image 404s. Verify first paint, pagehide during the wait, legacy
+   and packaged plates, keyboard, screen readers, forced colours and real CSP. Exercise login, recovery, consent and
+   elevation with and without branding.
 5. **Settings and operator guide.** Draw Settings, editor, previews and publish and reset confirmations on the Design
    canvas and obtain the owner's approval for each before coding it. Keep the canvas and shipped screens in sync. Extend
-   `server/ui/e2e/kanidmd/settings.spec.ts:16-46` with allowed, delegated, denied and expired edits, preview, stale
-   saves and reset. Document public exposure, limits, precedence, backup, rollout and CLI recovery in
-   [Customising](../../customising.md). Rehearse recovery without the browser.
-6. **Illustrated option.** Repeat migration, storage, API, client and editor reviews for the second patch. Test format
-   gates, retention of format 1, WebP checks, aggregate budgets, import/export controls, recovery confirmation, explicit
-   sign-out and welcome panel with synthetic assets. Check representative exports separately before release.
+   `server/ui/e2e/kanidmd/settings.spec.ts:16-46` with allowed, delegated, denied and expired edits, preview of both
+   layouts, stale saves, import, export and reset. Document public exposure, limits, precedence, backup, rollout and CLI
+   recovery in [Customising](../../customising.md). Rehearse recovery without the browser.
 
 For implementation, start with `cargo fmt --all -- --check` and focused `cargo test --locked` runs for the library, core
 and testkit, then `cargo build --locked --workspace` and applicable CI. Use `make build/web-client` and the
 [client checks](https://github.com/andrewreid/kanidm/blob/f9912fc6f95647f84ee379d0e34e0953dcb063f5/server/ui/README.md#checks)
-including `pnpm test:browser` and `pnpm test:kanidmd` in both UI roles. Check the book with `make doc/format`.
+including `pnpm test:browser` with the mock API and `pnpm test:kanidmd` in both UI roles. Check the book with
+`make doc/format`.
 
-## Decisions for the owner
+## Decision record
 
-1. **Release timing.** Ship essentials first. Adding illustrations later costs a second coordinated pause and upgrade.
-   Waiting and shipping both in one upgrade delays the essentials for WebP and layout review.
-2. **Rights.** Approve the narrow addition for domain administrators. No default grant avoids an access migration but
-   requires operators to delegate the attribute before use. A new publishing group adds membership, management and
-   migration policy. Keep `idm_admins` unchanged.
-3. **Existing image.** Prefer an uploaded branding logo, then the domain image, then the packaged logo. Ignoring the
-   domain image would isolate branding completely but remove an existing logo on a colour-only publish.
-4. **Keep the stock card and sign-in button?** Yes. Use one surround palette in both modes. The light primary stays blue
-   and the dark primary stays pale. To brand the button, add two validated fill and text pairs, one per mode, four extra
-   inputs. Test text at 4.5:1, the button boundary against the card at 3:1, and hover, busy and focus states in both
-   previews. Gold against white is only 1.49:1. Use teal with ivory text on white and gold with teal text on the dark
-   card, or add a contrasting border for gold on white. Even this option keeps the card. Matching the prototype's gold
-   button directly on teal requires a separate accessible form treatment for every sign-in step, including labels,
-   fields, errors and links.
-5. **Artwork.** Reject all SVG and use small PNG marks and raster illustrations within 768 KiB. Supporting SVG would
-   require a separate sanitisation or rasterisation boundary. Larger masters increase directory and backup cost.
-6. **Layout.** Keep centred and one responsive split, with built-in paper and system serif options. Booklet needs custom
-   crops and reflow. A bundled font adds downloads, notices and browser checks.
+1. Ship the complete theme in one release, with one patch and one coordinated upgrade.
+2. Give `domain_admins` publishing rights by default. Leave `idm_admins` unchanged.
+3. Prefer the branding logo, then the domain image, then the packaged logo.
+4. Limit the three colours to navigation and the public surround. Keep the stock card, button, links, workspace, dark
+   mode, profile banner and status colours.
+5. Accept PNG marks and static PNG or lossy WebP illustrations within 768 KiB total. Reject SVG uploads for branding.
+6. Offer centred sign-in or one responsive split for the username step, built-in paper and an optional welcome card.
+   Keep standard headings only.
