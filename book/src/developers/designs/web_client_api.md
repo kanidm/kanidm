@@ -208,7 +208,8 @@ approved, and newly published versions wait for a cooling-off period. All assets
 
 This slice gives the client what it needs to start, show the signed-in user and sign out.
 
-Field names use `snake_case`. Timestamps use RFC 3339. Responses must not be cached.
+Field names use `snake_case`. Timestamps use RFC 3339. Responses must not be cached, except for successful reads of
+[published branding images](#get-v1sitebrandingdigest).
 
 ### `GET /v1/site`
 
@@ -228,6 +229,20 @@ Public. Returns only what the login page needs.
 [email address](#signing-in-with-an-email-address). The login page only uses it for its texts.
 
 The image is served without authentication from `GET /v1/site/image`. It returns `404` when `has_image` is `false`.
+
+A usable published theme adds an optional `branding` object from the same committed domain snapshot. It contains
+`format`, `revision`, the configured presentation settings and the SHA-256 digests of occupied image slots. Format 1
+supports `centred` and `split` layouts. The object is omitted for unset or unavailable branding. The
+[public JSON contract](ui_branding.md#json-contract) gives the field names and defaults. The legacy image keeps its
+existing fallback and caching rules.
+
+### `GET /v1/site/branding/{digest}`
+
+Public. The digest is exactly 64 lowercase hexadecimal characters. The server serves the bytes only if they belong to
+its current usable branding snapshot, with `image/png` or `image/webp`, `nosniff` and an image CSP of
+`default-src 'none'; sandbox; frame-ancestors 'none'`. Successful reads and matching `304` responses carry a strong ETag
+and `Cache-Control: private, max-age=3600, immutable`. The server checks local membership before evaluating
+`If-None-Match`. Missing digests return a non-cacheable `404`, including on a lagging replica.
 
 ### `GET /v1/session`
 
@@ -862,7 +877,7 @@ Administration is delivered in four parts. Each has its own contract, and its se
 
 - `view` is `true` if the user can see the name of at least one such entry other than their own.
   [Custom fields](#custom-person-fields) are not entries, and have their own rule. For `domain`, it is `true` if the
-  user can see the [settings](#settings).
+  user can see either the email login setting or the [branding setting](#settings).
 - `create` is `true` if the user can create such an entry when editing is unlocked. It does not depend on the current
   [privilege](#get-v1session) of the session, which the client already knows. A `read_only` session can't create
   anything whatever the value is. It is always `false` for `domain`, which can't be created.
@@ -1183,13 +1198,28 @@ A service account is for software and not for a person. Software signs in as one
 
 ### Settings
 
-`/ui/settings` has the settings of the whole server, which are attributes of the domain entry
-(`00000000-0000-0000-0000-ffffff000025`). The client reads it with `GET /scim/v1/Entry/{id}?extAccessCheck=true`, and
-changes one attribute with `PUT /scim/v1/Entry`. There is no new endpoint.
+`/ui/settings` has the settings of the domain entry (`00000000-0000-0000-0000-ffffff000025`). The client reads each
+setting's access with `GET /scim/v1/Entry/{id}?extAccessCheck=true`. It reads and writes `domain_allow_email_login` as
+before, using `PUT /scim/v1/Entry` to change its value.
 
-The only setting so far is `domain_allow_email_login`. The client shows the page to users who can see this attribute,
-and offers the change to those who can make it. The built-in profile for domain administrators permits both. After a
-change, the client loads `GET /v1/site` again.
+The branding setting uses `GET /v1/domain/_branding` for the current `state`, `revision` and editable `theme`. The
+response includes a theme when `state` is `ready`, with padded standard base64 for each image. The theme is null in
+`unset` and `unavailable` states. The revision is the content digest or the literal `unset`. The server withholds
+invalid bytes.
+
+`PUT /v1/domain/_branding` requires both `base_revision` and `theme`. Send the complete theme or null to reset it.
+Replacement requires search, modify-present and modify-remove. Reset requires search and modify-remove. The existing
+`DELETE /v1/domain/_attr/domain_ui_branding` with a JSON null body is an unconditional reset for recovery.
+For PUT, the server checks access and the local revision in the write transaction. After a successful change, reload
+`GET /v1/site`.
+
+The branding endpoints require authentication and use non-cacheable responses. A stale local base revision returns `409`
+with `"invalidstate"`. Malformed requests return `400` with `"invalidvaluestate"`. A field error returns `400` with an
+`invalidbranding` object carrying a fixed `field` and `reason` code. The format is checked before theme fields.
+A theme can also be JSON null for a reset. Arrays cannot stand in for objects. The request cap is 1100 KiB. Oversized
+requests return `413` and unsupported request media types return `415`. Publishing before the required patch and schema
+are installed returns `503` with `"temporarilyunavailable"`. See the
+[branding JSON contract](ui_branding.md#json-contract) for the shapes and field validation rules.
 
 ## Custom person fields
 

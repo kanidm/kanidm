@@ -3970,6 +3970,7 @@ dependencies = [
  "serde_json",
  "shellexpand",
  "sketching",
+ "tempfile",
  "time",
  "tokio",
  "tracing",

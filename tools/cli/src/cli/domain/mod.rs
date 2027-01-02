@@ -1,11 +1,16 @@
-use crate::{handle_client_error, DomainOpt, KanidmClientParser, OpType};
+use crate::{handle_client_error, BrandingOpt, DomainOpt, KanidmClientParser, OpType};
 use anyhow::{Context, Error};
-use kanidm_proto::internal::ImageValue;
-use std::fs::{read, read_to_string};
+use kanidm_proto::internal::{BrandingPut, BrandingTheme, ImageValue, BRANDING_MAX_REQUEST_BYTES};
+use std::{
+    fs::{read, read_to_string, File},
+    io::Read,
+    path::Path,
+};
 
 impl DomainOpt {
     pub async fn exec(&self, opt: KanidmClientParser) {
         match self {
+            DomainOpt::Branding(branding) => branding.exec(opt).await,
             DomainOpt::ApplySchemaManifest { path } => {
                 let manifest = match read_to_string(path) {
                     Ok(manifest) => manifest,
@@ -177,5 +182,139 @@ impl DomainOpt {
                 }
             }
         }
+    }
+}
+
+impl BrandingOpt {
+    async fn exec(&self, opt: KanidmClientParser) {
+        match self {
+            Self::Reset => {
+                eprintln!("Reset removes the current theme even if it has changed.");
+                let client = opt.to_client(OpType::Write).await;
+                match client.idm_domain_branding_reset().await {
+                    Ok(()) => println!("Branding reset"),
+                    Err(error) => handle_client_error(error, opt.output_mode),
+                }
+            }
+            Self::Export => {
+                let client = opt.to_client(OpType::Read).await;
+                match client.idm_domain_branding_get().await {
+                    Ok(info) => {
+                        let Some(theme) = info.theme else {
+                            eprintln!("No editable theme to export. Branding is {:?}.", info.state);
+                            std::process::exit(1);
+                        };
+                        match serde_json::to_string_pretty(&theme) {
+                            Ok(json) => println!("{json}"),
+                            Err(_) => {
+                                eprintln!("Failed to encode the theme");
+                                std::process::exit(1);
+                            }
+                        }
+                    }
+                    Err(error) => handle_client_error(error, opt.output_mode),
+                }
+            }
+            Self::Import { path } => {
+                let theme = match read_branding_theme(path) {
+                    Ok(theme) => theme,
+                    Err(error) => {
+                        eprintln!("{error}");
+                        std::process::exit(1);
+                    }
+                };
+                let client = opt.to_client(OpType::Write).await;
+                let info = match client.idm_domain_branding_get().await {
+                    Ok(info) => info,
+                    Err(error) => {
+                        handle_client_error(error, opt.output_mode);
+                        return;
+                    }
+                };
+                let request = BrandingPut {
+                    base_revision: info.revision,
+                    theme: Some(theme),
+                };
+                match client.idm_domain_branding_put(&request).await {
+                    Ok(info) => println!("Published on this server ({})", info.revision),
+                    Err(error) => handle_client_error(error, opt.output_mode),
+                }
+            }
+        }
+    }
+}
+
+fn read_branding_theme(path: &Path) -> anyhow::Result<BrandingTheme> {
+    let mut contents = Vec::new();
+    File::open(path)
+        .with_context(|| format!("Failed to open theme file '{}'", path.display()))?
+        .take((BRANDING_MAX_REQUEST_BYTES + 1) as u64)
+        .read_to_end(&mut contents)
+        .with_context(|| format!("Failed to read theme file '{}'", path.display()))?;
+    anyhow::ensure!(
+        contents.len() <= BRANDING_MAX_REQUEST_BYTES,
+        "Theme file is too large"
+    );
+    BrandingTheme::from_json(&contents).map_err(|error| {
+        if let Err(syntax) = serde_json::from_slice::<&serde_json::value::RawValue>(&contents) {
+            return anyhow::anyhow!(
+                "Invalid theme JSON at line {} column {}",
+                syntax.line(),
+                syntax.column()
+            );
+        }
+        let details = serde_json::to_string(&error).unwrap_or_else(|_| error.to_string());
+        anyhow::anyhow!("Invalid theme JSON: {details}")
+    })
+}
+
+#[cfg(test)]
+mod branding_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn branding_import_reuses_the_wire_parser() {
+        let tmp = tempfile::tempdir().expect("temporary directory");
+        let file = tmp.path().join("theme.json");
+        for input in [
+            include_bytes!(
+                "../../../../../server/testkit/tests/testkit/fixtures/branding-split.json"
+            )
+            .as_slice(),
+            include_bytes!(
+                "../../../../../server/testkit/tests/testkit/fixtures/branding-centred.json"
+            )
+            .as_slice(),
+        ] {
+            std::fs::write(&file, input).expect("write theme");
+            assert_eq!(
+                read_branding_theme(&file)
+                    .expect("read theme")
+                    .fields
+                    .images()
+                    .count(),
+                7
+            );
+        }
+        std::fs::write(&file, br#"{"format":1,"welcome":{"heading":false}}"#)
+            .expect("write invalid theme");
+        let Err(error) = read_branding_theme(&file) else {
+            panic!("expected a field error");
+        };
+        assert!(error.to_string().contains("welcome.heading"));
+        std::fs::write(&file, b"{\n  \"format\": 1,\n  @\n}").expect("write invalid JSON");
+        let Err(error) = read_branding_theme(&file) else {
+            panic!("expected a JSON syntax error");
+        };
+        assert_eq!(error.to_string(), "Invalid theme JSON at line 3 column 3");
+        File::create(&file)
+            .expect("open draft")
+            .write_all(&vec![b' '; BRANDING_MAX_REQUEST_BYTES + 1])
+            .expect("write draft");
+        let Err(error) = read_branding_theme(&file) else {
+            panic!("expected the size limit");
+        };
+        assert_eq!(error.to_string(), "Theme file is too large");
     }
 }

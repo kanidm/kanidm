@@ -1480,7 +1480,20 @@ pub enum DeniedNamesOpt {
 }
 
 #[derive(Debug, Subcommand, Clone)]
+pub enum BrandingOpt {
+    /// Remove the current theme even if it has changed since you last read it.
+    Reset,
+    /// Write the active theme as JSON to standard output.
+    Export,
+    /// Publish the theme from a JSON file against the destination's current revision.
+    Import { path: PathBuf },
+}
+
+#[derive(Debug, Subcommand, Clone)]
 pub enum DomainOpt {
+    /// Manage the domain's published web theme.
+    #[clap(subcommand)]
+    Branding(BrandingOpt),
     /// Apply a versioned directory schema manifest from a JSON file.
     ApplySchemaManifest { path: PathBuf },
     /// Show the active directory schema manifest as JSON.

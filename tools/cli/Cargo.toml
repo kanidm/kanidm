@@ -72,6 +72,7 @@ features = ["mozilla"]
 
 
 [dev-dependencies]
+tempfile = { workspace = true }
 sketching = { workspace = true }
 
 [build-dependencies]
