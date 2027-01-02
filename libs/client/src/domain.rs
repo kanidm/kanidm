@@ -2,13 +2,36 @@ use crate::{ClientError, KanidmClient};
 use kanidm_proto::{
     constants::{
         ATTR_DOMAIN_ALLOW_ACCOUNT_RECOVERY, ATTR_DOMAIN_ALLOW_EASTER_EGGS,
-        ATTR_DOMAIN_ALLOW_EMAIL_LOGIN,
+        ATTR_DOMAIN_ALLOW_EMAIL_LOGIN, ATTR_DOMAIN_UI_BRANDING,
     },
-    internal::ImageValue,
+    internal::{BrandingAdminInfo, BrandingPut, ImageValue},
 };
 use reqwest::multipart;
 
 impl KanidmClient {
+    /// Read the theme that this server currently presents to visitors.
+    pub async fn idm_domain_branding_get(&self) -> Result<BrandingAdminInfo, ClientError> {
+        self.perform_get_request("/v1/domain/_branding").await
+    }
+
+    /// Replace or reset the theme if its local revision matches the request.
+    pub async fn idm_domain_branding_put(
+        &self,
+        request: &BrandingPut,
+    ) -> Result<BrandingAdminInfo, ClientError> {
+        self.perform_put_request("/v1/domain/_branding", request)
+            .await
+    }
+
+    /// Unconditionally reset branding, including an unreadable stored theme.
+    pub async fn idm_domain_branding_reset(&self) -> Result<(), ClientError> {
+        self.perform_delete_request_with_body(
+            &format!("/v1/domain/_attr/{ATTR_DOMAIN_UI_BRANDING}"),
+            None::<Vec<String>>,
+        )
+        .await
+    }
+
     /// Clear the current domain logo/image
     pub async fn idm_domain_delete_image(&self) -> Result<(), ClientError> {
         self.perform_delete_request("/v1/domain/_image").await

@@ -14,7 +14,9 @@ use std::{
 };
 use unicode_general_category::{get_general_category, GeneralCategory};
 
+mod admin;
 mod image;
+pub use admin::valid_digest;
 #[cfg(test)]
 mod tests;
 

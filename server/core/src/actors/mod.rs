@@ -64,6 +64,7 @@ impl QueryServerWriteV1 {
 pub mod internal;
 pub mod read_action;
 pub mod v1_authorise;
+mod v1_branding;
 pub mod v1_oauth2_registration;
 pub mod v1_read;
 pub mod v1_scim;

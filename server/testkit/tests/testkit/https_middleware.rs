@@ -254,3 +254,49 @@ async fn test_well_known_addresses(rsclient: &KanidmClient) {
         rsclient.make_url("/ui/credentials").as_str()
     );
 }
+
+#[kanidmd_testkit::test(role = ServerRole::WriteReplicaNoUI)]
+async fn test_branding_middleware_with_no_ui(rsclient: &KanidmClient) {
+    use kanidm_proto::internal::{BrandingPut, BrandingTheme};
+    use kanidmd_testkit::login_put_admin_idm_admins;
+
+    login_put_admin_idm_admins(rsclient).await;
+    let browser = Browser::new(rsclient);
+    let theme = BrandingTheme::from_json(include_bytes!("fixtures/branding-split.json")).unwrap();
+    rsclient
+        .idm_domain_branding_put(&BrandingPut {
+            base_revision: "unset".into(),
+            theme: Some(theme),
+        })
+        .await
+        .unwrap();
+    let site = browser.send(Method::GET, "/v1/site", None).await;
+    assert_no_cache!(site);
+    assert_strict_policy(&site);
+    let site: Value = site.json().await.unwrap();
+    let digest = site["branding"]["logo"].as_str().unwrap();
+    let path = format!("/v1/site/branding/{digest}");
+    let response = browser.send(Method::GET, &path, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "private, max-age=3600, immutable"
+    );
+    assert_eq!(
+        response.headers()[header::CONTENT_SECURITY_POLICY],
+        "default-src 'none'; sandbox; frame-ancestors 'none'"
+    );
+    assert_eq!(
+        response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff"
+    );
+    rsclient.idm_domain_branding_reset().await.unwrap();
+    let response = browser
+        .bare(Method::GET, &path, None)
+        .header(header::IF_NONE_MATCH, format!("\"{digest}\""))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_no_cache!(response);
+}

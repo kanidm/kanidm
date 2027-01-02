@@ -16,6 +16,7 @@ use uuid::Uuid;
 use num_enum::TryFromPrimitive;
 
 mod branding;
+mod branding_json;
 mod credupdate;
 mod error;
 mod raw;

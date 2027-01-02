@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "layout": "split",
+  "surface": "paper",
+  "welcome": {
+    "heading": "Synthetic heading for trace test 83"
+  },
+  "palette": {
+    "panel": "#052c36",
+    "lettering": "#fff7e3",
+    "accent": "#f6ce80"
+  },
+  "logo": {
+    "media_type": "image/png",
+    "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNYCQAAqwCqY4ECAwAAAABJRU5ErkJggg=="
+  },
+  "sidebar_mark": {
+    "media_type": "image/png",
+    "data": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAFklEQVR4nGPYTQAwjCoYVTCqYKQqAAAeiewfI3rlzwAAAABJRU5ErkJggg=="
+  },
+  "icon": {
+    "media_type": "image/png",
+    "data": "iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAAAAAAYplnuAAAAyElEQVR4nO3OQQ0AIAwAsfm3hDk87FFCclXQOR+a14GN0kpppbRSWimtlFZKK6WV0kpppbRSWimtlFZKK6WV0kpppbRSWimtlFZKK6WV0kpppbRSWimtlFZKK6WV0kpppbRSWimtlFZKK6WV0kpppbRSWimtlFZKK6WV0kpppbRSWimtlFZKK6WV0kpppbRSWimtlFZKK6WV0kpppbRSWimtlFZKK6WV0kpppbRSWimtlFZKK6WV0kpppbRSWimtlFZKK6WV0soF+pJ4lR2CPmEAAAAASUVORK5CYII="
+  },
+  "sign_in": {
+    "media_type": "image/webp",
+    "data": "UklGRn4AAABXRUJQVlA4WAoAAAAQAAAAHwAAHwAAQUxQSCAAAAABD3AQ4IgIIRZM5i/dnUFE/yN50kue9AClpaWlpaWlpVZQOCA4AAAAMAMAnQEqIAAgAD5tMpVHpCKiISgIAIANiWUAdgAAnXE0AAD8yv/61MjH0Yv/xQCkcSn1X7+AAAA="
+  },
+  "sign_in_compact": {
+    "media_type": "image/png",
+    "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNYCQAAqwCqY4ECAwAAAABJRU5ErkJggg=="
+  },
+  "help": {
+    "media_type": "image/webp",
+    "data": "UklGRlwAAABXRUJQVlA4WAoAAAAQAAAAAQAAAQAAQUxQSAUAAAAAtP+0/wBWUDggMAAAANABAJ0BKgIAAgABQCYloAJ0ugH4AAOwAP7wm0P/YO/nAfnAf0wf/n5l8t++MwAAAA=="
+  },
+  "signed_out": {
+    "media_type": "image/webp",
+    "data": "UklGRlwAAABXRUJQVlA4WAoAAAAQAAAAAQAAAQAAQUxQSAUAAAAAtP+0/wBWUDggMAAAANABAJ0BKgIAAgABQCYloAJ0ugH4AAOwAP7wm0P/YO/nAfnAf0wf/n5l8t++MwAAAA=="
+  }
+}

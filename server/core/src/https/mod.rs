@@ -65,6 +65,7 @@ pub(crate) mod oauth2;
 mod oauth2_registration;
 pub(crate) mod trace;
 mod v1;
+mod v1_branding;
 mod v1_domain;
 mod v1_oauth2;
 mod v1_scim;
@@ -217,6 +218,7 @@ pub async fn create_https_server(
         .merge(v1_scim::route_setup())
         .merge(v1::route_setup(state.clone()))
         .merge(v1_session::route_setup())
+        .merge(v1_branding::route_setup())
         .route("/robots.txt", get(generic::robots_txt))
         .route(
             generic::WELL_KNOWN_CHANGE_PASSWORD_PATH,

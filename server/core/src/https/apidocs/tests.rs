@@ -286,3 +286,73 @@ fn figure_out_if_we_have_all_the_routes() {
         }
     }
 }
+
+#[test]
+fn branding_endpoints() {
+    use utoipa::OpenApi;
+
+    let doc = serde_json::to_value(super::ApiDoc::openapi()).unwrap();
+    let asset = &doc["paths"]["/v1/site/branding/{digest}"]["get"];
+    assert!(asset.get("security").is_none());
+    assert!(asset["responses"]["200"]["content"]["image/png"].is_object());
+    assert!(asset["responses"]["200"]["content"]["image/webp"].is_object());
+    assert!(asset["responses"]["304"].is_object());
+    let admin = &doc["paths"]["/v1/domain/_branding"];
+    for method in ["get", "put"] {
+        assert_eq!(
+            admin[method]["security"],
+            serde_json::json!([{"token_jwt":[]},{"bearer_cookie":[]}])
+        );
+        assert!(admin[method]["responses"]["200"]["content"]["application/json"].is_object());
+        assert!(admin[method]["responses"]["403"].is_object());
+    }
+    for status in ["400", "409", "413", "415", "503"] {
+        assert!(admin["put"]["responses"][status].is_object());
+    }
+    let validator = |name: &str| {
+        jsonschema::validator_for(&serde_json::json!({
+            "$ref":format!("#/components/schemas/{name}"),
+            "components":doc["components"],
+        }))
+        .unwrap()
+    };
+    let theme_schema = validator("BrandingTheme");
+    let put_schema = validator("BrandingPut");
+    let public_schema = validator("SiteBranding");
+    let site_schema = validator("SiteInfo");
+    for fixture in [
+        include_str!("../../../../testkit/tests/testkit/fixtures/branding-centred.json"),
+        include_str!("../../../../testkit/tests/testkit/fixtures/branding-split.json"),
+    ] {
+        let theme: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        assert!(theme_schema.is_valid(&theme));
+        assert!(put_schema.is_valid(&serde_json::json!({"base_revision":"unset","theme":theme})));
+        let mut public = theme;
+        public["revision"] = serde_json::json!("a".repeat(64));
+        for slot in [
+            "logo",
+            "sidebar_mark",
+            "icon",
+            "sign_in",
+            "sign_in_compact",
+            "help",
+            "signed_out",
+        ] {
+            if let Some(value) = public.get_mut(slot) {
+                *value = serde_json::json!("b".repeat(64));
+            }
+        }
+        assert!(public_schema.is_valid(&public));
+        assert!(site_schema.is_valid(&serde_json::json!({
+            "display_name":"Example", "has_image":false, "signup_enabled":false,
+            "recovery_enabled":false, "email_login_enabled":false, "branding":public,
+        })));
+        public["layout"] = serde_json::Value::Null;
+        assert!(!public_schema.is_valid(&public));
+    }
+    assert!(put_schema.is_valid(&serde_json::json!({"base_revision":"unset","theme":null})));
+    assert!(!theme_schema.is_valid(&serde_json::json!({"format":1, "layout":null})));
+    assert!(!theme_schema.is_valid(&serde_json::json!({"format":1, "welcome":{"heading":null}})));
+    assert!(!theme_schema.is_valid(&serde_json::json!({"format":1, "other":true})));
+    assert!(doc["components"]["schemas"]["SiteInfo"]["properties"]["branding"].is_object());
+}

@@ -3,6 +3,7 @@ mod adfs;
 mod administration;
 mod apidocs;
 mod authorise;
+mod branding;
 mod credential_log;
 mod domain;
 mod group;

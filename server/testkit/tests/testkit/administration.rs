@@ -1411,3 +1411,223 @@ async fn test_administration_of_custom_fields(rsclient: &KanidmClient) {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn test_branding_delegated_access() {
+    use kanidm_proto::backup::BackupCompression;
+    use kanidm_proto::{
+        internal::{Filter, Modify, ModifyList},
+        v1::Entry,
+    };
+    use kanidmd_core::config::{Configuration, OnlineBackup};
+    const EDIT: &str = "/v1/domain/_branding";
+    const DOMAIN: &str = "00000000-0000-0000-0000-ffffff000025";
+    const BRANDING: &str = "domain_ui_branding";
+    const ACP: &str = "synthetic_branding_profile";
+    const GROUP: &str = "synthetic_branding_delegates";
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = Configuration::new_for_test();
+    config.db_path = Some(temp.path().join("branding.db"));
+    let mut env = kanidmd_testkit::setup_async_test(config.clone()).await;
+    let rsclient = &env.rsclient;
+    config.online_backup = Some(OnlineBackup {
+        compression: BackupCompression::NoCompression,
+        ..Default::default()
+    });
+    let snapshot_cid = |filename: &str| {
+        let path = temp.path().join(filename);
+        kanidmd_core::backup_server_core(&config, Some(&path));
+        let backup: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        backup["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|entry| {
+                entry.pointer("/ent/V3/changestate/V1Live/changes/domain_ui_branding")
+            })
+            .cloned()
+            .unwrap()
+    };
+    let mut user = Administrator::new(rsclient, &[]).await;
+    user.unlock().await;
+    assert_eq!(user.access().await["domain"], access_to(false));
+
+    rsclient
+        .auth_simple_password(ADMIN_TEST_USER, ADMIN_TEST_PASSWORD)
+        .await
+        .unwrap();
+    rsclient.idm_group_create(GROUP, None).await.unwrap();
+    rsclient
+        .idm_group_add_members(GROUP, &[NOT_ADMIN_TEST_USERNAME])
+        .await
+        .unwrap();
+    recorded_sessions(&user.browser, &user.bearer, 1).await;
+    let target = json!({"eq":["uuid",DOMAIN]}).to_string();
+    let profile: Entry = serde_json::from_value(json!({"attrs":{
+        "class":["access_control_profile","access_control_search","access_control_modify","access_control_receiver_group","access_control_target_scope"],
+        "name":[ACP],
+        "description":["Synthetic branding delegation"],
+        "acp_receiver_group":[GROUP],
+        "acp_targetscope":[target],
+        "acp_search_attr":["class","uuid",BRANDING],
+        "acp_modify_presentattr":[BRANDING],
+        "acp_modify_removedattr":[BRANDING],
+    }})).unwrap();
+    rsclient.create(vec![profile]).await.unwrap();
+    let filter = Filter::And(vec![
+        Filter::Eq("class".into(), "access_control_profile".into()),
+        Filter::Eq("name".into(), ACP.into()),
+    ]);
+    let adjust = async |list: &str, attr: &str, grant| {
+        let change = if grant {
+            Modify::Present(list.into(), attr.into())
+        } else {
+            Modify::Removed(list.into(), attr.into())
+        };
+        rsclient
+            .modify(filter.clone(), ModifyList::new_list(vec![change]))
+            .await
+            .unwrap();
+    };
+
+    assert_eq!(user.access().await["domain"], access_to(true));
+    assert_eq!(
+        user.get(EDIT).await,
+        (
+            StatusCode::OK,
+            json!({"state":"unset","revision":"unset","theme":null})
+        )
+    );
+    let publish = |base: &str, layout: &str| json!({"base_revision":base,"theme":{"format":1,"layout":layout}});
+    let (status, ready) = user
+        .send(Method::PUT, EDIT, Some(publish("unset", "split")))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let revision = ready["revision"].as_str().unwrap();
+    let before_denials = snapshot_cid("before.json");
+
+    let delegate = rsclient.new_session().unwrap();
+    delegate
+        .auth_simple_password(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
+        .await
+        .unwrap();
+    let target = Filter::And(vec![
+        Filter::Eq("uuid".into(), DOMAIN.into()),
+        Filter::Eq("class".into(), "domain_info".into()),
+    ]);
+    let branding_filter = Filter::And(vec![target.clone(), Filter::Pres(BRANDING.into())]);
+    assert_eq!(
+        delegate
+            .search(branding_filter.clone())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    for attr in ["uuid", "class", BRANDING] {
+        adjust("acp_search_attr", attr, false).await;
+        if attr == BRANDING {
+            let entries = delegate.search(target.clone()).await.unwrap();
+            assert_eq!(entries.len(), 1);
+            assert!(!entries[0].attrs.contains_key(BRANDING));
+            assert!(delegate
+                .search(branding_filter.clone())
+                .await
+                .unwrap()
+                .is_empty());
+        }
+        assert_eq!(
+            user.get(EDIT).await,
+            (StatusCode::FORBIDDEN, json!("accessdenied"))
+        );
+        assert_eq!(user.access().await["domain"], access_to(false));
+        assert_eq!(
+            user.send(Method::PUT, EDIT, Some(publish("unset", "centred")))
+                .await,
+            (StatusCode::FORBIDDEN, json!("accessdenied"))
+        );
+        adjust("acp_search_attr", attr, true).await;
+        assert_eq!(user.get(EDIT).await, (StatusCode::OK, ready.clone()));
+    }
+
+    let purge = |base: &str| json!({"base_revision":base,"theme":null});
+    for grant in ["acp_modify_presentattr", "acp_modify_removedattr"] {
+        adjust(grant, BRANDING, false).await;
+        assert_eq!(
+            user.send(Method::PUT, EDIT, Some(publish("unset", "centred")))
+                .await,
+            (StatusCode::FORBIDDEN, json!("accessdenied"))
+        );
+        if grant == "acp_modify_removedattr" {
+            assert_eq!(
+                user.send(Method::PUT, EDIT, Some(purge(revision))).await,
+                (StatusCode::FORBIDDEN, json!("accessdenied"))
+            );
+            assert_eq!(
+                user.send(
+                    Method::DELETE,
+                    "/v1/domain/_attr/domain_ui_branding",
+                    Some(Value::Null)
+                )
+                .await,
+                (StatusCode::FORBIDDEN, json!("accessdenied"))
+            );
+        }
+        adjust(grant, BRANDING, true).await;
+        assert_eq!(user.get(EDIT).await, (StatusCode::OK, ready.clone()));
+    }
+    assert_eq!(
+        user.send(
+            Method::PUT,
+            "/v1/domain/_attr/domain_display_name",
+            Some(json!(["Wrong target"]))
+        )
+        .await,
+        (StatusCode::FORBIDDEN, json!("accessdenied"))
+    );
+
+    assert_eq!(snapshot_cid("after.json"), before_denials);
+
+    // A SCIM purge shares the brand reset semantics, and no SCIM response includes bytes.
+    assert_eq!(
+        user.put(json!({"id":DOMAIN, (BRANDING):"synthetic bytes"}))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(user.get(EDIT).await, (StatusCode::OK, ready));
+    let (status, body) = user.put(json!({"id":DOMAIN, (BRANDING):null})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get(BRANDING).is_none());
+    assert_eq!(user.get(EDIT).await.1["state"], "unset");
+
+    // A previously elevated session can still read after its edit window expires.
+    rsclient
+        .group_account_policy_privilege_expiry_set("idm_all_accounts", 5)
+        .await
+        .unwrap();
+    user.unlock().await;
+    let (status, ready) = user
+        .send(Method::PUT, EDIT, Some(publish("unset", "centred")))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    assert_eq!(
+        user.send(
+            Method::PUT,
+            EDIT,
+            Some(purge(ready["revision"].as_str().unwrap()))
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(user.get(EDIT).await, (StatusCode::OK, ready));
+    rsclient
+        .idm_group_remove_members(GROUP, &[NOT_ADMIN_TEST_USERNAME])
+        .await
+        .unwrap();
+    assert_eq!(user.get(EDIT).await.0, StatusCode::FORBIDDEN);
+    env.core_handle.shutdown().await;
+}

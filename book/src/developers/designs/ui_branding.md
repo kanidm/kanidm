@@ -645,6 +645,7 @@ Report the first failing path relative to `theme` from a fixed list of known fie
 reason codes `invalid`, `unsupported`, `contrast`, `dimensions` or `size`. Localise messages in the client. Never echo
 an unknown key or value. Use `"invalidvaluestate"` for malformed requests and `"invalidstate"` for a stale revision
 (409). Keep the operation ID in the existing response header.
+A well-formed theme object with extra keys and a missing or ill-typed format reports `format: invalid`.
 
 ### Who can publish
 

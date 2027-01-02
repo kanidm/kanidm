@@ -38,8 +38,11 @@ pub async fn are_we_json_yet(request: Request<Body>, next: Next) -> Response {
 
     let response = next.run(request).await;
 
-    let is_image =
-        uri == "/v1/site/image" || (uri.starts_with("/v1/oauth2/") && uri.ends_with("/_image"));
+    let is_image = uri == "/v1/site/image"
+        || uri
+            .strip_prefix("/v1/site/branding/")
+            .is_some_and(|digest| !digest.is_empty() && !digest.contains('/'))
+        || (uri.starts_with("/v1/oauth2/") && uri.ends_with("/_image"));
 
     if uri.starts_with("/v1") && !is_image && response.status().is_success() {
         let headers = response.headers();

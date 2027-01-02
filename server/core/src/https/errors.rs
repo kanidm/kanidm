@@ -140,6 +140,7 @@ impl IntoResponse for WebError {
                     | OperationError::EmptyRequest
                     | OperationError::InvalidAttribute(_)
                     | OperationError::InvalidAttributeName(_)
+                    | OperationError::InvalidBranding { .. }
                     | OperationError::SchemaViolation(_)
                     | OperationError::InvalidLabel
                     | OperationError::CU0001WebauthnAttestationNotTrusted

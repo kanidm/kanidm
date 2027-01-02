@@ -96,7 +96,7 @@ impl QueryServerReadTransaction<'_> {
                     ident,
                     &Attribute::DomainAllowEmailLogin,
                     f_eq(Attribute::Uuid, PartialValue::Uuid(UUID_DOMAIN_INFO)),
-                )?,
+                )? || self.can_view_branding(ident)?,
                 create: false,
             },
             dynamic_registration_available: dynamic::installed(self),

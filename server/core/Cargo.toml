@@ -86,6 +86,7 @@ utoipa = { workspace = true, features = [
 utoipa-swagger-ui = { workspace = true, default-features = false, features = ["axum"] }
 
 [dev-dependencies]
+jsonschema = { workspace = true }
 walkdir = { workspace = true }
 tempfile = { workspace = true }
 kanidmd_lib = { workspace = true, features = ["test"] }

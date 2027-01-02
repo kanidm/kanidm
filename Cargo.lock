@@ -4021,6 +4021,7 @@ dependencies = [
  "haproxy-protocol",
  "hyper",
  "hyper-util",
+ "jsonschema",
  "kanidm_build_profiles",
  "kanidm_lib_crypto",
  "kanidm_lib_file_permissions",

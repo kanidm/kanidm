@@ -8,7 +8,10 @@ use super::{
     v1_domain, ServerState,
 };
 use axum::{extract::State, middleware::from_fn, routing::get, Extension, Json, Router};
-use kanidm_proto::{constants::APPLICATION_JSON, internal::UiHint};
+use kanidm_proto::{
+    constants::APPLICATION_JSON,
+    internal::{SiteBranding, UiHint},
+};
 use kanidmd_lib::prelude::*;
 use kanidmd_lib_bindings::session::{AuthenticatedSessionMetadata, PrivilegesActive};
 use serde::Serialize;
@@ -17,7 +20,7 @@ use time::OffsetDateTime;
 use utoipa::ToSchema;
 
 /// What an unauthenticated visitor may know about this site.
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Serialize, ToSchema)]
 pub(crate) struct SiteInfo {
     display_name: String,
     /// If true, the image is available from `/v1/site/image`.
@@ -26,6 +29,9 @@ pub(crate) struct SiteInfo {
     recovery_enabled: bool,
     /// If true, people can sign in with an email address of their account.
     email_login_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = SiteBranding, required = false)]
+    branding: Option<SiteBranding>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -101,6 +107,7 @@ pub(crate) async fn site_get(DomainInfo(domain_info): DomainInfo) -> Json<SiteIn
         signup_enabled: domain_info.allow_account_signup(),
         recovery_enabled: domain_info.allow_account_recovery(),
         email_login_enabled: domain_info.allow_email_login(),
+        branding: domain_info.branding().site(),
     })
 }
 
