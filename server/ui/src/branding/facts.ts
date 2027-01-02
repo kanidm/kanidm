@@ -58,10 +58,10 @@ export interface Facts {
 
 /** `says` returns undefined if the answer doesn't have that, which only another answer can change. */
 function known<Data, Said>(
-  { status, fetchStatus, isPlaceholderData, data }: Answer<Data>,
+  { status, fetchStatus, isPlaceholderData, data, error }: Answer<Data>,
   says: (data: Data) => Said | undefined,
 ): Said | Unknown {
-  if (status === "error") {
+  if (status === "error" || error !== null) {
     return "failed";
   }
   // The client pauses what it has to try again while the page is in the background.

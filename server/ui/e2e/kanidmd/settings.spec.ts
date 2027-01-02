@@ -140,7 +140,7 @@ test.describe("branding", () => {
       await unlock(page, user);
     }
     await inDialog(page, "Publish").click();
-    await expect(main(page)).toContainText("The server published your changes");
+    await expect(main(page)).toContainText("The server published your draft");
   };
   const importTheme = async (page: Page, theme: unknown) => {
     await button(page, "Import").click();
@@ -178,7 +178,7 @@ test.describe("branding", () => {
     await button(page, "Publish").click();
     await unlock(page, user);
     await inDialog(page, "Publish").click();
-    await expect(main(page)).toContainText("The server published your changes");
+    await expect(main(page)).toContainText("The server published your draft");
     await expect(sidebar(page)).toHaveCSS("background-color", PANEL);
     const { revision, theme } = await administrator.getBranding();
     expect(theme).toEqual(THEME);
@@ -230,7 +230,7 @@ test.describe("branding", () => {
     await importTheme(page, JSON.parse(exported));
     await button(page, "Publish").click();
     await inDialog(page, "Publish").click();
-    await expect(main(page)).toContainText("The server published your changes");
+    await expect(main(page)).toContainText("The server published your draft");
     // The same theme has the same revision, also after the way through a file.
     expect(await administrator.getBranding()).toMatchObject({ revision, theme: THEME });
     await context.close();

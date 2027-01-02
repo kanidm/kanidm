@@ -74,7 +74,7 @@ If the page says that the server didn't confirm your last request, it may have t
 so the page keeps saying that until you leave or reload it. Loading also comes first if the server had other branding
 than the page, in which case your request changed nothing.
 
-Your changes stay on the page until you discard or publish them, or leave the page. This is also so if you reset the
+Your draft stays on the page until you discard or publish it, or leave the page. This is also so if you reset the
 branding, or lose access. If the server has said that your account can't publish, or your session is read-only, the page
 offers **Export draft** for a draft that it shows. It doesn't offer this only because editing has locked, or before the
 server has said what you can do. While the page checks that again, the button stays as it was. If you can't view the

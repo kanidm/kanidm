@@ -21,7 +21,7 @@ const PREVIEWS = {
   goodbye: GoodbyePreview,
 };
 
-/** Chooses one of the pages. */
+/** Chooses one of the pages, or only names it if there is no other. */
 export function PageChoice({
   pages,
   value,
@@ -39,6 +39,9 @@ export function PageChoice({
     help: t("branding.preview.help"),
     goodbye: t("branding.preview.goodbye"),
   };
+  if (pages.length === 1) {
+    return <p className="font-semibold">{names[value]}</p>;
+  }
   return (
     <Segments
       label={t("branding.preview.page")}

@@ -98,17 +98,19 @@ const THEME: Theme = {
 const LOGO = png(200, 200, () => [200, 40, 40, 255]);
 const OTHER: Theme = { format: 1, layout: "centred", surface: "paper" };
 const LOST =
-  "The server didn't confirm your last requestIt may have taken effect, or may still. Load what the server has now before you publish or reset anything. Load";
+  "The server didn't confirm your last requestIt may have taken effect, or may still. Load what the server has now before you publish or reset anything.Load";
 const CONFLICT =
   "Your last request changed nothingThe server's branding was different from what this page had loaded. Load what the server has now before you publish or reset anything.Load";
 const EARLIER =
   "The server didn't confirm an earlier request. It may have taken effect, or may still.";
+/** The alert then has that as well. */
+const CONFLICT_AFTER = CONFLICT.replace(/Load$/, `${EARLIER}Load`);
 const STALE =
   "The branding on this page has changed, or your draft has changed, since you opened this dialog. Close it, then begin again.";
 const MATCHES =
   "Nothing to publish right nowYour draft matches the branding that this page loaded last.";
 const REPORT = `If it keeps happening, give your administrator this operation ID:${OPERATION_ID}`;
-const PUBLISHED = "The server published your changes";
+const PUBLISHED = "The server published your draft";
 const EXPORT_FIRST = "To be able to bring them back, export the branding first.";
 const REFUSED = "You don't have permission to change the branding. This request changed nothing.";
 const NOT_ACCEPTED = "The server didn't accept your last request.";
@@ -756,8 +758,11 @@ test("pictures that only one page shows, or none", async ({ page, api }) => {
     "Sign-in picture: removed",
     "Small sign-in picture: removed",
   ]);
-  // Only the welcome card had it.
-  await expect(pages.getByRole("button")).toHaveText(["Applications"]);
+  // Only the welcome card had it, and there is nothing to choose.
+  await expect(pages).toHaveCount(0);
+  await expect(dialog(page).getByRole("region", { name: "Preview" })).toContainText(
+    /^Applications/,
+  );
   await inDialog(page, "Cancel").click();
   await button(page, "Remove the help picture").click();
   await button(page, "Publish").click();
@@ -927,7 +932,7 @@ test.describe("publishing", () => {
     [
       503,
       "temporarilyunavailable",
-      "This server can't publish branding before its upgrade is complete. This request changed nothing.",
+      "This server can't change the branding before its upgrade is complete. This request changed nothing.",
     ],
   ] as const) {
     test(`is refused with ${status}, and can be tried again until there is other branding`, async ({
@@ -1375,7 +1380,7 @@ test.describe("publishing", () => {
     await expect(alert(page)).toHaveCount(0);
     api.branding.theme = WANTED;
     await inDialog(page, "Publish").click();
-    await expect(alert(page)).toHaveText(CONFLICT);
+    await expect(alert(page)).toHaveText(CONFLICT_AFTER);
     await expect(earlier(page)).toBeVisible();
     await loadAgain(page);
     await expect(matching(page)).toBeVisible();
@@ -1662,17 +1667,17 @@ test.describe("publishing", () => {
       [
         "invalidvaluestate",
         400,
-        "The server didn't accept this branding. This request changed nothing. Your changes are still here.",
+        "The server didn't accept this branding. This request changed nothing. Your draft is still here.",
       ],
       [
         { invalidbranding: { field: "theme", reason: "invalid" } },
         400,
-        "The server didn't accept this branding. This request changed nothing. Your changes are still here.",
+        "The server didn't accept this branding. This request changed nothing. Your draft is still here.",
       ],
       [
         { invalidbranding: { field: "format", reason: "unsupported" } },
         400,
-        "This server doesn't support the version of branding that this page makes. This request changed nothing. The server and this page can be of different versions, so note your changes and load the page again.",
+        "This server doesn't support the version of branding that this page makes. This request changed nothing. The server and this page can be of different versions, so note what your draft has and load the page again.",
       ],
       [
         null,
@@ -1687,7 +1692,7 @@ test.describe("publishing", () => {
       [
         "temporarilyunavailable",
         503,
-        "This server can't publish branding before its upgrade is complete. This request changed nothing.",
+        "This server can't change the branding before its upgrade is complete. This request changed nothing.",
       ],
     ];
     for (const [body, status, text] of answers) {
@@ -1883,7 +1888,7 @@ test("leave with changes", async ({ page, api }) => {
   await open(page);
   await field(page, "Background").fill("#000000");
   await page.getByRole("link", { name: "Profile" }).click();
-  await expect(dialog(page, "Discard your changes?")).toContainText(
+  await expect(dialog(page, "Discard your draft?")).toContainText(
     "This only removes your draft from this page. It doesn't change what is published.",
   );
   await inDialog(page, "Cancel").click();
@@ -1922,7 +1927,7 @@ test("leave with changes while the branding can't be loaded", async ({ page, api
   await expect(field(page, "Background")).toHaveValue("#000000");
   for (const control of [page.getByRole("link", { name: "Profile" }), button(page, "Sign out")]) {
     await control.click();
-    await expect(dialog(page, "Discard your changes?")).toBeVisible();
+    await expect(dialog(page, "Discard your draft?")).toBeVisible();
     await inDialog(page, "Cancel").click();
     await expect(page).toHaveURL(PATH);
     await expect(control).toBeFocused();
@@ -1944,12 +1949,12 @@ for (const [name, leave] of [
     await open(page);
     await field(page, "Background").fill("#000000");
     await leave(page).click();
-    await expect(dialog(page, "Discard your changes?")).toBeVisible();
+    await expect(dialog(page, "Discard your draft?")).toBeVisible();
     const { readable } = api.directory;
     loseAccess(api);
     await page.evaluate(returnToPage);
     await expect(page.locator("main")).toContainText("You can't view the branding");
-    await expect(dialog(page, "Discard your changes?")).toBeVisible();
+    await expect(dialog(page, "Discard your draft?")).toBeVisible();
     await inDialog(page, "Cancel").click();
     await expect(page).toHaveURL(PATH);
     await expect(main(page)).toContainText(KEPT_UNSEEN);
@@ -1981,7 +1986,7 @@ test("leave with changes through the menu of a phone", async ({ page, api }) => 
   ] as const) {
     await button(page, "Open menu").click();
     await dialog(page).getByRole(role, { name, exact: true }).click();
-    await expect(dialog(page, "Discard your changes?")).toBeVisible();
+    await expect(dialog(page, "Discard your draft?")).toBeVisible();
     await expect(dialog(page)).toHaveCount(1);
     await expect(inDialog(page, "Cancel")).toBeFocused();
     await expect(menu).toHaveCount(0);
@@ -2060,7 +2065,7 @@ test.describe("resetting", () => {
     await expect(earlier(dialog(page))).toBeVisible();
     api.branding.theme = OTHER;
     await inDialog(page, "Reset").click();
-    await expect(alert(page)).toHaveText(CONFLICT);
+    await expect(alert(page)).toHaveText(CONFLICT_AFTER);
     expect(api.branding.theme).toEqual(OTHER);
     await loadAgain(page);
     await expect(main(page)).toContainText("Kanidm's own colours are used.");
@@ -2129,7 +2134,7 @@ test.describe("resetting with changes", () => {
     await expect(matching(page)).toHaveText(MATCHES);
     // The page still has it, so the user must not lose it without knowing.
     await page.getByRole("link", { name: "Profile" }).click();
-    await expect(dialog(page, "Discard your changes?")).toBeVisible();
+    await expect(dialog(page, "Discard your draft?")).toBeVisible();
     await inDialog(page, "Cancel").click();
     // The reset takes effect only now.
     api.branding.theme = null;
@@ -2215,16 +2220,26 @@ test.describe("one answer at a time", () => {
       await button(page, "Publish").click();
       await inDialog(page, "Publish").click();
       await expect(alert(page)).toBeVisible();
-      // The alert has the last one, and the others are beside it.
-      await expect(alert(page).getByText(ids[0] ?? "")).toHaveCount(index === 0 ? 1 : 0);
+      // The alert has all of them, and says once what to do with them.
+      await expect(alert(page).getByText(ids[0] ?? "")).toHaveCount(1);
       await expect(main(page).getByText(ids[0] ?? "")).toHaveCount(1);
+      await expect(main(page).getByText("If it keeps happening")).toHaveCount(1);
       if (index < 2) {
         await loadAgain(page);
       }
     }
     await expect(alert(page)).toContainText(ids[1] ?? "");
-    await expect(main(page)).toContainText("The server didn't confirm 2 earlier requests.");
+    await expect(alert(page)).toContainText("The server didn't confirm 2 earlier requests.");
     await checkAccessibility(page);
+    // What fails next has its own, which goes with the others.
+    await page.route(ADDRESS, json("backend", 500));
+    await loadButton(page).click();
+    await expect(alert(page)).toContainText(
+      `these operation IDs:${[...ids, OPERATION_ID].join("")}Load`,
+    );
+    await expect(main(page).getByText("If it keeps happening")).toHaveCount(1);
+    await expect(loadButton(page)).toBeEnabled();
+    await page.unroute(ADDRESS);
     await loadAgain(page);
     const note = `The server didn't confirm 3 earlier requests. Each of them may have taken effect, or may still. If it keeps happening, give your administrator these operation IDs:${ids.join("")}`;
     await expect(main(page)).toContainText(note);
@@ -2550,13 +2565,16 @@ test("other branding loads while the user chooses a picture", async ({ page, api
   await expect(alert(page)).toHaveCount(0);
   api.branding.theme = OTHER;
   await page.evaluate(returnToPage);
-  await expect(alert(page)).toHaveText(NOTE);
+  const note = dialog(page).getByRole("status").filter({ hasText: NOTE });
+  await expect(note).toBeVisible();
+  await expect(alert(page)).toHaveCount(0);
   await expect(dialog(page, "Add the logo")).toContainText("logo.png");
   await checkAccessibility(page);
   await inDialog(page, "Use this file").click();
   await expect(pending(page)).toHaveText("Draft differs from the last loadlogo");
   await button(page, "Change the logo").click();
-  await expect(alert(page)).toHaveCount(0);
+  await expect(dialog(page)).toBeVisible();
+  await expect(note).toHaveCount(0);
 });
 
 test.describe("access that changes while a dialog is open", () => {
@@ -3009,6 +3027,18 @@ test.describe("access never takes the draft away", () => {
       const theme: unknown = JSON.parse(await readFile(await file.path(), "utf8"));
       expect(theme).toEqual({ ...THEME, palette: { ...TEAL, panel: background } });
       await expect(toast(page, text)).toBeVisible();
+      for (const size of [
+        { width: 1280, height: 720 },
+        { width: 360, height: 640 },
+      ]) {
+        await page.setViewportSize(size);
+        const [over, under] = await Promise.all([
+          toast(page, text).locator("span").boundingBox(),
+          main(page).locator("[data-bottom-bar]").boundingBox(),
+        ]);
+        expect((over?.y ?? 0) + (over?.height ?? 0)).toBeLessThanOrEqual(under?.y ?? 0);
+      }
+      await page.setViewportSize({ width: 1280, height: 720 });
       // The user can't correct that now.
       await expect(main(page)).not.toContainText("before you publish");
       api.directory.changeable = changeable;
@@ -3281,7 +3311,9 @@ for (const state of ["loading", "paused", "failed"] as const) {
     await isAsked;
     const expectWaiting = async () => {
       await expect(dialog(page)).toContainText(CHECKING_FIRST);
-      await expect(content).toContainText(`${CHECKING} ${KEPT_SHOWN}`);
+      await expect(content).toContainText(CHECKING);
+      // It is too early for that advice.
+      await expect(content).not.toContainText(KEPT_SHOWN);
     };
     await expectWaiting();
     await checkAccessibility(page);

@@ -174,7 +174,7 @@ describe.each(["session", "administration", "domain", "branding"] as const)(
         problem,
         says,
         /** What the answer says now. Everything that is not in here has to be unknown. */
-        expected: isCurrent && status === "success" ? says : {},
+        expected: isCurrent && status === "success" && problem === "none" ? says : {},
         isDenial: refuses && isCurrent && status === "error" && isRefusal,
         facts: factsOf({ ...GOOD, [name]: answer }),
       };
@@ -194,21 +194,23 @@ describe.each(["session", "administration", "domain", "branding"] as const)(
     });
 
     it("has failed if there was an error, or if it came and doesn't say this", () => {
-      const found = check(({ status, fetchStatus, isPlaceholderData, expected, isDenial, facts }) =>
-        about.every((fact) => {
-          if (!isUnknown(facts[fact])) {
-            return true;
-          }
-          const isMissing =
-            status === "success" &&
-            fetchStatus === "idle" &&
-            !isPlaceholderData &&
-            expected[fact] === undefined &&
-            fact === "administration";
-          const hasFailed = status === "error" && !(isDenial && fact === name);
-          // Without data, the client has nothing that the user could ask for again.
-          return facts[fact] === "failed" ? hasFailed || isMissing : !hasFailed;
-        }),
+      const found = check(
+        ({ status, problem, fetchStatus, isPlaceholderData, expected, isDenial, facts }) =>
+          about.every((fact) => {
+            if (!isUnknown(facts[fact])) {
+              return true;
+            }
+            const isMissing =
+              status === "success" &&
+              fetchStatus === "idle" &&
+              !isPlaceholderData &&
+              expected[fact] === undefined &&
+              fact === "administration";
+            const hasFailed =
+              (status === "error" || problem !== "none") && !(isDenial && fact === name);
+            // Without data, the client has nothing that the user could ask for again.
+            return facts[fact] === "failed" ? hasFailed || isMissing : !hasFailed;
+          }),
       );
       expect(found).toEqual(ALL);
     });

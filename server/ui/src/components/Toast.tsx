@@ -47,7 +47,10 @@ export function useToast(): [string, (text: string) => void] {
 /** Screen readers only announce changes, so this is always there. */
 export function Toast({ text }: { text: string }) {
   return (
-    <output className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4">
+    <output
+      // Above what a page keeps at the bottom of the screen.
+      className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4 in-[html:has([data-bottom-bar])]:bottom-40"
+    >
       {text && (
         <span className="rounded-lg border border-toast-border bg-toast px-4.5 py-3 text-toast-foreground shadow-floating">
           {text}

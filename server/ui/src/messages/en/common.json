@@ -364,7 +364,7 @@
       "publish": "Publish",
       "correctColours": "Correct the colours before you publish.",
       "correctGreeting": "Correct the greeting before you publish.",
-      "discardTitle": "Discard your changes?",
+      "discardTitle": "Discard your draft?",
       "discardText": "This only removes your draft from this page. It doesn't change what is published.",
       "invisible": "Nothing that looks different",
       "stored": "Not shown for now: {{parts}}",
@@ -416,7 +416,7 @@
     },
     "save": {
       "refused": "You don't have permission to change the branding. This request changed nothing.",
-      "notReady": "This server can't publish branding before its upgrade is complete. This request changed nothing.",
+      "notReady": "This server can't change the branding before its upgrade is complete. This request changed nothing.",
       "loaded": "Loaded",
       "others": "Other servers",
       "checking": "Checking your access and the branding first.",
@@ -439,8 +439,8 @@
       "noLogoButImage": "{{image}}. People see the image of the site instead.",
       "noIcon": "{{image}}. People see Kanidm's icon instead.",
       "noWelcomePicture": "{{image}}. The welcome card has no picture.",
-      "invalidAny": "The server didn't accept this branding. This request changed nothing. Your changes are still here.",
-      "otherFormat": "This server doesn't support the version of branding that this page makes. This request changed nothing. The server and this page can be of different versions, so note your changes and load the page again.",
+      "invalidAny": "The server didn't accept this branding. This request changed nothing.",
+      "otherFormat": "This server doesn't support the version of branding that this page makes. This request changed nothing. The server and this page can be of different versions, so note what your draft has and load the page again.",
       "invisible": "Nothing looks different. The server stores the branding as your file has it.",
       "smaller": "Pictures take more space while they're sent, so use smaller ones.",
       "kept": "Your draft is still here."
@@ -504,7 +504,7 @@
       "text": "The server's branding was different from what this page had loaded. Load what the server has now before you publish or reset anything."
     },
     "notice": {
-      "publishedTitle": "The server published your changes",
+      "publishedTitle": "The server published your draft",
       "resetTitle": "The server reset the branding",
       "text": "Other servers receive this through replication and may show different branding for a while. This page may load that too. Browsers can keep the old icon for longer.",
       "refused": "The server didn't accept your last request."

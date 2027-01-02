@@ -24,7 +24,7 @@ import { ColoursCard } from "@/branding/ColoursCard";
 import { ImageDialog, ImportDialog } from "@/branding/FileDialogs";
 import { ImagesCard } from "@/branding/ImagesCard";
 import { LayoutCards, LayoutFacts } from "@/branding/LayoutCards";
-import { LostNote } from "@/branding/LostNote";
+import { LostNote, WithOperationIds } from "@/branding/LostNote";
 import { PreviewCard, Version } from "@/branding/PreviewCard";
 import { PublishDialog, ResetDialog } from "@/branding/SaveDialogs";
 import { isReadable } from "@/branding/colours";
@@ -423,7 +423,11 @@ function Editor({
       )}
       {note !== null && note !== "noAccess" && (
         <InfoNote>
-          {[noteTexts[note], ...(model.draft ? [t("branding.cannot.draft")] : [])].join(" ")}
+          {[
+            noteTexts[note],
+            // It is too early for that while the page only checks it.
+            ...(model.draft && note !== "checking" ? [t("branding.cannot.draft")] : []),
+          ].join(" ")}
         </InfoNote>
       )}
       <PreviewCard presentation={{ ...site, look }} text={previewText}>
@@ -535,24 +539,23 @@ function LoadNote({
   const { t } = useTranslation();
   const errorText = useErrorText();
   const problem = error && errorText(error);
+  const isLost = reason === "lost";
+  const earlier = isLost ? lost.length - 1 : lost.length;
+  const text = isLost ? t("branding.lost.text") : t("branding.conflict.text");
+  const others = [
+    ...(earlier > 0 ? [t("branding.lost.earlier", { count: earlier })] : []),
+    ...(problem ? [`${t("branding.stale.title")}. ${problem.description}`] : []),
+  ];
   return (
     <Alert>
-      <AlertTitle>
-        {reason === "lost" ? t("branding.lost.title") : t("branding.conflict.title")}
-      </AlertTitle>
+      <AlertTitle>{isLost ? t("branding.lost.title") : t("branding.conflict.title")}</AlertTitle>
       <AlertDescription>
-        {reason === "lost" ? (
-          <WithOperationId operationId={lost.at(-1) ?? null}>
-            {t("branding.lost.text")}
-          </WithOperationId>
-        ) : (
-          <p>{t("branding.conflict.text")}</p>
-        )}
-        {problem && (
-          <WithOperationId operationId={problem.operationId}>
-            {`${t("branding.stale.title")}. ${problem.description}`}
-          </WithOperationId>
-        )}
+        {others.length > 0 &&
+          [text, ...others].map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
+        {/* It is about all of them. */}
+        <WithOperationIds operationIds={[...lost, problem?.operationId ?? null]}>
+          {others.length > 0 ? "" : text}
+        </WithOperationIds>
         <Button
           variant="outline"
           className="mt-2.5"
@@ -594,16 +597,14 @@ function Outcome({
   hasAlert,
 }: {
   model: Model;
-  /** Whether `LoadNote` is there for a request that the user has to load something after. */
+  /** Whether `LoadNote` is there if the user has to load something. It also has the earlier requests. */
   hasAlert: boolean;
 }) {
   const { t } = useTranslation();
   const isConflict = !hasAlert && mustLoad === "different";
-  // That only has the last one.
-  const others = hasAlert && mustLoad === "lost" ? lost.slice(0, -1) : lost;
   return (
     <>
-      <LostNote lost={others} />
+      {!(hasAlert && mustLoad) && <LostNote lost={lost} />}
       {(notice === "refused" || isConflict) && <InfoNote>{t("branding.notice.refused")}</InfoNote>}
       {(notice === "published" || notice === "reset") && (
         <output className="flex flex-col gap-0.5 rounded-md bg-secondary px-3.5 py-2.5">
@@ -670,6 +671,7 @@ function ChangesBar({
   return (
     <div
       ref={bar}
+      data-bottom-bar
       // The browser also keeps what gets the focus above this.
       className="sticky bottom-4 flex flex-col gap-2.5 [html:has(&)]:scroll-pb-40"
     >

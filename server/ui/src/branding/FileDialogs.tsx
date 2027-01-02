@@ -5,7 +5,7 @@ import type { ImageName } from "@/api/branding";
 import { PageDialog } from "@/components/PageDialog";
 import { Button } from "@/components/ui/button";
 import { DialogActions } from "@/components/ui/dialog";
-import { Note } from "@/layout/Note";
+import { InfoNote } from "@/layout/Note";
 import { SpaceMeter } from "./SpaceMeter";
 import { Thumbnail } from "./Thumbnail";
 import { readDesignFile, readImageFile } from "./chosenFile";
@@ -232,7 +232,11 @@ export function ImageDialog({
       onUse={onUse}
       onClose={onClose}
     >
-      {differences(designBefore, design).length > 0 && <Note>{t("branding.file.other")}</Note>}
+      {differences(designBefore, design).length > 0 && (
+        <InfoNote>
+          <output>{t("branding.file.other")}</output>
+        </InfoNote>
+      )}
       {image && <SpaceMeter used={used} withFile />}
     </FileDialog>
   );

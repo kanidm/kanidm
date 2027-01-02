@@ -97,7 +97,11 @@ function SaveDialog({
         return onSend();
       }}
       refused={t("branding.save.refused")}
-      invalid={isPublishing ? t("branding.publish.invalidAny") : t("branding.reset.invalid")}
+      invalid={
+        isPublishing
+          ? `${t("branding.publish.invalidAny")} ${t("branding.publish.kept")}`
+          : t("branding.reset.invalid")
+      }
       explain={explain}
       onDone={() => undefined}
     >
@@ -134,12 +138,13 @@ function SaveDialog({
             )}
             {gate === "cannot" && <Note>{cannotText([confirm.kind])}</Note>}
             {gate === "readOnly" && <Note>{t("editing.readOnlyHint")}</Note>}
-            {/* This keeps its space, so that nothing moves below the pointer once it is known. */}
-            <output className="min-h-6 text-muted-foreground">
-              {gate === "loading" && t("branding.save.checking")}
-            </output>
             <LostNote lost={lost} />
             {children}
+            {/* Beside the button that waits for it. Screen readers only announce changes, so this is
+                always there, and takes no space without a text. */}
+            <output className="text-muted-foreground empty:absolute">
+              {gate === "loading" && t("branding.save.checking")}
+            </output>
           </>
         )
       }
