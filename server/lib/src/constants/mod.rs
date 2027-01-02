@@ -64,6 +64,8 @@ pub const PATCH_LEVEL_8: u32 = 8;
 pub const PATCH_LEVEL_9: u32 = 9;
 /// Adds the token client for the ADFS endpoints to the built-in OAuth2 management profile.
 pub const PATCH_LEVEL_10: u32 = 10;
+/// Domain UI branding.
+pub const PATCH_LEVEL_11: u32 = 11;
 
 /// Domain Level introduced with 1.6.0.
 /// Deprecated as of 1.8.0
@@ -107,7 +109,7 @@ pub const DOMAIN_LEVEL_1_14: DomainVersion = 18;
 // the corresponding level.
 pub const DOMAIN_TGT_LEVEL: DomainVersion = DOMAIN_LEVEL_1_14;
 // The current patch level if any out of band fixes are required.
-pub const DOMAIN_TGT_PATCH_LEVEL: u32 = PATCH_LEVEL_10;
+pub const DOMAIN_TGT_PATCH_LEVEL: u32 = PATCH_LEVEL_11;
 
 // The maximum supported domain functional level. This generally
 // represents a *future* version of the server which doesn't exist

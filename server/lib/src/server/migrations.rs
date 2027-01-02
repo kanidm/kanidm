@@ -1390,6 +1390,18 @@ impl QueryServerWriteTransaction<'_> {
         )
     }
 
+    pub(crate) fn migrate_domain_patch_level_11(&mut self) -> Result<(), OperationError> {
+        self.extend_builtin_access(
+            UUID_IDM_ACP_DOMAIN_ADMIN_V1,
+            ATTR_DOMAIN_UI_BRANDING,
+            &[
+                Attribute::AcpSearchAttr,
+                Attribute::AcpModifyPresentAttr,
+                Attribute::AcpModifyRemovedAttr,
+            ],
+        )
+    }
+
     /// Add an attribute to a built-in access control profile, if the profile still exists.
     fn extend_builtin_access(
         &mut self,
@@ -1553,7 +1565,10 @@ mod tests {
         internal::FsType,
         oauth2_registration::{Command, DynamicProfile, RegistrationRequest, Reply},
     };
-    use std::{collections::BTreeSet, path::Path};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        path::Path,
+    };
     use time::OffsetDateTime;
 
     #[qs_test]
@@ -1597,15 +1612,174 @@ mod tests {
         assert!(!domain.attribute_pres(Attribute::DomainUiBranding));
     }
 
+    fn open_migration_db(database: &Path) -> QueryServer {
+        let schema = Schema::new().unwrap();
+        let indexes = schema.write().reload_idxmeta();
+        let config = BackendConfig::new(Some(database), 1, FsType::Generic, Some(2048));
+        let backend = Backend::new(config, indexes, false).unwrap();
+        QueryServer::new(backend, schema, "example.com".into(), Duration::ZERO).unwrap()
+    }
+
+    const BRANDING_GRANT_LISTS: [Attribute; 3] = [
+        Attribute::AcpSearchAttr,
+        Attribute::AcpModifyPresentAttr,
+        Attribute::AcpModifyRemovedAttr,
+    ];
+
+    #[tokio::test]
+    async fn test_branding_patch_upgrade() {
+        let profile_uuid = UUID_IDM_ACP_DOMAIN_ADMIN_V1;
+        let grant = PartialValue::new_iutf8(ATTR_DOMAIN_UI_BRANDING);
+        let other_profiles = filter!(f_and!([
+            f_eq(Attribute::Class, EntryClass::AccessControlProfile.into()),
+            f_andnot(f_eq(Attribute::Uuid, PartialValue::Uuid(profile_uuid))),
+        ]));
+        for (old_patch, delete) in [
+            (PATCH_LEVEL_10, false),
+            (PATCH_LEVEL_8, false),
+            (PATCH_LEVEL_10, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let database = dir.path().join("kanidm.db");
+            let server = open_migration_db(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
+                .await
+                .unwrap();
+            let (previous, others) = {
+                let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+                let profile = tx.internal_search_uuid(profile_uuid).unwrap();
+                assert!(BRANDING_GRANT_LISTS
+                    .iter()
+                    .all(|list| profile.attribute_equality(list, &grant)));
+                let mut changes = ModifyList::new_list(
+                    BRANDING_GRANT_LISTS
+                        .iter()
+                        .map(|attr| Modify::Removed(attr.clone(), grant.clone()))
+                        .collect(),
+                );
+                if old_patch < PATCH_LEVEL_9 {
+                    for attr in BRANDING_GRANT_LISTS {
+                        changes.push_mod(Modify::Removed(
+                            attr,
+                            PartialValue::new_iutf8(ATTR_DOMAIN_ALLOW_EMAIL_LOGIN),
+                        ));
+                    }
+                }
+                for change in [
+                    Modify::Removed(
+                        Attribute::AcpSearchAttr,
+                        PartialValue::new_iutf8(ATTR_DOMAIN_DISPLAY_NAME),
+                    ),
+                    Modify::Removed(
+                        Attribute::AcpModifyPresentAttr,
+                        PartialValue::new_iutf8(ATTR_DOMAIN_DISPLAY_NAME),
+                    ),
+                    Modify::Purged(Attribute::AcpReceiverGroup),
+                    Modify::Present(
+                        Attribute::AcpReceiverGroup,
+                        Value::ReferN(UUID_SYSTEM_ADMINS),
+                    ),
+                    Modify::Purged(Attribute::AcpTargetScope),
+                    Modify::Present(
+                        Attribute::AcpTargetScope,
+                        Value::new_json_filter(kanidm_proto::internal::Filter::Eq(
+                            ATTR_UUID.into(),
+                            UUID_DOMAIN_INFO.to_string(),
+                        )),
+                    ),
+                ] {
+                    changes.push_mod(change);
+                }
+                tx.internal_modify_uuid(profile_uuid, &changes).unwrap();
+                if delete {
+                    tx.internal_delete_uuid(profile_uuid).unwrap();
+                }
+                tx.internal_modify_uuid(
+                    UUID_DOMAIN_INFO,
+                    &ModifyList::new_purge_and_set(Attribute::PatchLevel, Value::Uint32(old_patch)),
+                )
+                .unwrap();
+                let previous = tx.internal_search_uuid(profile_uuid);
+                let others = tx
+                    .internal_search(other_profiles.clone())
+                    .unwrap()
+                    .into_iter()
+                    .map(|entry| (entry.get_uuid(), entry))
+                    .collect::<BTreeMap<_, _>>();
+                tx.commit().unwrap();
+                (previous, others)
+            };
+            drop(server);
+            let mut first = None;
+            for retry in [false, true] {
+                let server = open_migration_db(&database);
+                server
+                    .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
+                    .await
+                    .unwrap();
+                let mut tx = server.read().await.unwrap();
+                assert_eq!(tx.get_domain_patch_level(), PATCH_LEVEL_11);
+                let domain = tx.internal_search_uuid(UUID_DOMAIN_INFO).unwrap();
+                assert!(!domain.attribute_pres(Attribute::DomainUiBranding));
+                let current_others = tx
+                    .internal_search(other_profiles.clone())
+                    .unwrap()
+                    .into_iter()
+                    .map(|entry| (entry.get_uuid(), entry))
+                    .collect::<BTreeMap<_, _>>();
+                assert_eq!(current_others, others);
+                if delete {
+                    assert_eq!(
+                        tx.internal_search_uuid(profile_uuid),
+                        Err(OperationError::NoMatchingEntries)
+                    );
+                } else {
+                    let profile = tx.internal_search_uuid(profile_uuid).unwrap();
+                    let previous = previous.as_ref().unwrap();
+                    for attr in [Attribute::AcpReceiverGroup, Attribute::AcpTargetScope] {
+                        assert!(previous.attribute_pres(&attr));
+                        assert_eq!(profile.get_ava_set(&attr), previous.get_ava_set(&attr));
+                    }
+                    assert!(!profile.attribute_equality(Attribute::AcpCreateAttr, &grant,));
+                    for attr in BRANDING_GRANT_LISTS {
+                        let mut expected = previous
+                            .get_ava_as_iutf8(&attr)
+                            .cloned()
+                            .unwrap_or_default();
+                        expected.insert(ATTR_DOMAIN_UI_BRANDING.to_string());
+                        if old_patch < PATCH_LEVEL_9 {
+                            expected.insert(ATTR_DOMAIN_ALLOW_EMAIL_LOGIN.to_string());
+                        }
+                        assert_eq!(profile.get_ava_as_iutf8(&attr), Some(&expected));
+                    }
+                    if let Some(first) = &first {
+                        assert_eq!(profile.get_changestate(), first);
+                    } else {
+                        first = Some(profile.get_changestate().clone());
+                    }
+                }
+                drop(tx);
+                if !retry {
+                    // Force patch 11 to run again against the already-upgraded profile.
+                    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+                    tx.internal_modify_uuid(
+                        UUID_DOMAIN_INFO,
+                        &ModifyList::new_purge_and_set(
+                            Attribute::PatchLevel,
+                            Value::Uint32(PATCH_LEVEL_10),
+                        ),
+                    )
+                    .unwrap();
+                    tx.commit().unwrap();
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn test_oauth2_schema_startup() {
-        let open = |database: &Path| {
-            let schema = Schema::new().unwrap();
-            let indexes = schema.write().reload_idxmeta();
-            let config = BackendConfig::new(Some(database), 1, FsType::Generic, Some(2048));
-            let backend = Backend::new(config, indexes, false).unwrap();
-            QueryServer::new(backend, schema, "example.com".into(), Duration::ZERO).unwrap()
-        };
+        let open = open_migration_db;
         let resource_attribute = Attribute::OAuth2RsResourceIndicators;
         let has_resource_access = async |server: &QueryServer| {
             let mut tx = server.read().await.unwrap();
@@ -1736,6 +1910,21 @@ mod tests {
                 .map(|list| Modify::Removed(list.clone(), email_name()))
                 .collect(),
         );
+        let has_branding_access = async |server: &QueryServer| {
+            let mut tx = server.read().await.unwrap();
+            let profile = tx
+                .internal_search_uuid(UUID_IDM_ACP_DOMAIN_ADMIN_V1)
+                .unwrap();
+            BRANDING_GRANT_LISTS.map(|list| {
+                profile.attribute_equality(&list, &PartialValue::new_iutf8(ATTR_DOMAIN_UI_BRANDING))
+            })
+        };
+        let remove_branding_access = ModifyList::new_list(
+            BRANDING_GRANT_LISTS
+                .into_iter()
+                .map(|list| Modify::Removed(list, PartialValue::new_iutf8(ATTR_DOMAIN_UI_BRANDING)))
+                .collect(),
+        );
         let token_client_lists = [
             Attribute::AcpSearchAttr,
             Attribute::AcpCreateAttr,
@@ -1854,6 +2043,7 @@ mod tests {
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_7)),
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_8)),
             (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_9)),
+            (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_10)),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let database = dir.path().join("kanidm.db");
@@ -1973,11 +2163,15 @@ mod tests {
                         tx.internal_modify_uuid(UUID_IDM_ACP_DOMAIN_ADMIN_V1, &remove_email_access)
                             .unwrap();
                     }
-                    tx.internal_modify_uuid(
-                        UUID_IDM_ACP_OAUTH2_MANAGE_V1,
-                        &remove_token_client_access,
-                    )
-                    .unwrap();
+                    if patch_level < PATCH_LEVEL_10 {
+                        tx.internal_modify_uuid(
+                            UUID_IDM_ACP_OAUTH2_MANAGE_V1,
+                            &remove_token_client_access,
+                        )
+                        .unwrap();
+                    }
+                    tx.internal_modify_uuid(UUID_IDM_ACP_DOMAIN_ADMIN_V1, &remove_branding_access)
+                        .unwrap();
                     tx.internal_modify_uuid(
                         UUID_DOMAIN_INFO,
                         &ModifyList::new_purge_and_set(
@@ -2020,6 +2214,7 @@ mod tests {
             assert_eq!(has_grant_access(&server).await, [true; 8]);
             assert_eq!(has_reuse_access(&server).await, [true; 4]);
             assert_eq!(has_email_access(&server).await, [true; 3]);
+            assert_eq!(has_branding_access(&server).await, [true; 3]);
             assert_eq!(has_token_client_access(&server).await, [true; 4]);
             assert_eq!(stored_sessions(&server).await, sessions_before);
             assert!(has_all_indexes(&server).await);
@@ -2206,6 +2401,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(has_email_access(&server).await, [true; 3]);
+            assert_eq!(has_branding_access(&server).await, [true; 3]);
             assert!(!has_resource_access(&server).await);
 
             // And for access tokens of another client.
@@ -2238,6 +2434,7 @@ mod tests {
             assert_eq!(has_grant_access(&server).await, [true; 8]);
             assert_eq!(has_reuse_access(&server).await, [true; 4]);
             assert_eq!(has_email_access(&server).await, [true; 3]);
+            assert_eq!(has_branding_access(&server).await, [true; 3]);
             assert_eq!(has_token_client_access(&server).await, [true; 4]);
         }
     }

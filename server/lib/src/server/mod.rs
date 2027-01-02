@@ -3156,6 +3156,13 @@ impl<'a> QueryServerWriteTransaction<'a> {
             self.migrate_domain_patch_level_10()?;
         }
 
+        if domain_info_version >= DOMAIN_LEVEL_1_14
+            && domain_info_patch_level >= PATCH_LEVEL_11
+            && (previous_patch_level < PATCH_LEVEL_11 || previous_version <= DOMAIN_LEVEL_1_12)
+        {
+            self.migrate_domain_patch_level_11()?;
+        }
+
         // This is here to catch when we increase domain levels but didn't create the migration
         // hooks. If this fails it probably means you need to add another migration hook
         // in the above.

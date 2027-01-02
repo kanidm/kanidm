@@ -75,6 +75,21 @@ To go back to the earlier UI, run the previous version of the server. If it is e
 the authorisation addresses back. If the upgrade also raised the domain level or patch level, follow the rollback steps
 for that change.
 
+## 1.14 Pilot Patch Level 11
+
+Patch level 11 adds domain UI branding at domain level 1.14 (18). The upgrade leaves the site unbranded until a
+publisher sets a theme. Members of `domain_admins`, including inherited members of `system_admins`, can publish or reset
+the theme after upgrade. Review membership before upgrading.
+
+Follow the [patch level 4 operator steps](#114-pilot-patch-level-4) and the
+[branding upgrade and rollback procedure](developers/designs/ui_branding.md#upgrade-and-rollback). If you upgrade from
+before patch level 10, also read the notes for every patch level you skip. Startup logs
+`Domain patch level has been raised to 11`.
+
+Pause traffic and replication and upgrade every replica before publishing. Keep older peers isolated, including from
+full refresh. A full refresh from a patch 10 peer can leave a newer server at patch 10 until restart. Branding publish
+is disabled in that state. Never start an older build on an upgraded database.
+
 ## 1.14 Pilot Patch Level 10
 
 Patch level 10 lets a client with ADFS compatibility issue
